@@ -257,6 +257,9 @@ pub fn resolve_occurrence_with_mode(
     mode: ResolveMode,
 ) -> Option<ResolvedTarget> {
     let file = idx.get_file(file_id)?;
+    let _java_call_site = JavaCallSiteGuard::enter(
+        file.summary.language == knav_syntax::SourceLanguage::Java,
+    );
 
     // 0. If cursor is directly on a declaration name
     if occ.kind == OccKind::DeclName {
@@ -3103,6 +3106,33 @@ fn resolve_unqualified_expr_inner(
         if !imp.is_wildcard {
             continue;
         }
+        // A Java `import static com.pkg.UtilKt.*;` brings every top-level member of the
+        // Kotlin file facade `UtilKt` into scope. `UtilKt` is a facade, not a package, so the
+        // ordinary package lookup below can never see it (#486).
+        if imp.is_static && occ.qualifier_chain.is_empty() {
+            if let Some(facade_files) = idx.facade_to_files.get(&imp.path) {
+                let pkg = imp
+                    .path
+                    .rsplit_once('.')
+                    .map(|(pkg, _)| pkg)
+                    .unwrap_or("");
+                let fqn = format!("{pkg}.{}", occ.name);
+                if let Some(t) = resolve_fqn_target(
+                    idx,
+                    file_id,
+                    occ.enclosing_decl,
+                    &fqn,
+                    occ.arg_count,
+                    arg_hints,
+                    false,
+                ) {
+                    if matches!(&t, ResolvedTarget::WorkspaceDecl(did) if facade_files.contains(&did.file))
+                    {
+                        return Some(t);
+                    }
+                }
+            }
+        }
         if let Some(decls) = idx
             .pkg_to_decls
             .get(&(imp.path.clone(), occ.name.to_string()))
@@ -3829,6 +3859,37 @@ fn infer_chain_type_ex_args(
             ) {
                 t = refined;
             }
+        } else if root_is_call {
+            // Multi-step chain: the root call occurrence lies *before* the query byte, so refine
+            // from its recorded argument hints before the chain continues
+            // (`make(Item()).value.title` binds `T = Item`). The positional fallback is unsafe
+            // here because the occurrence scan is bounded by the query byte, not by the call.
+            let root_occ = file
+                .summary
+                .occurrences
+                .iter()
+                .filter(|o| {
+                    o.name == root_seg
+                        && o.span.end_byte <= at_byte
+                        && matches!(o.kind, OccKind::Call | OccKind::MemberCall)
+                })
+                .max_by_key(|o| o.span.start_byte);
+            if let Some(root_occ) = root_occ {
+                if let Some(refined) = refine_generic_call_result_for_occurrence(
+                    idx,
+                    file_id,
+                    root_occ,
+                    at_byte,
+                    enclosing,
+                    mode,
+                    depth + 1,
+                    &t,
+                    root_type_args,
+                    false,
+                ) {
+                    t = refined;
+                }
+            }
         }
         (t, tr && !root_is_call, 1usize)
     };
@@ -4247,26 +4308,6 @@ fn refine_generic_call_result(
     current: &TypeExpr,
     explicit: &[String],
 ) -> Option<TypeExpr> {
-    if depth > 16 {
-        return None;
-    }
-    thread_local! {
-        static IN_REFINE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
-    }
-    struct RefineGuard;
-    impl Drop for RefineGuard {
-        fn drop(&mut self) {
-            IN_REFINE.with(|c| c.set(false));
-        }
-    }
-    if IN_REFINE.with(|c| c.replace(true)) {
-        // Re-entrant refinement: resolving the callee/argument re-enters this same path. Bail out
-        // instead of recursing forever (the outer refinement still returns a usable type).
-        return None;
-    }
-    let _refine_guard = RefineGuard;
-    let mut unbound = Vec::new();
-    collect_simple_type_params(current, &mut unbound);
     let file = idx.file(file_id);
     // Innermost declaration containing `at_byte` gives the initializer's span boundary even when
     // the caller passes the *parent* of a top-level property (`enclosing == None`).
@@ -4294,6 +4335,59 @@ fn refine_generic_call_result(
                 && matches!(o.kind, OccKind::Call | OccKind::MemberCall)
         })
         .min_by_key(|o| o.span.start_byte)?;
+    refine_generic_call_result_for_occurrence(
+        idx,
+        file_id,
+        callee_occ,
+        end_byte,
+        enclosing,
+        mode,
+        depth,
+        current,
+        explicit,
+        true,
+    )
+}
+
+/// [`refine_generic_call_result`] for an already-located call occurrence. Used both for the
+/// root call of a chain (which may sit *before* the query byte, #485) and for the regular
+/// at-or-after lookup. `allow_positional_fallback` is disabled for mid-chain calls: the
+/// occurrence scan is bounded by the query byte and would otherwise pair later segments'
+/// occurrences with this call's parameters.
+#[allow(clippy::too_many_arguments)]
+fn refine_generic_call_result_for_occurrence(
+    idx: &WorkspaceIndex,
+    file_id: FileId,
+    callee_occ: &IdentOccurrence,
+    end_byte: u32,
+    enclosing: Option<u32>,
+    mode: ResolveMode,
+    depth: u8,
+    current: &TypeExpr,
+    explicit: &[String],
+    allow_positional_fallback: bool,
+) -> Option<TypeExpr> {
+    if depth > 16 {
+        return None;
+    }
+    thread_local! {
+        static IN_REFINE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    }
+    struct RefineGuard;
+    impl Drop for RefineGuard {
+        fn drop(&mut self) {
+            IN_REFINE.with(|c| c.set(false));
+        }
+    }
+    if IN_REFINE.with(|c| c.replace(true)) {
+        // Re-entrant refinement: resolving the callee/argument re-enters this same path. Bail out
+        // instead of recursing forever (the outer refinement still returns a usable type).
+        return None;
+    }
+    let _refine_guard = RefineGuard;
+    let mut unbound = Vec::new();
+    collect_simple_type_params(current, &mut unbound);
+    let file = idx.file(file_id);
     // Explicit call-site type arguments bind the callee's leading type parameters before any
     // argument-based refinement (#237): `viewModel<Vm>()` -> `Vm`, `listOf<Item>()` -> `List<Item>`.
     if !explicit.is_empty() {
@@ -4451,7 +4545,7 @@ fn refine_generic_call_result(
             mapping.push((tp.clone(), arg_ty.format()));
         }
     }
-    if mapping.is_empty() {
+    if mapping.is_empty() && allow_positional_fallback {
         // Fallback for calls without argument hints: only simple positional calls are
         // refined, where every argument contributes exactly one occurrence after the
         // callee, so `localOf(a + b)` or nested multi-occurrence expressions are never
@@ -4528,6 +4622,11 @@ fn arg_hint_type(
         ArgTypeHint::Chain { segments, at_byte } => infer_chain_type_with_mode(
             idx, file_id, segments, *at_byte, enclosing, mode, depth,
         ),
+        // A lambda argument's inferred return type binds the callee's type parameter
+        // (`fun <T> build(block: () -> T): Box<T>` called as `build { Item() }`) (#485).
+        ArgTypeHint::Lambda { return_hint, .. } => return_hint.as_deref().and_then(|hint| {
+            arg_hint_type(idx, file_id, hint, enclosing, mode, depth)
+        }),
         _ => None,
     }
 }
@@ -5141,9 +5240,11 @@ fn infer_decl_type_with_mode(
     }
     if let Some(ref hint) = d.init_hint {
         // For expression-bodied functions (`fun Target.getH() = this.helper`), evaluate inside the
-        // function's own scope so `this` sees `receiver_type` and parameters are in scope!
+        // function's own scope so `this` sees `receiver_type` and parameters are in scope. Anchor
+        // at the declaration name, never at the last byte of the body: that byte can sit inside a
+        // trailing lambda whose parameters shadow the initializer chain's roots (#485).
         let (eval_byte, eval_enc) = if d.kind == DeclKind::Function {
-            (d.full_span.end_byte.saturating_sub(1), Some(did.idx))
+            (d.name_span.end_byte, Some(did.idx))
         } else {
             (d.name_span.start_byte, d.parent_idx)
         };
@@ -6009,9 +6110,8 @@ fn extract_destructured_component_type(
         }
     }
     let comp_name = format!("component{}", index + 1);
-    if let Some(ResolvedTarget::WorkspaceDecl(type_did)) =
-        resolve_type_target_with_mode(idx, file_id, &expanded.base, enclosing, mode)
-    {
+    match resolve_type_target_with_mode(idx, file_id, &expanded.base, enclosing, mode) {
+        Some(ResolvedTarget::WorkspaceDecl(type_did)) => {
         if let Some(comp_did) = lookup_member_in_workspace_type(
             idx,
             file_id,
@@ -6054,6 +6154,42 @@ fn extract_destructured_component_type(
                 }
             }
         }
+        }
+        // A binary `Pair`/`Triple`-like value: `component{N}()` is a real bytecode method, so
+        // read its return type instead of giving up on non-workspace containers (#485).
+        Some(ResolvedTarget::BinarySymbol {
+            fqn,
+            member_name: None,
+            ..
+        }) => {
+            if let Some(ResolvedTarget::BinarySymbol {
+                fqn: mfqn,
+                member_name: Some(mname),
+                member_index,
+            }) = lookup_member_in_binary_type(
+                idx,
+                Some(file_id),
+                enclosing,
+                mode,
+                Some(&expanded),
+                &fqn,
+                &comp_name,
+                true,
+                false,
+                false,
+                Some(0),
+                &[],
+            ) {
+                if let Some(bcls) = idx.binary.lookup_fqn(&mfqn) {
+                    if let Some(bmem) =
+                        binary_member_for_inference(idx, &mfqn, &mname, member_index)
+                    {
+                        return Some(substitute_binary_return_type(&expanded, bcls, bmem));
+                    }
+                }
+            }
+        }
+        _ => {}
     }
     if let Some(ext_did) = resolve_extension_by_name(
         idx,
@@ -8977,6 +9113,36 @@ fn push_receiver_type(out: &mut Vec<TypeExpr>, ty: TypeExpr) {
     }
 }
 
+thread_local! {
+    /// Receivers of already-resolved enclosing DSL builders, pushed while a nested builder's
+    /// callee is resolved. The re-entrant implicit-scope computation reads the innermost frame
+    /// instead of aborting, so `outer { mid { inner { ... } } }` resolves each level against the
+    /// receivers of the levels around it (#484).
+    static EXTRA_IMPLICIT_RECEIVERS: std::cell::RefCell<Vec<Vec<TypeExpr>>> =
+        const { std::cell::RefCell::new(Vec::new()) };
+}
+
+struct ExtraImplicitReceiversGuard;
+
+impl ExtraImplicitReceiversGuard {
+    fn push(extra: Vec<TypeExpr>) -> Self {
+        EXTRA_IMPLICIT_RECEIVERS.with(|s| s.borrow_mut().push(extra));
+        Self
+    }
+}
+
+impl Drop for ExtraImplicitReceiversGuard {
+    fn drop(&mut self) {
+        EXTRA_IMPLICIT_RECEIVERS.with(|s| {
+            s.borrow_mut().pop();
+        });
+    }
+}
+
+fn current_extra_implicit_receivers() -> Option<Vec<TypeExpr>> {
+    EXTRA_IMPLICIT_RECEIVERS.with(|s| s.borrow().last().cloned())
+}
+
 /// Canonicalize a receiver type to its workspace/binary FQN when possible so that scopes from
 /// different lexical forms (`Builder`, `probe.Builder`) deduplicate and lookup directly.
 fn normalize_receiver_type(
@@ -9136,7 +9302,7 @@ fn enclosing_lambda_receiver_types_matching(
                 lambdas.push((lb.scope_span.len(), lb.scope_span.start_byte, scope));
             }
         }
-        lambdas.sort_by_key(|(len, _, _)| *len);
+        lambdas.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(&b.1)));
         // The nearest enclosing lazy builder decides which item scope `item { }` introduces:
         // `LazyColumn` -> LazyItemScope, `LazyVerticalGrid` -> LazyGridItemScope, staggered
         // grids -> LazyStaggeredGridItemScope. A list-only member must never leak into a grid
@@ -9163,17 +9329,22 @@ fn enclosing_lambda_receiver_types_matching(
             })
             .collect();
         for (lambda_idx, (_, lambda_start, scope)) in lambdas.into_iter().enumerate() {
+            // Outer-to-inner: every callee at this level is resolved with the receivers of the
+            // already-processed enclosing builders available as implicit dispatch scopes.
+            let _extra = ExtraImplicitReceiversGuard::push(out.clone());
+            let mut level: Vec<TypeExpr> = Vec::new();
+            'level: {
             let (cc, arg_index, arg_name) = match scope {
                 LambdaScope::Declared(type_text) => {
                     push_lambda_receiver_from_type_text(
                         idx,
-                        &mut out,
+                        &mut level,
                         type_text,
                         file_id,
                         from_enclosing,
                         mode,
                     );
-                    continue;
+                    break 'level;
                 }
                 LambdaScope::Call {
                     chain,
@@ -9182,7 +9353,7 @@ fn enclosing_lambda_receiver_types_matching(
                 } => (chain, arg_index, arg_name),
             };
             let Some(callee) = cc.last().map(|s| s.as_str()) else {
-                continue;
+                break 'level;
             };
             // 1a. Scope functions `x.apply { ... }` / `x.run { ... }` (workspace and binary receivers)
             if matches!(callee, "apply" | "run") && cc.len() >= 2 {
@@ -9196,11 +9367,11 @@ fn enclosing_lambda_receiver_types_matching(
                     0,
                 ) {
                     push_receiver_type(
-                        &mut out,
+                        &mut level,
                         normalize_receiver_type(idx, file_id, rty, from_enclosing, mode),
                     );
                 }
-                continue;
+                break 'level;
             }
             // 1a-bis. `with(x) { ... }`: receiver is the first argument, not the callee chain.
             if callee == "with" {
@@ -9208,11 +9379,11 @@ fn enclosing_lambda_receiver_types_matching(
                     infer_with_receiver_type(idx, file_id, lambda_start, from_enclosing, mode)
                 {
                     push_receiver_type(
-                        &mut out,
+                        &mut level,
                         normalize_receiver_type(idx, file_id, rty, from_enclosing, mode),
                     );
                 }
-                continue;
+                break 'level;
             }
             // 1b. Workspace functions taking a receiver lambda (`fun Row(content: BoxScope.() -> Unit)`,
             // `boxHost.scoped { ... }`, `NullableRowWrapper { ... }`) — checked BEFORE hardcoded
@@ -9244,9 +9415,19 @@ fn enclosing_lambda_receiver_types_matching(
                     let param_ty = select_lambda_param_type(d, arg_index, arg_name)
                         .or_else(|| if d.params.is_empty() { d.return_type.clone() } else { None });
                     if let Some(pty) = param_ty {
+                        let pty = substitute_lambda_param_type(
+                            idx,
+                            file_id,
+                            from_enclosing,
+                            Some(byte),
+                            mode,
+                            out.first(),
+                            did,
+                            &pty,
+                        );
                         push_lambda_receiver_from_type_text(
                             idx,
-                            &mut out,
+                            &mut level,
                             &pty,
                             did.file,
                             d.parent_idx,
@@ -9263,7 +9444,7 @@ fn enclosing_lambda_receiver_types_matching(
                         if let Some(dt) = lb.declared_type.as_deref() {
                             push_lambda_receiver_from_type_text(
                                 idx,
-                                &mut out,
+                                &mut level,
                                 dt,
                                 file,
                                 from_enclosing,
@@ -9280,7 +9461,7 @@ fn enclosing_lambda_receiver_types_matching(
                         if let Some(pty) = p.type_ref.as_deref() {
                             push_lambda_receiver_from_type_text(
                                 idx,
-                                &mut out,
+                                &mut level,
                                 pty,
                                 decl.file,
                                 d.parent_idx,
@@ -9325,7 +9506,7 @@ fn enclosing_lambda_receiver_types_matching(
                                 );
                                 for lrecv in expanded.function_receiver_types() {
                                     push_receiver_type(
-                                        &mut out,
+                                        &mut level,
                                         normalize_receiver_type(
                                             idx,
                                             file_id,
@@ -9343,7 +9524,7 @@ fn enclosing_lambda_receiver_types_matching(
                 _ => {}
             }
             if workspace_callee || binary_pushed_receiver {
-                continue;
+                break 'level;
             }
             // 1c. Well-known Jetpack Compose layout / lazy / animation binary scope builders
             let compose_scope = match callee {
@@ -9382,8 +9563,15 @@ fn enclosing_lambda_receiver_types_matching(
                 _ => None,
             };
             if let Some(sfqn) = compose_scope {
-                push_receiver_type(&mut out, TypeExpr::parse(sfqn));
+                push_receiver_type(&mut level, TypeExpr::parse(sfqn));
             }
+            }
+            // Receivers of this (inner) level precede the accumulated outer ones.
+            let mut merged = level;
+            for ty in out.drain(..) {
+                push_receiver_type(&mut merged, ty);
+            }
+            out = merged;
         }
     }
 
@@ -9413,20 +9601,28 @@ pub(crate) fn enclosing_implicit_receiver_types(
         }
     }
     if IN_IMPLICIT_RECEIVER_SCOPES.with(|c| c.replace(true)) {
-        return Vec::new();
+        // Re-entrant resolution from a nested DSL builder: the outer receivers were passed
+        // explicitly by the enclosing frame, so return them instead of aborting (#484).
+        return current_extra_implicit_receivers().unwrap_or_default();
     }
     let _guard = Guard;
 
     let region = implicit_scope_region(idx, file_id, from_enclosing, at_byte, mode);
-    if let Some(hit) =
-        IMPLICIT_SCOPE_CACHE.with(|c| c.borrow().as_ref().and_then(|m| m.get(&region).cloned()))
-    {
-        #[cfg(test)]
-        IMPLICIT_SCOPE_HITS.with(|c| c.set(c.get() + 1));
-        return hit;
+    // A nested DSL resolution frame provides outer receivers explicitly; its answers depend on
+    // that frame, so they must never be memoized in the request cache (#484).
+    let extra = current_extra_implicit_receivers();
+    let cacheable = extra.is_none();
+    if cacheable {
+        if let Some(hit) = IMPLICIT_SCOPE_CACHE
+            .with(|c| c.borrow().as_ref().and_then(|m| m.get(&region).cloned()))
+        {
+            #[cfg(test)]
+            IMPLICIT_SCOPE_HITS.with(|c| c.set(c.get() + 1));
+            return hit;
+        }
     }
 
-    let mut out: Vec<TypeExpr> = Vec::new();
+    let mut out: Vec<TypeExpr> = extra.unwrap_or_default();
 
     // 1. Enclosing lambda scopes covering `at_byte` (innermost first!)
     out.extend(enclosing_lambda_receiver_types(
@@ -9454,13 +9650,15 @@ pub(crate) fn enclosing_implicit_receiver_types(
     // 3. Context parameters (`context(c: Ctx)`) and legacy context receivers (`context(Ctx)`)
     collect_context_receiver_types(idx, file_id, from_enclosing, at_byte, mode, &mut out);
 
-    IMPLICIT_SCOPE_CACHE.with(|c| {
-        if let Some(map) = c.borrow_mut().as_mut() {
-            #[cfg(test)]
-            IMPLICIT_SCOPE_COMPUTES.with(|n| n.set(n.get() + 1));
-            map.insert(region, out.clone());
-        }
-    });
+    if cacheable {
+        IMPLICIT_SCOPE_CACHE.with(|c| {
+            if let Some(map) = c.borrow_mut().as_mut() {
+                #[cfg(test)]
+                IMPLICIT_SCOPE_COMPUTES.with(|n| n.set(n.get() + 1));
+                map.insert(region, out.clone());
+            }
+        });
+    }
     out
 }
 
@@ -9890,7 +10088,11 @@ fn lambda_param_type_for_target(
                 te = te.substitute(&mapping);
             }
             let expanded = expand_typealias(idx, did.file, &te, d.parent_idx, mode, 0);
-            expanded.function_param_type(param_index)
+            if let Some(ft) = expanded.function_param_type(param_index) {
+                return Some(ft);
+            }
+            resolve_sam_method(idx, file_id, enclosing, mode, &expanded)
+                .and_then(|sam| sam.function_param_type(param_index))
         }
         ResolvedTarget::BinarySymbol { fqn, member_name, ..} => {
             let cls = idx.binary.lookup_fqn(fqn)?;
@@ -9958,9 +10160,122 @@ fn lambda_param_type_for_target(
             );
             let te = TypeExpr::parse(&pty).substitute(&mapping);
             let expanded = expand_typealias(idx, file_id, &te, enclosing, mode, 0);
-            expanded.function_param_type(param_index)
+            if let Some(ft) = expanded.function_param_type(param_index) {
+                return Some(ft);
+            }
+            resolve_sam_method(idx, file_id, enclosing, mode, &expanded)
+                .and_then(|sam| sam.function_param_type(param_index))
         }
         _ => None,
+    }
+}
+
+/// The function type of a SAM interface's single abstract method, so a lambda passed where a
+/// `fun interface` / Java functional interface is expected gets typed parameters (#486).
+/// Handles workspace `fun interface` declarations and binary Java/Kotlin interfaces with
+/// exactly one abstract method.
+fn resolve_sam_method(
+    idx: &WorkspaceIndex,
+    file_id: FileId,
+    enclosing: Option<u32>,
+    mode: ResolveMode,
+    ty: &TypeExpr,
+) -> Option<TypeExpr> {
+    match resolve_type_target_with_mode(idx, file_id, &ty.base, enclosing, mode)? {
+        ResolvedTarget::WorkspaceDecl(did) => {
+            let d = idx.decl(did);
+            if !d.modifiers.is_fun_interface {
+                return None;
+            }
+            let methods: Vec<DeclId> = idx
+                .members_of(did)
+                .iter()
+                .copied()
+                .filter(|&m| idx.decl(m).kind == DeclKind::Function)
+                .collect();
+            if methods.len() != 1 {
+                return None;
+            }
+            let mid = methods[0];
+            let md = idx.decl(mid);
+            let params: Vec<String> = md
+                .params
+                .iter()
+                .map(|p| p.type_ref.clone().unwrap_or_else(|| "Any".to_string()))
+                .collect();
+            let ret = md.return_type.clone().unwrap_or_else(|| "Unit".to_string());
+            let raw = format!("({}) -> {ret}", params.join(", "));
+            Some(substitute_type_params(
+                idx, file_id, enclosing, None, mode, ty, mid, &raw,
+            ))
+        }
+        ResolvedTarget::BinarySymbol {
+            fqn,
+            member_name: None,
+            ..
+        } => {
+            let cls = idx.binary.lookup_fqn(&fqn)?;
+            if cls.kind != knav_binary::BinaryClassKind::Interface {
+                return None;
+            }
+            let mut visited = rustc_hash::FxHashSet::default();
+            let mut methods: Vec<(&knav_binary::BinaryClass, &knav_binary::BinaryMember)> =
+                Vec::new();
+            collect_binary_abstract_methods(idx, &fqn, &mut visited, &mut methods);
+            // Bridge/synthetic duplicates share a name; a SAM has exactly one distinct method.
+            methods.sort_by(|a, b| a.1.name.cmp(&b.1.name));
+            methods.dedup_by(|a, b| a.1.name == b.1.name);
+            if methods.len() != 1 {
+                return None;
+            }
+            let (bcls, bm) = methods[0];
+            let mapping: Vec<(String, String)> = bcls
+                .type_params
+                .iter()
+                .zip(ty.args.iter())
+                .map(|(t, a)| (t.to_string(), a.clone()))
+                .collect();
+            let params: Vec<String> = bm
+                .param_types()
+                .iter()
+                .map(|t| TypeExpr::parse(t).substitute(&mapping).format())
+                .collect();
+            let ret = TypeExpr::parse(&bm.return_type)
+                .substitute(&mapping)
+                .format();
+            Some(TypeExpr::parse(&format!("({}) -> {ret}", params.join(", "))))
+        }
+        _ => None,
+    }
+}
+
+/// Collect abstract instance methods of a binary class/interface and its supertypes.
+fn collect_binary_abstract_methods<'a>(
+    idx: &'a WorkspaceIndex,
+    fqn: &str,
+    visited: &mut rustc_hash::FxHashSet<String>,
+    out: &mut Vec<(&'a knav_binary::BinaryClass, &'a knav_binary::BinaryMember)>,
+) {
+    if !visited.insert(fqn.to_string()) {
+        return;
+    }
+    let Some(cls) = idx.binary.lookup_fqn(fqn) else {
+        return;
+    };
+    for m in &cls.members {
+        if m.is_method()
+            && !m.is_static()
+            && !m.has_default_impl()
+            && !m.name.ends_with("$default")
+        {
+            out.push((cls, m));
+        }
+    }
+    if let Some(sup) = &cls.super_fqn {
+        collect_binary_abstract_methods(idx, sup, visited, out);
+    }
+    for itf in &cls.interfaces {
+        collect_binary_abstract_methods(idx, itf, visited, out);
     }
 }
 
@@ -9983,6 +10298,42 @@ fn select_lambda_param_type(
         }
     }
     d.params.last().and_then(|p| p.type_ref.clone())
+}
+
+/// Substitute the type parameters of a receiver-lambda parameter from the receiver the callee
+/// was invoked on: `MyScope<String>.section(block: SubScope<T>.() -> Unit)` binds `T = String`
+/// (#484). Only runs when the raw type actually mentions one of the callee's/owner's params.
+#[allow(clippy::too_many_arguments)]
+fn substitute_lambda_param_type(
+    idx: &WorkspaceIndex,
+    file_id: FileId,
+    from_enclosing: Option<u32>,
+    at_byte: Option<u32>,
+    mode: ResolveMode,
+    recv: Option<&TypeExpr>,
+    did: DeclId,
+    raw: &str,
+) -> String {
+    let Some(recv) = recv else {
+        return raw.to_string();
+    };
+    let d = idx.decl(did);
+    let mut candidates: Vec<&str> = d.type_params.iter().map(|s| s.as_str()).collect();
+    if let Some(parent_idx) = d.parent_idx {
+        candidates.extend(
+            idx.decl(DeclId {
+                file: did.file,
+                idx: parent_idx,
+            })
+            .type_params
+            .iter()
+            .map(|s| s.as_str()),
+        );
+    }
+    if candidates.is_empty() || !candidates.iter().any(|tp| type_mentions_param(raw, tp)) {
+        return raw.to_string();
+    }
+    substitute_type_params(idx, file_id, from_enclosing, at_byte, mode, recv, did, raw).format()
 }
 
 fn select_binary_lambda_param_type(
@@ -10216,14 +10567,14 @@ fn with_first_argument_chain(
 }
 
 /// Collect context parameter (`context(c: Ctx)`) and legacy context receiver (`context(Ctx)`)
-/// types for every enclosing declaration, nearest first. Both syntaxes are recorded by the
-/// extractor before the declaration's name span (unlike ordinary parameters, return types and
-/// bounds), so they can be identified from the existing summary without new fields.
+/// types for every enclosing declaration, nearest first. The extractor records them on
+/// `DeclSummary::context_receivers` in source order; the last one is the innermost receiver
+/// (like `fun A.B.foo()`), so they are pushed in reverse.
 fn collect_context_receiver_types(
     idx: &WorkspaceIndex,
     file_id: FileId,
     from_enclosing: Option<u32>,
-    at_byte: Option<u32>,
+    _at_byte: Option<u32>,
     mode: ResolveMode,
     out: &mut Vec<TypeExpr>,
 ) {
@@ -10231,37 +10582,10 @@ fn collect_context_receiver_types(
     let mut cur = from_enclosing;
     while let Some(didx) = cur {
         let d = &file.summary.decls[didx as usize];
-        let mut types: Vec<(u32, TypeExpr)> = Vec::new();
-        for lb in &file.summary.locals {
-            if !lb.is_param
-                || lb.declared_type.is_none()
-                || lb.decl_span.start_byte >= d.name_span.start_byte
-                || !lb.scope_span.contains_byte(d.name_span.start_byte)
-            {
-                continue;
-            }
-            if let Some(byte) = at_byte {
-                if !lb.scope_span.contains_byte(byte) {
-                    continue;
-                }
-            }
-            if let Some(ref dt) = lb.declared_type {
-                types.push((lb.decl_span.start_byte, TypeExpr::parse(dt)));
-            }
-        }
-        for occ in &file.summary.occurrences {
-            if occ.enclosing_decl == Some(didx)
-                && occ.kind == OccKind::TypeRef
-                && occ.span.start_byte < d.name_span.start_byte
-            {
-                types.push((occ.span.start_byte, TypeExpr::parse(&occ.name)));
-            }
-        }
-        types.sort_by_key(|(b, _)| *b);
-        for (_, ty) in types.into_iter().rev() {
+        for ty in d.context_receivers.iter().rev() {
             push_receiver_type(
                 out,
-                normalize_receiver_type(idx, file_id, ty, from_enclosing, mode),
+                normalize_receiver_type(idx, file_id, TypeExpr::parse(ty), from_enclosing, mode),
             );
         }
         cur = d.parent_idx;
@@ -11352,7 +11676,9 @@ fn hint_param_penalty(
             }
         }
         ArgTypeHint::Type(h) => hint_type_penalty(ctx, h, param, type_params),
-        ArgTypeHint::Lambda { arity, .. } => lambda_param_penalty(param, *arity, type_params),
+        ArgTypeHint::Lambda { arity, .. } => {
+            lambda_param_penalty(ctx, param, *arity, type_params)
+        }
         ArgTypeHint::Chain { segments, at_byte } => {
             // Navigation (`h.name`) and call results (`nameOf()`) need the index-aware chain
             // inference; `Unknown` (no context / unresolved) stays neutral (#232).
@@ -11441,7 +11767,12 @@ fn hint_type_penalty(
 /// Penalty of a lambda literal against a declared parameter type. A lambda is only
 /// applicable to a function type; among those, an explicit parameter count must match.
 /// Unknown parameter types stay neutral so an unresolved receiver never decides (#254).
-fn lambda_param_penalty(param: &str, lambda_arity: Option<usize>, type_params: &[String]) -> u32 {
+fn lambda_param_penalty(
+    ctx: Option<&HintCtx<'_>>,
+    param: &str,
+    lambda_arity: Option<usize>,
+    type_params: &[String],
+) -> u32 {
     // Kotlin function types always contain `->`; parsing every ordinary parameter type in
     // the candidate loop is what made completion expensive. Only parse when it can be one.
     if param.contains("->") {
@@ -11465,6 +11796,24 @@ fn lambda_param_penalty(param: &str, lambda_arity: Option<usize>, type_params: &
             Some(a) if a != n => 2,
             _ => 0,
         };
+    }
+    // A SAM interface accepts a lambda even though the declared parameter is not a
+    // function type (`View.OnClickListener`, `fun interface OnClick`).
+    if let Some(ctx) = ctx {
+        if let Some(param_file) = ctx.param_file {
+            if let Some(sam) = resolve_sam_method(
+                ctx.idx,
+                param_file,
+                ctx.param_enclosing,
+                ResolveMode::Strict,
+                &TypeExpr::parse(param),
+            ) {
+                return match (lambda_arity, sam.function_arity()) {
+                    (Some(a), Some(sam_arity)) if a != sam_arity => 2,
+                    _ => 0,
+                };
+            }
+        }
     }
     2
 }
@@ -11782,6 +12131,27 @@ fn named_missing_required(d: &DeclSummary, hints: &[ArgTypeHint]) -> u32 {
         .count() as u32
 }
 
+thread_local! {
+    /// True while resolving an occurrence written in a Java file. Java cannot omit Kotlin
+    /// default arguments unless the callee is `@JvmOverloads` (which materializes real JVM
+    /// overloads) (#486).
+    static JAVA_CALL_SITE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+struct JavaCallSiteGuard(bool);
+
+impl JavaCallSiteGuard {
+    fn enter(is_java: bool) -> Self {
+        JavaCallSiteGuard(JAVA_CALL_SITE.with(|c| c.replace(is_java)))
+    }
+}
+
+impl Drop for JavaCallSiteGuard {
+    fn drop(&mut self) {
+        JAVA_CALL_SITE.with(|c| c.set(self.0));
+    }
+}
+
 fn arg_count_penalty(d: &DeclSummary, arg_count: Option<u16>) -> u32 {
     let Some(argc) = arg_count else { return 0 };
     if d.params.is_empty() && argc == 0 {
@@ -11793,10 +12163,14 @@ fn arg_count_penalty(d: &DeclSummary, arg_count: Option<u16>) -> u32 {
     } else {
         d.params.len() as u16
     };
+    let java_caller = JAVA_CALL_SITE.with(|c| c.get());
     let min_p = d
         .params
         .iter()
-        .filter(|p| !p.has_default && !p.is_vararg)
+        .filter(|p| {
+            !p.is_vararg
+                && (!p.has_default || (java_caller && !d.modifiers.is_jvm_overloads))
+        })
         .count() as u16;
     if argc >= min_p && argc <= max_p {
         0
@@ -12062,6 +12436,36 @@ pub(crate) fn to_java_is_getter(prop: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// #486: a Java call site may only omit Kotlin default arguments when the callee is
+    /// `@JvmOverloads` (the JVM overloads actually exist).
+    #[test]
+    fn java_call_site_requires_jvm_overloads_for_default_arguments() {
+        let parsed =
+            knav_syntax::kotlin::parse_kotlin("package p\nfun foo(a: Int = 1) {}\n");
+        let mut d = parsed
+            .decls
+            .iter()
+            .find(|d| d.name == "foo")
+            .expect("foo")
+            .clone();
+        assert_eq!(arg_count_penalty(&d, Some(0)), 0, "Kotlin callers use defaults");
+        {
+            let _java = JavaCallSiteGuard::enter(true);
+            assert_eq!(
+                arg_count_penalty(&d, Some(0)),
+                2,
+                "Java callers cannot omit a default without @JvmOverloads"
+            );
+            d.modifiers.is_jvm_overloads = true;
+            assert_eq!(
+                arg_count_penalty(&d, Some(0)),
+                0,
+                "@JvmOverloads materializes the overload Java calls"
+            );
+        }
+        assert_eq!(arg_count_penalty(&d, Some(0)), 0);
+    }
     use knav_binary::{BinaryClass, BinaryClassKind, BinaryTypeAlias, BinaryMember, BUILTIN_JAR_ID};
     use knav_index::BuildOptions;
     use tempfile::tempdir;

@@ -73,6 +73,7 @@ pub fn signature_help_at(
     utf8_col: u32,
 ) -> Option<SignatureHelpResult> {
     let file = idx.get_file(file_id)?;
+    let java_caller = file.summary.language == knav_syntax::SourceLanguage::Java;
     let cursor_byte = line_col_to_byte(source_text, line, utf8_col);
     if is_inside_comment(source_text, cursor_byte, file.summary.language) {
         return None;
@@ -224,9 +225,10 @@ pub fn signature_help_at(
 
             for odid in overload_dids {
                 let od = idx.decl(odid);
-                let item = build_workspace_signature(od);
-                if seen_labels.insert(item.label.clone()) {
-                    signatures.push(item);
+                for item in workspace_signatures_for_caller(od, java_caller) {
+                    if seen_labels.insert(item.label.clone()) {
+                        signatures.push(item);
+                    }
                 }
             }
         }
@@ -425,12 +427,46 @@ pub fn signature_help_at(
 }
 
 fn build_workspace_signature(d: &DeclSummary) -> SignatureItem {
+    build_workspace_signature_limited(d, None, true)
+}
+
+/// The JVM overloads a Java caller can actually invoke for `d`. Java has no default
+/// arguments: without `@JvmOverloads` only the full parameter list exists (plus vararg
+/// shortening), and with it one overload per trailing default parameter (#486).
+fn workspace_signatures_for_caller(d: &DeclSummary, java_caller: bool) -> Vec<SignatureItem> {
+    if !java_caller || d.params.is_empty() {
+        return vec![build_workspace_signature(d)];
+    }
+    let max = d.params.len();
+    let trailing_defaults = d.params.iter().rev().take_while(|p| p.has_default).count();
+    let required = d.params.iter().filter(|p| !p.has_default && !p.is_vararg).count();
+    let mut min = if d.modifiers.is_jvm_overloads {
+        max - trailing_defaults
+    } else {
+        max
+    };
+    if d.params.last().is_some_and(|p| p.is_vararg) {
+        min = min.saturating_sub(1);
+    }
+    let min = min.max(required).min(max);
+    (min..=max)
+        .rev()
+        .map(|n| build_workspace_signature_limited(d, Some(n), false))
+        .collect()
+}
+
+fn build_workspace_signature_limited(
+    d: &DeclSummary,
+    limit: Option<usize>,
+    show_defaults: bool,
+) -> SignatureItem {
     let parameters: Vec<SignatureParamInfo> = d
         .params
         .iter()
+        .take(limit.unwrap_or(usize::MAX))
         .map(|p| {
             let ty = p.type_ref.as_deref().unwrap_or("Any");
-            let def = if p.has_default { " = ..." } else { "" };
+            let def = if show_defaults && p.has_default { " = ..." } else { "" };
             SignatureParamInfo {
                 label: format!("{}: {ty}{def}", p.name),
                 name: Some(p.name.clone()),

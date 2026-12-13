@@ -3779,6 +3779,359 @@ class Outer {
         resolve_ws(&idx, fid, 16, 12, "p.Builder.config");
     }
 
+    /// #484: three nested custom DSL builders resolve each level against the receivers of the
+    /// enclosing builders (outermost-first), and the innermost applicable member wins.
+    #[test]
+    fn three_level_nested_custom_dsl_scopes_resolve_innermost() {
+        let (tmp, idx) = build_single_file(&[(
+            "app/src/main/kotlin/p/A.kt",
+            r#"package p
+
+class OuterScope {
+    fun mid(block: MidScope.() -> Unit) {}
+    fun helper() {}
+}
+class MidScope {
+    fun inner(block: InnerScope.() -> Unit) {}
+    fun helper() {}
+}
+class InnerScope {
+    fun helper() {}
+}
+fun outer(block: OuterScope.() -> Unit) {}
+fun use() {
+    outer {
+        mid {
+            inner {
+                helper()
+            }
+        }
+    }
+}
+"#,
+        )]);
+        let fid = idx
+            .file_id_for_path(&tmp.path().join("app/src/main/kotlin/p/A.kt"))
+            .unwrap();
+        resolve_ws_strict(&idx, fid, 18, 16, "p.InnerScope.helper");
+    }
+
+    /// #484: a generic receiver-lambda parameter is substituted from the enclosing receiver
+    /// (`MyScope<String>.section(block: SubScope<T>.() -> Unit)` binds `T = String`).
+    #[test]
+    fn nested_generic_dsl_scope_substitutes_outer_receiver_argument() {
+        let (tmp, idx) = build_single_file(&[(
+            "app/src/main/kotlin/p/A.kt",
+            r#"package p
+
+class SubScope<T> {
+    fun value(): T = TODO()
+}
+
+class MyScope<T> {
+    fun section(block: SubScope<T>.() -> Unit) {}
+}
+
+fun use(scope: MyScope<String>) {
+    scope.apply {
+        section {
+            value()
+        }
+    }
+}
+"#,
+        )]);
+        let fid = idx
+            .file_id_for_path(&tmp.path().join("app/src/main/kotlin/p/A.kt"))
+            .unwrap();
+        let occ = idx
+            .file(fid)
+            .summary
+            .occurrences
+            .iter()
+            .find(|o| o.name == "value" && o.kind != knav_syntax::OccKind::DeclName)
+            .expect("value occurrence");
+        assert!(
+            resolve_occurrence_with_mode(&idx, fid, occ, ResolveMode::Strict).is_some(),
+            "SubScope.value must resolve inside the nested generic DSL"
+        );
+        let receivers = crate::resolve::enclosing_lambda_receiver_types(
+            &idx,
+            fid,
+            occ.enclosing_decl,
+            Some(occ.span.start_byte),
+            ResolveMode::Strict,
+        );
+        assert!(
+            receivers.iter().any(|t| t.format().contains("SubScope<String>")),
+            "expected SubScope<String> receiver, got {receivers:?}"
+        );
+    }
+
+    /// #485: an expression-bodied function is evaluated in its own scope, not inside a
+    /// trailing lambda whose parameter shadows a root of the initializer chain.
+    #[test]
+    fn expression_body_function_uses_own_scope_not_trailing_lambda_param() {
+        let (tmp, idx) = build_single_file(&[(
+            "app/src/main/kotlin/p/A.kt",
+            r#"package p
+
+class Repo {
+    fun load(): Loaded = Loaded()
+}
+class Loaded {
+    fun map(block: (Int) -> Int): String = ""
+}
+class Host {
+    val repository: Repo = Repo()
+    fun compute() = repository.load().map { repository -> repository }
+}
+"#,
+        )]);
+        let fid = idx
+            .file_id_for_path(&tmp.path().join("app/src/main/kotlin/p/A.kt"))
+            .unwrap();
+        let did = idx
+            .file(fid)
+            .summary
+            .decls
+            .iter()
+            .position(|d| d.name == "compute")
+            .map(|i| knav_index::DeclId {
+                file: fid,
+                idx: i as u32,
+            })
+            .expect("compute");
+        assert_eq!(
+            crate::resolve::infer_decl_type(&idx, did, 0).map(|t| t.format()),
+            Some("kotlin.String".to_string())
+        );
+    }
+
+    /// #485: a generic factory at the root of a multi-step chain binds its type parameters from
+    /// the call arguments before the chain continues (`make(Item()).value.title`).
+    #[test]
+    fn multi_step_chain_refines_root_generic_call() {
+        let (tmp, idx) = build_single_file(&[(
+            "app/src/main/kotlin/p/A.kt",
+            r#"package p
+
+class Item {
+    val title: String = ""
+}
+class Box<T>(val value: T)
+fun <T> make(v: T): Box<T> = Box(v)
+fun use() {
+    val x = make(Item()).value.title
+}
+"#,
+        )]);
+        let fid = idx
+            .file_id_for_path(&tmp.path().join("app/src/main/kotlin/p/A.kt"))
+            .unwrap();
+        let occ = idx
+            .file(fid)
+            .summary
+            .occurrences
+            .iter()
+            .find(|o| o.name == "title" && o.kind != knav_syntax::OccKind::DeclName)
+            .expect("title occurrence");
+        match resolve_occurrence_with_mode(&idx, fid, occ, ResolveMode::Strict) {
+            Some(ResolvedTarget::WorkspaceDecl(did)) => {
+                assert_eq!(idx.decl(did).fqn, "p.Item.title")
+            }
+            other => panic!("expected p.Item.title, got {other:?}"),
+        }
+    }
+
+    /// #485: a lambda argument's inferred return type binds the callee's type parameter, so the
+    /// rest of the chain sees `List<Item>` instead of `List<T>` (`build { Item() }.first().title`).
+    #[test]
+    fn lambda_return_hint_refines_generic_call_in_chain() {
+        let (tmp, idx) = build_single_file(&[(
+            "app/src/main/kotlin/p/A.kt",
+            r#"package p
+
+class Item {
+    val title: String = ""
+}
+fun <T> build(block: () -> T): List<T> = listOf(block())
+fun use() {
+    val x = build { Item() }.first().title
+}
+"#,
+        )]);
+        let fid = idx
+            .file_id_for_path(&tmp.path().join("app/src/main/kotlin/p/A.kt"))
+            .unwrap();
+        let occ = idx
+            .file(fid)
+            .summary
+            .occurrences
+            .iter()
+            .find(|o| o.name == "title" && o.kind != knav_syntax::OccKind::DeclName)
+            .expect("title occurrence");
+        match resolve_occurrence_with_mode(&idx, fid, occ, ResolveMode::Strict) {
+            Some(ResolvedTarget::WorkspaceDecl(did)) => {
+                assert_eq!(idx.decl(did).fqn, "p.Item.title")
+            }
+            other => panic!("expected p.Item.title, got {other:?}"),
+        }
+    }
+
+    /// #485: destructuring a binary `Pair`-like value reads `component{N}()` from bytecode and
+    /// substitutes the receiver's type arguments.
+    #[test]
+    fn destructured_binary_component_resolves() {
+        let (tmp, mut idx) = build_single_file(&[(
+            "app/src/main/kotlin/p/A.kt",
+            r#"package p
+
+class Item { val title: String = "" }
+fun use(pair: kotlin.Pair<Item, Int>) {
+    val (a, b) = pair
+    a.title
+}
+"#,
+        )]);
+        let mut pair = mk_binary_class("kotlin.Pair", BinaryClassKind::Class, vec![
+            mk_binary_member("component1", true, None, &[], &[], "A"),
+            mk_binary_member("component2", true, None, &[], &[], "B"),
+        ]);
+        pair.type_params = vec!["A".to_string(), "B".to_string()];
+        add_binary_classes(&mut idx, vec![pair]);
+        let fid = idx
+            .file_id_for_path(&tmp.path().join("app/src/main/kotlin/p/A.kt"))
+            .unwrap();
+        resolve_ws_strict(&idx, fid, 5, 6, "p.Item.title");
+    }
+
+    /// #486: a lambda passed where a workspace `fun interface` is expected gets the SAM
+    /// method's parameter types.
+    #[test]
+    fn workspace_fun_interface_sam_lambda_param_is_typed() {
+        let (tmp, idx) = build_single_file(&[(
+            "app/src/main/kotlin/p/A.kt",
+            r#"package p
+
+class View { fun touch() {} }
+fun interface OnClick { fun onClick(v: View) }
+fun setListener(l: OnClick) {}
+fun use() {
+    setListener { v ->
+        v.touch()
+    }
+}
+"#,
+        )]);
+        let fid = idx
+            .file_id_for_path(&tmp.path().join("app/src/main/kotlin/p/A.kt"))
+            .unwrap();
+        resolve_ws_strict(&idx, fid, 7, 10, "p.View.touch");
+    }
+
+    /// #486: a lambda passed to a binary Java SAM interface gets the SAM method's parameter
+    /// types (`Consumer.consume(Item)`).
+    #[test]
+    fn binary_java_sam_lambda_param_is_typed() {
+        let (tmp, mut idx) = build_single_file(&[(
+            "app/src/main/kotlin/p/A.kt",
+            r#"package p
+
+class Item { val title: String = "" }
+fun setConsumer(c: Consumer) {}
+fun use() {
+    setConsumer { item ->
+        item.title
+    }
+}
+"#,
+        )]);
+        add_binary_classes(
+            &mut idx,
+            vec![mk_binary_class(
+                "p.Consumer",
+                BinaryClassKind::Interface,
+                vec![mk_binary_member(
+                    "consume",
+                    true,
+                    None,
+                    &[("item", "p.Item")],
+                    &[false],
+                    "Unit",
+                )],
+            )],
+        );
+        let fid = idx
+            .file_id_for_path(&tmp.path().join("app/src/main/kotlin/p/A.kt"))
+            .unwrap();
+        resolve_ws_strict(&idx, fid, 6, 13, "p.Item.title");
+    }
+
+    /// #486: a Java `import static p.UtilKt.*;` resolves Kotlin top-level members of the
+    /// `UtilKt` file facade.
+    #[test]
+    fn java_wildcard_static_facade_import_resolves_kotlin_top_level() {
+        let (tmp, idx) = build_single_file(&[
+            (
+                "app/src/main/kotlin/p/Util.kt",
+                "package p\n\nfun helper() {}\n",
+            ),
+            (
+                "app/src/main/java/q/Use.java",
+                r#"package q;
+
+import static p.UtilKt.*;
+
+public class Use {
+    void use() {
+        helper();
+    }
+}
+"#,
+            ),
+        ]);
+        let fid = idx
+            .file_id_for_path(&tmp.path().join("app/src/main/java/q/Use.java"))
+            .unwrap();
+        resolve_ws_strict(&idx, fid, 6, 8, "p.helper");
+    }
+
+    /// #486: a Java caller sees exactly the JVM overloads that exist: `@JvmOverloads`
+    /// generates one per trailing default, while a plain Kotlin function has only the full
+    /// parameter list.
+    #[test]
+    fn java_signature_help_lists_only_real_jvm_overloads() {
+        let kotlin = "package p\n\n@JvmOverloads\nfun foo(a: Int = 1, b: Int = 2) {}\n\nfun bar(a: Int = 1, b: Int = 2) {}\n";
+        let java = "package q;\n\nimport static p.UtilKt.*;\n\npublic class Use {\n    void use() {\n        foo(\n    }\n}\n";
+        let (tmp, idx) = build_single_file(&[
+            ("app/src/main/kotlin/p/Util.kt", kotlin),
+            ("app/src/main/java/q/Use.java", java),
+        ]);
+        let fid = idx
+            .file_id_for_path(&tmp.path().join("app/src/main/java/q/Use.java"))
+            .unwrap();
+        let foo = signature_help_at(&idx, fid, java, 6, 12).expect("foo signature help");
+        let mut foo_lens: Vec<usize> = foo.signatures.iter().map(|s| s.parameters.len()).collect();
+        foo_lens.sort_unstable();
+        assert_eq!(foo_lens, vec![0, 1, 2], "@JvmOverloads overloads: {:?}", foo.signatures);
+        assert!(
+            foo.signatures.iter().all(|s| !s.label.contains("= ...")),
+            "Java cannot omit defaults: {:?}",
+            foo.signatures
+        );
+
+        let bar_src = java.replace("foo(", "bar(");
+        let bar = signature_help_at(&idx, fid, &bar_src, 6, 12).expect("bar signature help");
+        assert_eq!(
+            bar.signatures.len(),
+            1,
+            "without @JvmOverloads Java only sees the full signature: {:?}",
+            bar.signatures
+        );
+        assert_eq!(bar.signatures[0].parameters.len(), 2);
+    }
+
     /// #50: context parameters and legacy context receivers are implicit dispatch scopes.
     #[test]
     fn context_parameters_and_legacy_context_receivers_are_dispatch_scopes() {
