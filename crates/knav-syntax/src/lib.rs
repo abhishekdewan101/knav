@@ -1356,6 +1356,71 @@ fun f(): String {
         }
     }
 
+    /// #408: `a.b[i] = 1` is a `directly_assignable_expression` whose `indexing_suffix` was
+    /// dropped by the navigation walker, so the index expression `i` vanished entirely.
+    #[test]
+    fn kotlin_assignment_lhs_indexing_suffix_emits_index_once() {
+        let src = "fun g(a: A, i: Int) { a.b[i] = 1 }";
+        let p = kotlin::parse_kotlin(src);
+        let index_start = src.find("a.b[").unwrap() as u32;
+        let index_occs: Vec<&IdentOccurrence> = p
+            .occurrences
+            .iter()
+            .filter(|o| o.name == "i" && o.span.start_byte > index_start)
+            .collect();
+        assert_eq!(
+            index_occs.len(),
+            1,
+            "index expression must be emitted exactly once: {:?}",
+            p.occurrences
+                .iter()
+                .map(|o| (o.name.as_str(), o.kind, o.span.start_byte))
+                .collect::<Vec<_>>()
+        );
+        assert_eq!(index_occs[0].kind, OccKind::SimpleRef);
+        assert!(index_occs[0].qualifier_chain.as_slice().is_empty());
+    }
+
+    /// #408: an index in the middle of the assignment LHS must keep the following member bound
+    /// to the element type (`get` sentinel) and still emit the index exactly once.
+    #[test]
+    fn kotlin_assignment_lhs_indexing_suffix_mid_chain_models_element_receiver() {
+        let src = "fun g(a: A, i: Int) { a.b[i].c = 1 }";
+        let p = kotlin::parse_kotlin(src);
+        let index_occs: Vec<&IdentOccurrence> = p
+            .occurrences
+            .iter()
+            .filter(|o| o.name == "i" && o.kind == OccKind::SimpleRef)
+            .collect();
+        assert_eq!(index_occs.len(), 1, "index expression emitted once: {index_occs:?}");
+        let c_occs: Vec<&IdentOccurrence> = p.occurrences.iter().filter(|o| o.name == "c").collect();
+        assert_eq!(c_occs.len(), 1, "`c` emitted once: {c_occs:?}");
+        assert_eq!(
+            c_occs[0].qualifier_chain.as_slice(),
+            &["a".to_string(), "b".to_string(), "get".to_string()],
+            "`a.b[i].c` receiver must be the element type"
+        );
+    }
+
+    /// #408 read side: `a.b[i]` is an `indexing_expression`, already walked generically. Keep it
+    /// pinned so the assignment-LHS fix can never introduce a duplicate on the read path.
+    #[test]
+    fn kotlin_read_side_indexing_expression_emits_index_once() {
+        for src in [
+            "fun g(a: A, i: Int) { val x = a.b[i] }",
+            "fun g(a: A, i: Int) { a.b[i].c() }",
+            "fun g(a: A, i: Int) { a.b[i]++ }",
+        ] {
+            let p = kotlin::parse_kotlin(src);
+            let index_occs: Vec<&IdentOccurrence> = p
+                .occurrences
+                .iter()
+                .filter(|o| o.name == "i" && o.kind == OccKind::SimpleRef)
+                .collect();
+            assert_eq!(index_occs.len(), 1, "index emitted once in {src:?}: {index_occs:?}");
+        }
+    }
+
 }
 
 #[cfg(test)]

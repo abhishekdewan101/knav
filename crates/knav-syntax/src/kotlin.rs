@@ -3024,7 +3024,13 @@ impl<'a> KtCtx<'a> {
             is_class_ref: bool,
             type_args: Vec<Node<'a>>,
         }
-        let mut suffixes: Vec<NavSuffix> = Vec::new();
+        // `indexing_suffix` participates in source order: `a.b[i].c` is `a.b` -> index -> `.c`,
+        // and the receiver of `.c` is the element type, not `a.b` (#408).
+        enum NavPart<'a> {
+            Suffix(NavSuffix<'a>),
+            Index(Node<'a>),
+        }
+        let mut parts: Vec<NavPart> = Vec::new();
         let mut c = node.walk();
         for ch in node.children(&mut c) {
             if ch.kind() == "navigation_suffix" {
@@ -3048,12 +3054,14 @@ impl<'a> KtCtx<'a> {
                         }
                     }
                 }
-                suffixes.push(NavSuffix {
+                parts.push(NavPart::Suffix(NavSuffix {
                     ident,
                     is_callable_ref,
                     is_class_ref,
                     type_args,
-                });
+                }));
+            } else if ch.kind() == "indexing_suffix" {
+                parts.push(NavPart::Index(ch));
             } else if ch.kind() == "type_arguments" {
                 self.walk_node(ch, enclosing);
             } else if lhs.is_none() && is_code_node(ch) {
@@ -3085,8 +3093,20 @@ impl<'a> KtCtx<'a> {
             }
         }
 
-        let last_idx = suffixes.len().saturating_sub(1);
-        for (i, suf) in suffixes.into_iter().enumerate() {
+        let last_suffix_idx = parts
+            .iter()
+            .rposition(|p| matches!(p, NavPart::Suffix(_)));
+        for (i, part) in parts.into_iter().enumerate() {
+            let suf = match part {
+                NavPart::Index(index) => {
+                    // Walk the whole suffix so the index expression (and any nested call or
+                    // identifier) is emitted exactly once, then model the result as `get`.
+                    self.walk_node(index, enclosing);
+                    qual_chain.push("get".to_string());
+                    continue;
+                }
+                NavPart::Suffix(suf) => suf,
+            };
             for ta in suf.type_args {
                 self.walk_node(ta, enclosing);
             }
@@ -3096,7 +3116,7 @@ impl<'a> KtCtx<'a> {
             }
             let Some(si) = suf.ident else { continue };
             let name = self.text(si).to_string();
-            let is_last = i == last_idx;
+            let is_last = Some(i) == last_suffix_idx;
             let argc = if is_last && !suf.is_callable_ref {
                 call_arg_count
             } else {
