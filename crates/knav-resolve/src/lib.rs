@@ -8537,6 +8537,7 @@ public class User {
             doc: None,
             name_span: TextSpan::default(),
             full_span: TextSpan::default(),
+            context_receivers: Vec::new(),
         };
 
         // #85: space after the type-parameter list, before receiver/name.
@@ -8832,6 +8833,7 @@ fun demo() {
             doc: None,
             name_span: TextSpan::default(),
             full_span: TextSpan::default(),
+            context_receivers: Vec::new(),
         };
         assert_eq!(
             format_decl_signature(&cls),

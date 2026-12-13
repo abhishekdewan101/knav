@@ -451,6 +451,7 @@ impl<'a> KtCtx<'a> {
             "type_alias" => self.handle_type_alias(node, enclosing),
             "function_declaration" => self.handle_function(node, enclosing),
             "property_declaration" => self.handle_property(node, enclosing),
+            "destructuring_declaration" => self.handle_destructuring_declaration(node, enclosing),
             "secondary_constructor" => self.handle_secondary_ctor(node, enclosing),
             "enum_entry" => self.handle_enum_entry(node, enclosing),
             "call_expression" => self.handle_call_expr(node, enclosing),
@@ -469,6 +470,7 @@ impl<'a> KtCtx<'a> {
             "getter" => {
                 // Accessors are siblings of their property in the CST (ASI), not children, so
                 // recover the owner property before binding the implicit `field`.
+                self.mark_owner_custom_getter(node);
                 let prop_type = self.accessor_owner_property_type(node);
                 self.register_accessor_field(node, prop_type.as_deref());
                 let mut c = node.walk();
@@ -664,6 +666,9 @@ impl<'a> KtCtx<'a> {
                             if tokens.contains(&"JvmField") {
                                 mods.is_jvm_field = true;
                             }
+                            if tokens.contains(&"JvmOverloads") {
+                                mods.is_jvm_overloads = true;
+                            }
                         }
                         _ => {}
                     }
@@ -740,7 +745,7 @@ impl<'a> KtCtx<'a> {
     }
 
     fn handle_class(&mut self, node: Node, enclosing: Option<u32>) {
-        let (vis, mods) = self.extract_modifiers(node);
+        let (vis, mut mods) = self.extract_modifiers(node);
         let doc = self.extract_kdoc(node);
         let (type_params, type_param_spans) = self.extract_type_params(node);
 
@@ -756,6 +761,8 @@ impl<'a> KtCtx<'a> {
         for child in node.children(&mut cursor) {
             match child.kind() {
                 "interface" => kind = DeclKind::Interface,
+                // `fun interface` is a SAM interface: the `fun` token is a direct child.
+                "fun" => mods.is_fun_interface = true,
                 "enum" => kind = DeclKind::EnumClass,
                 "modifiers" => {
                     let mut mc = child.walk();
@@ -816,6 +823,7 @@ impl<'a> KtCtx<'a> {
             doc,
             name_span,
             full_span,
+            context_receivers: Vec::new(),
         });
 
         self.occurrences.push(IdentOccurrence {
@@ -854,6 +862,7 @@ impl<'a> KtCtx<'a> {
                 doc: None,
                 name_span: pspan,
                 full_span: pspan,
+                context_receivers: Vec::new(),
             });
             self.occurrences.push(IdentOccurrence {
                 name: (pname).into(),
@@ -1053,6 +1062,7 @@ impl<'a> KtCtx<'a> {
             doc,
             name_span,
             full_span: self.span(node),
+            context_receivers: Vec::new(),
         });
 
         if name_node.is_some() {
@@ -1111,6 +1121,7 @@ impl<'a> KtCtx<'a> {
             doc: None,
             name_span: full_span,
             full_span,
+            context_receivers: Vec::new(),
         });
         let mut c = node.walk();
         for ch in node.children(&mut c) {
@@ -1167,6 +1178,7 @@ impl<'a> KtCtx<'a> {
             doc,
             name_span,
             full_span: self.span(node),
+            context_receivers: Vec::new(),
         });
         self.occurrences.push(IdentOccurrence {
             name: name.into(),
@@ -1229,6 +1241,7 @@ impl<'a> KtCtx<'a> {
             doc: self.extract_kdoc(node),
             name_span,
             full_span: self.span(node),
+            context_receivers: Vec::new(),
         });
         self.occurrences.push(IdentOccurrence {
             name: name.into(),
@@ -1374,6 +1387,7 @@ impl<'a> KtCtx<'a> {
             doc,
             name_span,
             full_span,
+            context_receivers: Vec::new(),
         });
 
         self.occurrences.push(IdentOccurrence {
@@ -1485,6 +1499,7 @@ impl<'a> KtCtx<'a> {
             doc,
             name_span,
             full_span,
+            context_receivers: Vec::new(),
         });
 
         for p in &params {
@@ -1636,6 +1651,7 @@ impl<'a> KtCtx<'a> {
                     }
                 }
                 "getter" => {
+                    mods.has_custom_getter = true;
                     let (_, gmods) = self.extract_modifiers(child);
                     mods.is_composable |= gmods.is_composable;
                     mods.is_deprecated |= gmods.is_deprecated;
@@ -1803,6 +1819,7 @@ impl<'a> KtCtx<'a> {
                 doc: doc.clone(),
                 name_span,
                 full_span: if is_destructured { name_span } else { prop_full_span },
+                context_receivers: Vec::new(),
             });
             self.occurrences.push(IdentOccurrence {
                 name: (vname).into(),
@@ -1837,6 +1854,93 @@ impl<'a> KtCtx<'a> {
                         }
                     }
                     self.walk_node(ch, primary_decl);
+                }
+            }
+        }
+    }
+
+    /// `(a, b) = expr` without `val`/`var`: the grammar emits a standalone
+    /// `destructuring_declaration`. Bind every component with its own
+    /// `DestructuredComponent` hint, mirroring the lambda-parameter path (#484).
+    fn handle_destructuring_declaration(&mut self, node: Node, enclosing: Option<u32>) {
+        let scope_span = node
+            .parent()
+            .map(|p| self.span(p))
+            .unwrap_or_else(|| self.span(node));
+        let mut var_decls: Vec<(Node, Option<String>)> = Vec::new();
+        let mut init_node = None;
+        let mut seen_eq = false;
+        let mut c = node.walk();
+        for ch in node.children(&mut c) {
+            match ch.kind() {
+                "multi_variable_declaration" => {
+                    let mut mc = ch.walk();
+                    for sub in ch.children(&mut mc) {
+                        if sub.kind() == "variable_declaration" {
+                            if let Some(pair) = self.extract_var_decl(sub) {
+                                var_decls.push(pair);
+                            }
+                        }
+                    }
+                }
+                "modifiers" => {
+                    self.walk_modifiers_annotations(ch, enclosing, self.span(node))
+                }
+                "=" => seen_eq = true,
+                _ if seen_eq && init_node.is_none() && is_code_node(ch) => init_node = Some(ch),
+                _ => {}
+            }
+        }
+
+        let init_hint = init_node.and_then(|n| self.extract_init_hint(n));
+        let inferred_type = init_node.and_then(|n| self.infer_simple_expr_type(n));
+        let base_hint = init_hint.or_else(|| inferred_type.map(InitExprHint::KnownType));
+        let visible_from = node.end_byte() as u32;
+        for (comp_idx, (vn, vt)) in var_decls.iter().enumerate() {
+            let vname = self.text(*vn).to_string();
+            if vname.is_empty() {
+                continue;
+            }
+            let vspan = self.span(*vn);
+            self.locals.push(LocalBinding {
+                name: vname.clone(),
+                decl_span: vspan,
+                scope_span,
+                visible_from_byte: visible_from,
+                declared_type: vt.clone(),
+                init_hint: base_hint.clone().map(|inner| InitExprHint::DestructuredComponent {
+                    inner: Box::new(inner),
+                    index: comp_idx,
+                }),
+                is_param: false,
+                is_implicit: false,
+                is_mutable: false,
+                allowed_spans: Vec::new(),
+            });
+            self.occurrences.push(IdentOccurrence {
+                name: (vname).into(),
+                span: vspan,
+                kind: OccKind::DeclName,
+                qualifier_chain: Vec::new().into(),
+                enclosing_decl: enclosing,
+                arg_count: None,
+                callee_hint: None,
+                qualifier_segment: false,
+            });
+        }
+
+        let init_id = init_node.map(|n| n.id());
+        let mut c = node.walk();
+        for ch in node.children(&mut c) {
+            match ch.kind() {
+                "multi_variable_declaration" => self.walk_var_decl_types(ch, enclosing),
+                "modifiers" => {
+                    self.walk_modifiers_annotations(ch, enclosing, self.span(node))
+                }
+                _ => {
+                    if Some(ch.id()) == init_id {
+                        self.walk_node(ch, enclosing);
+                    }
                 }
             }
         }
@@ -1901,6 +2005,43 @@ impl<'a> KtCtx<'a> {
             }
         }
         None
+    }
+
+    /// Mark the owning property declaration(s) as having an explicit getter. The grammar can
+    /// place a `getter` as a sibling of its `property_declaration` (ASI), so the modifier is
+    /// recovered from the CST instead of relying on the property walk alone (#486).
+    fn mark_owner_custom_getter(&mut self, node: Node) {
+        let owner = if let Some(parent) = node.parent() {
+            if parent.kind() == "property_declaration" {
+                Some(parent)
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+        let owner = owner.or_else(|| {
+            let mut cur = node.prev_sibling();
+            while let Some(p) = cur {
+                match p.kind() {
+                    ";" | "line_comment" | "multiline_comment" | "getter" | "setter" => {
+                        cur = p.prev_sibling();
+                    }
+                    "property_declaration" => return Some(p),
+                    _ => return None,
+                }
+            }
+            None
+        });
+        let Some(owner) = owner else {
+            return;
+        };
+        let span = self.span(owner);
+        for d in &mut self.decls {
+            if d.kind == DeclKind::Property && span.contains_byte(d.name_span.start_byte) {
+                d.modifiers.has_custom_getter = true;
+            }
+        }
     }
 
     /// The initializer expression of a Kotlin 2.2 explicit backing field
@@ -2153,10 +2294,12 @@ impl<'a> KtCtx<'a> {
     fn extract_when_entry_smart_cast(&self, entry: Node) -> Option<(String, TextSpan)> {
         let mut conds = Vec::new();
         let mut body_node = None;
+        let mut guard_node = None;
         let mut c = entry.walk();
         for ch in entry.children(&mut c) {
             match ch.kind() {
                 "when_condition" => conds.push(ch),
+                "guard_condition" => guard_node = Some(ch),
                 "control_structure_body" => body_node = Some(ch),
                 _ => {}
             }
@@ -2166,6 +2309,14 @@ impl<'a> KtCtx<'a> {
             return None;
         }
         let body = body_node?;
+        // Kotlin 2.1 guards (`is Foo if x.bar > 0 ->`) are evaluated under the same
+        // smart cast as the entry body, so the scope starts at the guard (#485).
+        let mut body_span = self.span(body);
+        if let Some(guard) = guard_node {
+            body_span.start_byte = guard.start_byte() as u32;
+            body_span.start_line = guard.start_position().row as u32;
+            body_span.start_col = guard.start_position().column as u32;
+        }
         let cond = conds[0];
         let mut cc = cond.walk();
         for sub in cond.children(&mut cc) {
@@ -2180,7 +2331,7 @@ impl<'a> KtCtx<'a> {
                         t.kind(),
                         "user_type" | "nullable_type" | "not_nullable_type"
                     ) {
-                        return Some((clean_type_text(self.text(t)), self.span(body)));
+                        return Some((clean_type_text(self.text(t)), body_span));
                     }
                 }
             }
@@ -3110,11 +3261,15 @@ impl<'a> KtCtx<'a> {
                         }
                     } else if p.kind() == "multi_variable_declaration" {
                         let mut mc = p.walk();
+                        let mut comp_idx = 0usize;
                         for sub in p.children(&mut mc) {
                             if sub.kind() == "variable_declaration" {
                                 if let Some((vn, vt)) = self.extract_var_decl(sub) {
                                     let vname = self.text(vn).to_string();
                                     let vspan = self.span(vn);
+                                    // A destructuring parameter is ONE lambda parameter: every
+                                    // component shares `param_index` and indexes its own
+                                    // `component{N}()` position (#484).
                                     self.locals.push(LocalBinding {
                                         name: vname.clone(),
                                         decl_span: vspan,
@@ -3122,11 +3277,14 @@ impl<'a> KtCtx<'a> {
                                         visible_from_byte: vspan.end_byte,
                                         declared_type: vt,
                                         init_hint: callee_chain.map(|cc| {
-                                            InitExprHint::LambdaParam {
-                                                callee_chain: cc.to_vec(),
-                                                param_index: pidx,
-                                                arg_index,
-                                                arg_name: arg_name.map(|n| n.into()),
+                                            InitExprHint::DestructuredComponent {
+                                                inner: Box::new(InitExprHint::LambdaParam {
+                                                    callee_chain: cc.to_vec(),
+                                                    param_index: pidx,
+                                                    arg_index,
+                                                    arg_name: arg_name.map(|n| n.into()),
+                                                }),
+                                                index: comp_idx,
                                             }
                                         }),
                                         is_param: true,
@@ -3144,10 +3302,11 @@ impl<'a> KtCtx<'a> {
                                         callee_hint: None,
                                         qualifier_segment: false,
                                     });
-                                    pidx += 1;
+                                    comp_idx += 1;
                                 }
                             }
                         }
+                        pidx += 1;
                     }
                 }
             }
@@ -3470,6 +3629,9 @@ impl<'a> KtCtx<'a> {
                     }
                     if let Some(pn) = pname_node {
                         let name = self.text(pn).to_string();
+                        if let Some(ty) = ptype.as_ref() {
+                            self.record_context_receiver(enclosing, ty.clone());
+                        }
                         if !name.is_empty() && name != "_" {
                             let pspan = self.span(pn);
                             self.occurrences.push(IdentOccurrence {
@@ -3500,6 +3662,7 @@ impl<'a> KtCtx<'a> {
                 "user_type" | "nullable_type" | "function_type" | "type_reference"
                 | "not_nullable_type" => {
                     // Legacy `context(MyScope)` bare receiver type
+                    self.record_context_receiver(enclosing, clean_type_text(self.text(ch)));
                     self.walk_node(ch, enclosing);
                 }
                 "annotation" => self.handle_annotation(ch, enclosing),
@@ -3509,6 +3672,24 @@ impl<'a> KtCtx<'a> {
                     }
                 }
             }
+        }
+    }
+
+    /// Record one explicit `context(...)` receiver type on its owning declaration, keeping
+    /// source order and dropping duplicates (#486).
+    fn record_context_receiver(&mut self, enclosing: Option<u32>, ty: String) {
+        let ty = ty.trim().to_string();
+        if ty.is_empty() {
+            return;
+        }
+        let Some(idx) = enclosing else {
+            return;
+        };
+        let Some(decl) = self.decls.get_mut(idx as usize) else {
+            return;
+        };
+        if !decl.context_receivers.iter().any(|t| t == &ty) {
+            decl.context_receivers.push(ty);
         }
     }
 
@@ -4658,6 +4839,7 @@ impl<'a> KtCtx<'a> {
                     arity: self.lambda_arity(ch),
                     // A direct child of the call suffix is by definition the trailing lambda.
                     trailing: true,
+                    return_hint: self.lambda_return_hint(ch).map(Box::new),
                 }),
                 _ => {}
             }
@@ -4685,6 +4867,33 @@ impl<'a> KtCtx<'a> {
             }
         }
         None
+    }
+
+    /// Type hint of a lambda's last expression (its implicit return value), unwrapping
+    /// `annotated_lambda` and the `statements` body.
+    fn lambda_return_hint(&self, node: Node) -> Option<ArgTypeHint> {
+        let Some(_depth) = CstDepthGuard::enter() else {
+            return None;
+        };
+        let mut lit = node;
+        if lit.kind() == "annotated_lambda" {
+            let mut c = lit.walk();
+            lit = lit
+                .children(&mut c)
+                .find(|ch| ch.kind() == "lambda_literal")?;
+        }
+        let mut c = lit.walk();
+        let stmts = lit
+            .children(&mut c)
+            .find(|ch| ch.kind() == "statements")?;
+        let mut sc = stmts.walk();
+        let last = stmts.children(&mut sc).filter(|ch| is_code_node(*ch)).last()?;
+        let hint = self.infer_arg_hint(last);
+        if matches!(hint, ArgTypeHint::Unknown) {
+            None
+        } else {
+            Some(hint)
+        }
     }
 
     fn infer_value_argument_hint(&self, arg: Node) -> ArgTypeHint {
@@ -4746,6 +4955,7 @@ impl<'a> KtCtx<'a> {
                 arity: self.lambda_arity(node),
                 // An expression-level lambda (e.g. inside `f({ ... })`) is never trailing.
                 trailing: false,
+                return_hint: self.lambda_return_hint(node).map(Box::new),
             },
             "simple_identifier" => self.local_type_hint(node),
             "parenthesized_expression" | "prefix_expression" => {

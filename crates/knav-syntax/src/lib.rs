@@ -1319,6 +1319,143 @@ fun f(): String {
         );
     }
 
+    /// #484: a destructured lambda parameter is ONE parameter: every component shares the
+    /// same `param_index`, and the next parameter increments it only once.
+    #[test]
+    fn kotlin_lambda_destructured_params_share_one_param_index() {
+        let src = "package p\nfun f() { list.forEach { (a, b), c -> a } }\n";
+        let p = kotlin::parse_kotlin(src);
+        let hint = |name: &str| {
+            p.locals
+                .iter()
+                .find(|l| l.name == name)
+                .unwrap_or_else(|| panic!("missing {name}: {:?}", p.locals))
+                .init_hint
+                .clone()
+        };
+        for (name, expected_index) in [("a", 0usize), ("b", 1)] {
+            match hint(name) {
+                Some(InitExprHint::DestructuredComponent { inner, index }) => {
+                    assert_eq!(index, expected_index, "{name} component index");
+                    match *inner {
+                        InitExprHint::LambdaParam { param_index, .. } => assert_eq!(
+                            param_index, 0,
+                            "{name} must share the first parameter index"
+                        ),
+                        other => panic!("{name} inner hint: {other:?}"),
+                    }
+                }
+                other => panic!("{name} hint: {other:?}"),
+            }
+        }
+        match hint("c") {
+            Some(InitExprHint::LambdaParam { param_index, .. }) => {
+                assert_eq!(param_index, 1, "the parameter after a destructuring increments once")
+            }
+            other => panic!("c hint: {other:?}"),
+        }
+    }
+
+    /// #484: a standalone `destructuring_declaration` binds its components like the lambda case.
+    #[test]
+    fn kotlin_standalone_destructuring_declaration_binds_components() {
+        let src = "package p\nfun f() { (a, b) = pair }\n";
+        let p = kotlin::parse_kotlin(src);
+        for (name, expected_index) in [("a", 0usize), ("b", 1)] {
+            let lb = p
+                .locals
+                .iter()
+                .find(|l| l.name == name)
+                .unwrap_or_else(|| panic!("missing local {name}: {:?}", p.locals));
+            match lb.init_hint.as_ref() {
+                Some(InitExprHint::DestructuredComponent { index, .. }) => {
+                    assert_eq!(*index, expected_index)
+                }
+                other => panic!("{name} hint: {other:?}"),
+            }
+            assert_eq!(
+                p.occurrences
+                    .iter()
+                    .filter(|o| o.name == name && o.kind == OccKind::DeclName)
+                    .count(),
+                1,
+                "{name} must be declared exactly once"
+            );
+        }
+    }
+
+    /// #484: a lambda argument carries the type hint of its last expression.
+    #[test]
+    fn kotlin_lambda_argument_has_return_hint() {
+        let src = "package p\nfun f() { run { 42 } }\n";
+        let p = kotlin::parse_kotlin(src);
+        let call = p
+            .occurrences
+            .iter()
+            .find(|o| o.name == "run")
+            .expect("run occurrence");
+        let hints = p.call_arg_hints(call.span);
+        assert!(
+            hints.iter().any(|h| matches!(
+                h.value(),
+                ArgTypeHint::Lambda { return_hint: Some(r), .. }
+                    if **r == ArgTypeHint::Type("Int".to_string())
+            )),
+            "missing lambda return hint: {hints:?}"
+        );
+    }
+
+    /// #486: explicit context receivers are recorded on the declaration.
+    #[test]
+    fn kotlin_context_receivers_are_recorded_on_decls() {
+        let src = "package p\n\ncontext(A, B)\nfun foo() {}\n\ncontext(MyScope)\nfun legacy() {}\n";
+        let p = kotlin::parse_kotlin(src);
+        let foo = p.decls.iter().find(|d| d.name == "foo").expect("foo");
+        assert_eq!(foo.context_receivers, vec!["A".to_string(), "B".to_string()]);
+        let legacy = p.decls.iter().find(|d| d.name == "legacy").expect("legacy");
+        assert_eq!(legacy.context_receivers, vec!["MyScope".to_string()]);
+    }
+
+    /// #485: a Kotlin 2.1 `when` guard is inside the smart-cast scope.
+    #[test]
+    fn kotlin_when_guard_is_smart_cast_scoped() {
+        let src = "package p\nfun f(x: Any) { when (x) { is String if x.length > 0 -> x } }\n";
+        let p = kotlin::parse_kotlin(src);
+        let guard_x = p
+            .occurrences
+            .iter()
+            .filter(|o| o.name == "x" && o.kind == OccKind::SimpleRef)
+            .find(|o| o.span.start_byte > src.find("if ").unwrap() as u32)
+            .expect("x in the guard");
+        assert!(
+            p.smart_casts.iter().any(|c| c.cast_type == "String"
+                && c.scope_span.contains_byte(guard_x.span.start_byte)),
+            "guard occurrence is outside the smart-cast scope: {:?}",
+            p.smart_casts
+        );
+    }
+
+    /// #486: `@JvmOverloads`, `fun interface` and explicit getters are recorded as modifiers.
+    #[test]
+    fn kotlin_jvm_overloads_fun_interface_and_custom_getter() {
+        let src = "package p\n\n@JvmOverloads\nfun overloaded(a: Int = 1) {}\n\nfun interface Callback { fun invoke(x: Int) }\n\nval custom: Int get() = 0\nval plain: Int = 1\nval sibling: Int\n    get() = 2\n";
+        let p = kotlin::parse_kotlin(src);
+        let overloaded = p.decls.iter().find(|d| d.name == "overloaded").expect("overloaded");
+        assert!(overloaded.modifiers.is_jvm_overloads, "@JvmOverloads not recorded");
+        let callback = p.decls.iter().find(|d| d.name == "Callback").expect("Callback");
+        assert_eq!(callback.kind, DeclKind::Interface);
+        assert!(callback.modifiers.is_fun_interface, "fun interface not recorded");
+        let custom = p.decls.iter().find(|d| d.name == "custom").expect("custom");
+        assert!(custom.modifiers.has_custom_getter, "custom getter not recorded");
+        let plain = p.decls.iter().find(|d| d.name == "plain").expect("plain");
+        assert!(!plain.modifiers.has_custom_getter, "default getter must not be custom");
+        let sibling = p.decls.iter().find(|d| d.name == "sibling").expect("sibling");
+        assert!(
+            sibling.modifiers.has_custom_getter,
+            "ASI sibling getter not recorded"
+        );
+    }
+
     /// #479: KDoc on enum entries after the first is separated by a visible comma.
     #[test]
     fn kotlin_enum_entry_kdoc_after_the_first_entry_is_kept() {

@@ -989,6 +989,15 @@ pub struct DeclModifiers {
     /// `@JvmField`: exposes the backing field to Java under the property name.
     #[serde(default)]
     pub is_jvm_field: bool,
+    /// `@JvmOverloads`: the JVM sees one overload per trailing default parameter.
+    #[serde(default)]
+    pub is_jvm_overloads: bool,
+    /// `fun interface`: a SAM interface that also accepts a lambda.
+    #[serde(default)]
+    pub is_fun_interface: bool,
+    /// Explicit `get() = ...` / `get { ... }` accessor (never a default synthetic getter).
+    #[serde(default)]
+    pub has_custom_getter: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -1005,6 +1014,9 @@ pub struct DeclSummary {
     pub type_param_spans: Vec<(String, TextSpan)>,
     pub params: Vec<ParamSummary>,
     pub return_type: Option<String>,
+    /// Explicit `context(...)` receiver types (`context(A, B) fun foo()`), in source order.
+    #[serde(default)]
+    pub context_receivers: Vec<String>,
     /// Initializer expression hint for unannotated top-level/member properties (e.g. `val x = repo.flow.stateIn(...)`)
     pub init_hint: Option<InitExprHint>,
     pub supertypes: Vec<String>,
@@ -1068,6 +1080,9 @@ pub enum ArgTypeHint {
     Lambda {
         arity: Option<usize>,
         trailing: bool,
+        /// Type hint of the lambda's last expression (its implicit return value).
+        #[serde(default)]
+        return_hint: Option<Box<ArgTypeHint>>,
     },
     /// Named argument `name = expr`: the hint belongs to the parameter called `name`,
     /// never to the next positional slot.

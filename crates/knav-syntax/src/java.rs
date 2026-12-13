@@ -694,6 +694,7 @@ impl<'a> JavaCtx<'a> {
             doc: None,
             name_span,
             full_span: self.span(node),
+            context_receivers: Vec::new(),
         });
         self.occurrences.push(IdentOccurrence {
             name: name.into(),
@@ -782,6 +783,7 @@ impl<'a> JavaCtx<'a> {
                 doc: None,
                 name_span: span,
                 full_span: self.span(fp),
+                context_receivers: Vec::new(),
             });
             self.occurrences.push(IdentOccurrence {
                 name: (cname).into(),
@@ -1264,6 +1266,7 @@ impl<'a> JavaCtx<'a> {
             doc: None,
             name_span,
             full_span: self.span(node),
+            context_receivers: Vec::new(),
         });
         self.occurrences.push(IdentOccurrence {
             name: name.into(),
@@ -1369,6 +1372,7 @@ impl<'a> JavaCtx<'a> {
             doc: None,
             name_span: body_span,
             full_span: self.span(node),
+            context_receivers: Vec::new(),
         });
 
         // Walk the instantiated type & constructor arguments in the anonymous type's context,
@@ -1519,6 +1523,7 @@ impl<'a> JavaCtx<'a> {
             doc: None,
             name_span,
             full_span,
+            context_receivers: Vec::new(),
         });
         self.occurrences.push(IdentOccurrence {
             name: name.into(),
@@ -1609,6 +1614,7 @@ impl<'a> JavaCtx<'a> {
             doc: None,
             name_span,
             full_span,
+            context_receivers: Vec::new(),
         });
         if nn.is_some() {
             self.occurrences.push(IdentOccurrence {
@@ -1701,6 +1707,7 @@ impl<'a> JavaCtx<'a> {
             doc: None,
             name_span,
             full_span,
+            context_receivers: Vec::new(),
         });
         if nn.is_some() {
             self.occurrences.push(IdentOccurrence {
@@ -1863,6 +1870,7 @@ impl<'a> JavaCtx<'a> {
             doc: None,
             name_span,
             full_span: self.span(node),
+            context_receivers: Vec::new(),
         });
         self.occurrences.push(IdentOccurrence {
             name: name.into(),
@@ -1925,6 +1933,7 @@ impl<'a> JavaCtx<'a> {
                         // (`int W = 2000, H = 400;`); each declarator owns its own span
                         // (name through initializer) so document symbols never overlap (#421).
                         full_span: self.span(ch),
+                        context_receivers: Vec::new(),
                     });
                     self.occurrences.push(IdentOccurrence {
                         name: name.into(),
@@ -2559,6 +2568,7 @@ impl<'a> JavaCtx<'a> {
                 arity: self.java_lambda_arity(node),
                 // Java lambdas are always arguments inside `(...)`: never trailing.
                 trailing: false,
+                return_hint: None,
             },
             _ => ArgTypeHint::Unknown,
         }

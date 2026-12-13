@@ -149,7 +149,7 @@ struct WorkspaceFileCacheRef<'a> {
 //      parenthesized type extraction (#452, #453, #454).
 // v45: Java record-accessor dedupe, array/class receivers, constructor-reference anchors and
 //      generic/array method references changed the Java summary contents (#468, #469).
-const WORKSPACE_CACHE_VERSION: u32 = 49;
+const WORKSPACE_CACHE_VERSION: u32 = 50;
 
 /// On-disk Android resource index layout. Bump whenever `ResourceEntry` /
 /// `ResourceReference`, the manifest stamp layout, or the set of indexed resources changes.
@@ -3299,6 +3299,7 @@ fn append_gradle_dsl_files(files: &mut Vec<IndexedFile>, project: &WorkspaceMode
             )),
             name_span: zero,
             full_span: zero,
+            context_receivers: Vec::new(),
         });
     }
     // AGP's `android { }` extension (and the members build scripts set on it) is not in any
@@ -3323,6 +3324,7 @@ fn append_gradle_dsl_files(files: &mut Vec<IndexedFile>, project: &WorkspaceMode
         doc: Some("Android Gradle Plugin extension.".to_string()),
         name_span: zero,
         full_span: zero,
+        context_receivers: Vec::new(),
     });
     let android_type_idx = decls.len() as u32;
     decls.push(DeclSummary {
@@ -3342,6 +3344,7 @@ fn append_gradle_dsl_files(files: &mut Vec<IndexedFile>, project: &WorkspaceMode
         doc: Some("Android Gradle Plugin `android` extension.".to_string()),
         name_span: zero,
         full_span: zero,
+        context_receivers: Vec::new(),
     });
     for (name, ty) in [
         ("namespace", "kotlin.String"),
@@ -3386,6 +3389,7 @@ fn append_gradle_dsl_files(files: &mut Vec<IndexedFile>, project: &WorkspaceMode
             doc: None,
             name_span: zero,
             full_span: zero,
+            context_receivers: Vec::new(),
         });
     }
     files.push(IndexedFile {
@@ -3452,6 +3456,7 @@ fn catalog_decl(
         doc: None,
         name_span: span,
         full_span: span,
+        context_receivers: Vec::new(),
     }
 }
 
