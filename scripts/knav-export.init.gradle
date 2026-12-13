@@ -197,11 +197,19 @@ gradle.projectsEvaluated {
             def outDir = new File(rootProject.projectDir, ".knav")
             outDir.mkdirs()
             def outFile = new File(outDir, "project.json")
-            outFile.text = JsonOutput.prettyPrint(JsonOutput.toJson([
+            def tmpFile = new File(outDir, "project.json.tmp")
+            tmpFile.text = JsonOutput.prettyPrint(JsonOutput.toJson([
                 version: 1,
                 jdk: [home: System.getProperty("java.home")],
                 modules: modules
             ]))
+            // Write atomically: a reader must never observe a truncated module list (#464).
+            if (outFile.exists() && !outFile.delete()) {
+                throw new GradleException("Cannot replace ${outFile.absolutePath}")
+            }
+            if (!tmpFile.renameTo(outFile)) {
+                throw new GradleException("Cannot rename ${tmpFile.absolutePath} to ${outFile.absolutePath}")
+            }
             println("[knav] Exported ${modules.size()} modules to ${outFile.absolutePath}")
         }
     }

@@ -199,7 +199,7 @@ pub fn discover_static(root: &Path) -> Result<WorkspaceModel> {
 /// Collect Gradle Kotlin build scripts (`.kts`) under `root`, excluding build output and
 /// tool caches. Each script is attributed to its deepest containing module so resolution
 /// and visibility behave like the module that owns the script.
-fn discover_build_scripts(
+pub(crate) fn discover_build_scripts(
     root: &Path,
     modules: &[ModuleInfo],
     root_module: Option<ModuleId>,
@@ -2969,6 +2969,12 @@ fn last_nested_arg(text: &str) -> Option<String> {
         .captures_iter(text)
         .last()
         .map(|c| c[1].to_string())
+}
+
+/// Parsed `libs.*` accessor trees for every `*.versions.toml`, shared with the Tier-1 JSON
+/// loader so catalog navigation works without re-reading the TOML in the index (#464).
+pub(crate) fn discover_version_catalog_models(root: &Path) -> Vec<VersionCatalogModel> {
+    parse_version_catalogs(root).models
 }
 
 fn parse_version_catalogs(root: &Path) -> VersionCatalog {

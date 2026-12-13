@@ -562,6 +562,31 @@ mod tests {
         }
     }
 
+    /// #464: a valid but module-less export (a torn write) must fall back to static discovery
+    /// with a diagnostic instead of yielding an empty workspace.
+    #[test]
+    fn module_less_project_json_falls_back_to_static_discovery() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(dir.path().join(".knav")).unwrap();
+        std::fs::write(dir.path().join(".knav/project.json"), r#"{"version":1}"#).unwrap();
+        std::fs::write(
+            dir.path().join("settings.gradle.kts"),
+            "include(\":app\")\n",
+        )
+        .unwrap();
+        std::fs::create_dir_all(dir.path().join("app/src/main/kotlin")).unwrap();
+
+        let (model, warning) = discover_with_diagnostics(dir.path()).unwrap();
+        assert_eq!(model.tier, ModelTier::StaticZeroGradle);
+        assert!(
+            !model.modules.is_empty(),
+            "must not return an empty workspace"
+        );
+        let warning = warning.expect("a module-less project.json must produce a diagnostic");
+        assert!(warning.contains("no modules"), "{warning}");
+        assert!(warning.contains("falling back"), "{warning}");
+    }
+
     /// #455: a broken `.knav/project.json` must not be indistinguishable from no JSON at all:
     /// discovery falls back to Tier 0 but reports the JSON path and the load error.
     #[test]

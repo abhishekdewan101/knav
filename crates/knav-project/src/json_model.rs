@@ -8,7 +8,11 @@ use serde::Deserialize;
 use std::path::{Path, PathBuf};
 
 #[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
 struct JsonWorkspace {
+    /// Exported model schema version. Required: a missing or newer version must fall back to
+    /// static discovery instead of being silently read with v1 field names (#464).
+    version: u32,
     #[serde(default)]
     jdk: Option<JsonJdk>,
     #[serde(default)]
@@ -16,12 +20,13 @@ struct JsonWorkspace {
 }
 
 #[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
 struct JsonJdk {
     home: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct JsonModule {
     path: String,
     directory: String,
@@ -40,6 +45,7 @@ struct JsonModule {
 }
 
 #[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
 struct JsonResValue {
     kind: String,
     name: String,
@@ -48,7 +54,7 @@ struct JsonResValue {
 }
 
 #[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct JsonSourceSet {
     name: String,
     #[serde(default)]
@@ -70,7 +76,7 @@ struct JsonSourceSet {
 }
 
 #[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct JsonModuleDep {
     module: String,
     #[serde(default)]
@@ -78,7 +84,7 @@ struct JsonModuleDep {
 }
 
 #[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct JsonLibrary {
     #[serde(default)]
     coordinates: Option<String>,
@@ -101,6 +107,21 @@ pub fn load_model_json(root: &Path, json_path: &Path) -> Result<WorkspaceModel> 
     let raw = std::fs::read_to_string(json_path)
         .with_context(|| format!("reading {}", json_path.display()))?;
     let parsed: JsonWorkspace = serde_json::from_str(&raw)?;
+    if parsed.version != 1 {
+        anyhow::bail!(
+            "unsupported workspace model version {} in {} (expected 1)",
+            parsed.version,
+            json_path.display()
+        );
+    }
+    if parsed.modules.is_empty() {
+        // A truncated/atomic-write torn export is valid JSON but models nothing. Falling back
+        // to static discovery is strictly better than an empty workspace (#464).
+        anyhow::bail!(
+            "workspace model {} declares no modules",
+            json_path.display()
+        );
+    }
 
     let mut path_to_id: FxHashMap<String, ModuleId> = FxHashMap::default();
     for (i, m) in parsed.modules.iter().enumerate() {
@@ -219,7 +240,6 @@ pub fn load_model_json(root: &Path, json_path: &Path) -> Result<WorkspaceModel> 
                 is_test,
             })
             .collect();
-
         // Fields not exported by older Tier-1 JSON are re-derived statically so behavior matches
         // the zero-Gradle path (`resValue`, `buildConfigField`, `viewBinding`), independently per
         // field. `buildConfigFields` in the JSON only carries names, so the static parse is also
@@ -320,6 +340,13 @@ pub fn load_model_json(root: &Path, json_path: &Path) -> Result<WorkspaceModel> 
         global_libraries.insert(0, entry);
     }
 
+    // Tier-1 JSON does not carry build scripts or catalog accessor trees, but the index only
+    // admits `.gradle.kts` through `build_scripts` and `libs.*` through `version_catalogs`.
+    // Re-run the same static discovery the zero-Gradle path uses (#464).
+    let root_module = modules.iter().find(|m| m.gradle_path == ":").map(|m| m.id);
+    let build_scripts = crate::gradle_static::discover_build_scripts(root, &modules, root_module);
+    let version_catalogs = crate::gradle_static::discover_version_catalog_models(root);
+
     Ok(WorkspaceModel {
         root: root.to_path_buf(),
         tier: ModelTier::GradleJson,
@@ -332,8 +359,8 @@ pub fn load_model_json(root: &Path, json_path: &Path) -> Result<WorkspaceModel> 
         visible_modules: Vec::new(),
         module_ranks: Vec::new(),
         reverse_dependents: Vec::new(),
-        build_scripts: Vec::new(),
-        version_catalogs: Vec::new(),
+        build_scripts,
+        version_catalogs,
         artifact_resolution: Default::default(),
     })
 }
@@ -812,4 +839,87 @@ mod tests {
             Some(root.join(".kotlin-analyzer/project.json"))
         );
     }
+
+    /// #464: Tier-1 models used to drop build scripts and catalog accessor trees, so
+    /// `.gradle.kts` was never indexed and `libs.*` never resolved.
+    #[test]
+    fn json_model_loads_build_scripts_and_version_catalogs() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        fs::create_dir_all(root.join("app/src/main/kotlin")).unwrap();
+        write(root, "app/build.gradle.kts", "plugins {}\n");
+        write(
+            root,
+            "gradle/libs.versions.toml",
+            "[libraries]\ncompose-ui = { module = \"androidx.compose.ui:ui\", version = \"1.0.0\" }\n",
+        );
+        write(
+            root,
+            ".knav/project.json",
+            r#"{
+              "version": 1,
+              "modules": [{
+                "path": ":app",
+                "directory": "app",
+                "sourceSets": [{ "name": "main", "sourceDirectories": ["app/src/main/kotlin"] }]
+              }]
+            }"#,
+        );
+
+        let model = load_model_json(root, &root.join(".knav/project.json")).unwrap();
+        assert!(
+            model
+                .build_scripts
+                .iter()
+                .any(|b| b.path.ends_with("app/build.gradle.kts")),
+            "build scripts must be discovered on the JSON path: {:?}",
+            model.build_scripts
+        );
+        assert_eq!(model.version_catalogs.len(), 1);
+        let catalog = &model.version_catalogs[0];
+        assert_eq!(catalog.name, "libs");
+        assert!(
+            catalog
+                .entries
+                .iter()
+                .any(|e| e.kind == crate::CatalogEntryKind::Library),
+            "catalog accessors must be parsed: {:?}",
+            catalog.entries
+        );
+    }
+
+    /// #464: every module field is serde-defaulted, so a renamed key or a future schema version
+    /// used to be read as v1 silently. Both must now be rejected (and fall back in `discover`).
+    #[test]
+    fn rejects_unsupported_version_and_unknown_fields() {
+        let cases = [
+            // Missing version.
+            r#"{"modules":[{"path":":app","directory":"app"}]}"#,
+            // Future version.
+            r#"{"version":2,"modules":[{"path":":app","directory":"app"}]}"#,
+            // Renamed module key (isAndroid -> isAndoid) must not silently default.
+            r#"{"version":1,"modules":[{"path":":app","directory":"app","isAndoid":true}]}"#,
+            // Unknown workspace key.
+            r#"{"version":1,"modules":[{"path":":app","directory":"app"}],"moduless":[]}"#,
+        ];
+        for body in cases {
+            let tmp = tempfile::tempdir().unwrap();
+            let root = tmp.path();
+            write(root, ".knav/project.json", body);
+            assert!(
+                load_model_json(root, &root.join(".knav/project.json")).is_err(),
+                "must reject {body}"
+            );
+        }
+    }
+
+    /// #464: a valid but module-less export is a torn write, not an empty workspace.
+    #[test]
+    fn module_less_json_is_rejected() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        write(root, ".knav/project.json", r#"{"version":1,"modules":[]}"#);
+        assert!(load_model_json(root, &root.join(".knav/project.json")).is_err());
+    }
+
 }
