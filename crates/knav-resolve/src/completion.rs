@@ -21,6 +21,10 @@ use knav_syntax::{
 use rustc_hash::{FxHashMap, FxHashSet};
 
 const MAX_COMPLETION_ITEMS: usize = 120;
+/// `expr.` has no prefix to narrow the list, so the client shows the whole page: a receiver
+/// like `Modifier` or `RowScope` has far more than 120 members and extensions, and truncating
+/// at the general page size drops the member the user meant before the client can filter it.
+const MAX_MEMBER_COMPLETION_ITEMS: usize = 300;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CompletionKind {
@@ -245,7 +249,14 @@ pub fn complete_at(
     // still drives candidate collection (a mistyped suffix must not shrink the list), but the
     // complete word is an extra ranking signal so the word itself sorts first (#181).
     let full_query = identifier_around(source_text, cursor_byte);
-    let mut collector = CandidateCollector::new(MAX_COMPLETION_ITEMS, active_query, full_query);
+    let is_member_context = matches!(&ctx, CursorContext::Member { .. });
+    let max_items = if is_member_context {
+        MAX_MEMBER_COMPLETION_ITEMS
+    } else {
+        MAX_COMPLETION_ITEMS
+    };
+    let mut collector = CandidateCollector::new(max_items, active_query, full_query);
+    collector.set_member_context(is_member_context);
     // The cursor is in an argument-name slot when a `=` already follows it, or when it is the
     // first token of a call argument: `callee(win|` is the same edit as `callee(win = ...)`,
     // the separator simply has not been typed yet (#509). `detect_call_arg_context_masked`
@@ -401,6 +412,9 @@ struct CandidateCollector {
     /// Slots kept free while collecting members so a later extension pass still fits under
     /// the raw cap (`expr.` on a type with hundreds of members).
     reserved: usize,
+    /// True for `expr.` dot menus: with an empty prefix every candidate matches equally, so
+    /// the page is ranked by relevance instead of declaration order.
+    is_member_context: bool,
     items: Vec<CompletionCandidate>,
 }
 
@@ -418,8 +432,13 @@ impl CandidateCollector {
             named_arg_slot: false,
             file_names: FxHashSet::default(),
             reserved: 0,
+            is_member_context: false,
             items: Vec::new(),
         }
+    }
+
+    fn set_member_context(&mut self, is_member: bool) {
+        self.is_member_context = is_member;
     }
 
     fn set_named_arg_slot(&mut self, in_slot: bool) {
@@ -537,10 +556,13 @@ impl CandidateCollector {
             popularity: u32,
         }
         let file_names = &self.file_names;
-        // A popularity signal is meaningless for `expr.|` (every candidate matches equally)
-        // and actively promotes ubiquitous boilerplate like `toString` over the member the
-        // user actually meant. Keep the historical empty-prefix order instead.
-        let use_popularity = !self.query.is_empty();
+        // For a prefixed query popularity stays a post-truncation tie-break: applying it
+        // before the page cut would let ubiquitous boilerplate (`toString`) evict the member
+        // the user meant. An empty-prefix member menu has no match signal at all (every
+        // candidate is rank 4), so there relevance must decide the page itself, otherwise
+        // declaration order fills it and expected members are truncated away.
+        let empty_member_menu = self.is_member_context && self.query.is_empty();
+        let use_popularity = !self.query.is_empty() || empty_member_menu;
         let items = std::mem::take(&mut self.items);
         let mut ranked: Vec<Ranked> = items
             .into_iter()
@@ -567,7 +589,21 @@ impl CandidateCollector {
                 // including an in-scope local with the very same name (`onClick =` over the
                 // enclosing function's own `onClick`), then declaration order is preserved.
                 .then_with(|| b_item.is_named_arg().cmp(&a_item.is_named_arg()))
-                .then_with(|| a_tier.cmp(&b_tier))
+                .then_with(|| {
+                    if empty_member_menu {
+                        // Keep an expected-type match on top (tier 0), then prefer a member
+                        // already used in this file, then the closer scope tier, then a
+                        // workspace-popular name. Boilerplate only wins when nothing better
+                        // distinguishes it, because in-file usage and scope still precede it.
+                        (a_tier != 0)
+                            .cmp(&(b_tier != 0))
+                            .then_with(|| b.in_file.cmp(&a.in_file))
+                            .then_with(|| a_tier.cmp(&b_tier))
+                            .then_with(|| b.popularity.cmp(&a.popularity))
+                    } else {
+                        a_tier.cmp(&b_tier)
+                    }
+                })
                 // A candidate already in scope is closer than one that needs an import.
                 .then_with(|| {
                     a_item
@@ -579,7 +615,13 @@ impl CandidateCollector {
                 .then_with(|| a_item.is_deprecated.cmp(&b_item.is_deprecated))
                 // A name already used in this file is the likelier next token than an
                 // equally-matching sibling (`onNodeWithText` over `onNodeWithTag`).
-                .then_with(|| b.in_file.cmp(&a.in_file))
+                .then_with(|| {
+                    if empty_member_menu {
+                        std::cmp::Ordering::Equal
+                    } else {
+                        b.in_file.cmp(&a.in_file)
+                    }
+                })
                 // Shorter names are the closer prefix match (`String` over `Strictfp`).
                 .then_with(|| a_item.label.len().cmp(&b_item.label.len()))
                 .then_with(|| {
@@ -597,7 +639,9 @@ impl CandidateCollector {
             ranked.truncate(self.max_items);
             self.is_incomplete = true;
         }
-        if use_popularity {
+        // The empty member menu already ranked popularity before truncation; re-running the
+        // post-truncation reorder would undo its scope/in-file ordering.
+        if use_popularity && !empty_member_menu {
             ranked.sort_by(|a, b| {
                 let (a_item, b_item) = (&a.item, &b.item);
                 let (a_rank, a_tier) = (a_item.sort_priority / 100, a_item.sort_priority % 100);
@@ -629,7 +673,8 @@ impl CandidateCollector {
         self.items = ranked.into_iter().map(|r| r.item).collect();
         // Publish the final rank so `sort_key` (the LSP `sortText`) mirrors this order exactly.
         for (rank, item) in self.items.iter_mut().enumerate() {
-            debug_assert!(rank <= u8::MAX as usize);
+            // A member page can exceed 255 entries; the published rank saturates and
+            // `sort_key`'s label tie-break keeps the key total.
             item.sort_priority = rank.min(u8::MAX as usize) as u8;
         }
         CompletionResult {
@@ -7925,6 +7970,48 @@ mod ranking_tests {
     }
 
     #[test]
+    fn empty_member_menu_uses_popularity_within_a_scope_tier() {
+        let mut c = CandidateCollector::new(100, String::new(), None);
+        c.set_member_context(true);
+        c.push(cand("rare", 1, false, false));
+        c.push(cand("common", 1, false, false));
+        let labels: Vec<String> = c
+            .finish_with(|label| if label == "common" { 9 } else { 1 })
+            .items
+            .into_iter()
+            .map(|i| i.label)
+            .collect();
+        assert_eq!(labels, ["common", "rare"]);
+    }
+
+    #[test]
+    fn empty_identifier_menu_keeps_declaration_order_without_popularity() {
+        // The same popularity input must NOT reorder a non-member menu: popularity is only a
+        // post-truncation tie-break there and the query is empty, so it is disabled.
+        let mut c = CandidateCollector::new(100, String::new(), None);
+        c.push(cand("rare", 1, false, false));
+        c.push(cand("common", 1, false, false));
+        let labels: Vec<String> = c
+            .finish_with(|label| if label == "common" { 9 } else { 1 })
+            .items
+            .into_iter()
+            .map(|i| i.label)
+            .collect();
+        assert_eq!(labels, ["rare", "common"]);
+    }
+
+    #[test]
+    fn empty_member_menu_keeps_an_expected_type_match_first() {
+        let mut c = CandidateCollector::new(100, String::new(), None);
+        c.set_member_context(true);
+        c.file_names.insert("used".to_string());
+        c.push(cand("used", 1, false, false));
+        c.push(cand("expected", 0, false, false));
+        let labels: Vec<String> = c.finish().items.into_iter().map(|i| i.label).collect();
+        assert_eq!(labels, ["expected", "used"]);
+    }
+
+    #[test]
     fn reserved_slots_survive_a_member_flood_for_extensions() {
         // Raw cap is `max_items * 3` = 3. One slot is reserved for the extension pass.
         let mut c = CandidateCollector::new(1, String::new(), None);
@@ -7940,6 +8027,126 @@ mod ranking_tests {
         c.release_reserved();
         c.push(cand("padding", 2, false, false));
         assert_eq!(c.items.len(), 3);
+    }
+
+    #[test]
+    fn empty_prefix_member_page_keeps_a_common_extension() {
+        use knav_index::BuildOptions;
+
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        std::fs::write(root.join("settings.gradle.kts"), "include(\":app\")\n").unwrap();
+        std::fs::create_dir_all(root.join("app/src/main/kotlin/com/app")).unwrap();
+        std::fs::write(root.join("app/build.gradle.kts"), "").unwrap();
+        // A receiver with far more members than one page, plus an in-scope extension that a
+        // user of `big.` would expect to see.
+        let mut src = String::from("package com.app\n\nclass Big {\n");
+        for i in 0..130 {
+            src.push_str(&format!("    fun member{i:03}() {{}}\n"));
+        }
+        src.push_str(
+            "}\n\nfun Big.padding(): Int = 1\n\nfun use(big: Big) {\n    val x = big.\n}\n",
+        );
+        let path = root.join("app/src/main/kotlin/com/app/Demo.kt");
+        std::fs::write(&path, &src).unwrap();
+        let idx = WorkspaceIndex::build(
+            root,
+            BuildOptions {
+                use_disk_cache: false,
+                index_binaries: false,
+                static_project_only: true,
+            },
+        )
+        .unwrap();
+        let fid = idx.file_id_for_path(&path).unwrap();
+        let line = src.lines().position(|l| l.contains("big.")).unwrap() as u32;
+        let line_text = src.lines().nth(line as usize).unwrap();
+        let col = (line_text.find("big.").unwrap() + "big.".len()) as u32;
+        let res = complete_at(&idx, fid, &src, line, col);
+        let labels: Vec<&str> = res.items.iter().map(|i| i.label.as_str()).collect();
+        assert!(
+            labels.contains(&"padding"),
+            "padding was truncated out of the {}-item page: {:?}",
+            labels.len(),
+            &labels[..labels.len().min(20)]
+        );
+    }
+
+    #[test]
+    fn empty_prefix_member_page_is_incomplete_past_the_member_page() {
+        use knav_index::BuildOptions;
+
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        std::fs::write(root.join("settings.gradle.kts"), "include(\":app\")\n").unwrap();
+        std::fs::create_dir_all(root.join("app/src/main/kotlin/com/app")).unwrap();
+        std::fs::write(root.join("app/build.gradle.kts"), "").unwrap();
+        let mut src = String::from("package com.app\n\nclass Big {\n");
+        for i in 0..350 {
+            src.push_str(&format!("    fun member{i:03}() {{}}\n"));
+        }
+        src.push_str("}\n\nfun use(big: Big) {\n    val x = big.\n}\n");
+        let path = root.join("app/src/main/kotlin/com/app/Demo.kt");
+        std::fs::write(&path, &src).unwrap();
+        let idx = WorkspaceIndex::build(
+            root,
+            BuildOptions {
+                use_disk_cache: false,
+                index_binaries: false,
+                static_project_only: true,
+            },
+        )
+        .unwrap();
+        let fid = idx.file_id_for_path(&path).unwrap();
+        let line = src.lines().position(|l| l.contains("big.")).unwrap() as u32;
+        let line_text = src.lines().nth(line as usize).unwrap();
+        let col = (line_text.find("big.").unwrap() + "big.".len()) as u32;
+        let res = complete_at(&idx, fid, &src, line, col);
+        assert_eq!(res.items.len(), MAX_MEMBER_COMPLETION_ITEMS);
+        assert!(res.is_incomplete, "a truncated page must stay incomplete");
+    }
+
+    #[test]
+    fn empty_prefix_member_menu_ranks_an_in_file_extension_first() {
+        use knav_index::BuildOptions;
+
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        std::fs::write(root.join("settings.gradle.kts"), "include(\":app\")\n").unwrap();
+        std::fs::create_dir_all(root.join("app/src/main/kotlin/com/app")).unwrap();
+        std::fs::write(root.join("app/build.gradle.kts"), "").unwrap();
+        // The receiver type lives in another file, so its members are not "in file" merely
+        // because they are declared next to the completion site.
+        let mut big = String::from("package com.app\n\nclass Big {\n");
+        for i in 0..350 {
+            big.push_str(&format!("    fun member{i:03}() {{}}\n"));
+        }
+        big.push_str("}\n\nfun Big.padding(): Int = 1\n");
+        std::fs::write(root.join("app/src/main/kotlin/com/app/Big.kt"), &big).unwrap();
+        let src =
+            "package com.app\n\nfun use(big: Big) {\n    val used = big.padding()\n    val x = big.\n}\n";
+        let path = root.join("app/src/main/kotlin/com/app/Demo.kt");
+        std::fs::write(&path, src).unwrap();
+        let idx = WorkspaceIndex::build(
+            root,
+            BuildOptions {
+                use_disk_cache: false,
+                index_binaries: false,
+                static_project_only: true,
+            },
+        )
+        .unwrap();
+        let fid = idx.file_id_for_path(&path).unwrap();
+        let line = src.lines().position(|l| l.contains("val x = big.")).unwrap() as u32;
+        let line_text = src.lines().nth(line as usize).unwrap();
+        let col = (line_text.find("big.").unwrap() + "big.".len()) as u32;
+        let res = complete_at(&idx, fid, src, line, col);
+        let pos = res.items.iter().position(|i| i.label == "padding");
+        assert_eq!(
+            pos,
+            Some(0),
+            "an extension already used in this file must outrank 350 never-used members"
+        );
     }
 
     #[test]
