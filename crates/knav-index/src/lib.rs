@@ -32,6 +32,10 @@ std::thread_local! {
     static SYNTHESIS_MAP_REBUILDS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     /// Number of Compose resource directories actually walked/read by synthesis (#462).
     static COMPOSE_RESOURCE_SCANS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    /// Number of Compose resource directory trees actually walked (#476).
+    static COMPOSE_DIR_WALKS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    /// Number of path canonicalizations performed (#476).
+    static CANONICALIZE_CALLS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
@@ -448,12 +452,32 @@ struct CachedComposeScan {
     entries: Vec<knav_android::ComposeResourceEntry>,
 }
 
+/// One walked Compose resource tree: every directory stamp observed by the walk plus the
+/// file list. Any directory change (a new/removed file or subdirectory) invalidates it,
+/// so the walk is skipped only when the tree shape is provably unchanged (#476).
+struct CachedComposeListing {
+    dirs: Vec<(PathBuf, FileStamp)>,
+    files: Vec<PathBuf>,
+}
+
+impl CachedComposeListing {
+    fn is_current(&self) -> bool {
+        !self.dirs.is_empty()
+            && self
+                .dirs
+                .iter()
+                .all(|(path, stamp)| file_stamp(path).as_ref() == Some(stamp))
+    }
+}
+
 /// In-memory synthesis state carried across Android/Compose refreshes (#384).
 #[derive(Default)]
 struct SynthesisCache {
     layouts: FxHashMap<PathBuf, CachedLayoutBinding>,
     modules: FxHashMap<ModuleId, CachedModuleSynthesis>,
     compose: FxHashMap<ModuleId, CachedComposeScan>,
+    /// Canonical Compose resource dir -> the last walk of that tree (#476).
+    compose_listings: FxHashMap<PathBuf, CachedComposeListing>,
     /// Signature of the last synthesized class set; binary maps are only rebuilt on change.
     classes_signature: Option<u64>,
 }
@@ -814,21 +838,21 @@ impl Default for BuildOptions {
 
 /// Parse or reuse one layout's ViewBinding shape (#384).
 ///
-/// The cache key is the canonical path plus either the on-disk stat stamp or the hash of the
+/// `canon` is the layout's canonical path (the caller canonicalizes once per refresh, #476).
+/// The cache key is that path plus either the on-disk stat stamp or the hash of the
 /// unsaved buffer text, so an unrelated XML keystroke never re-parses every layout and an
 /// overlay edit still wins over stale disk text (#344).
 fn cached_layout_binding(
     cache: &mut FxHashMap<PathBuf, CachedLayoutBinding>,
-    path: &Path,
+    canon: &Path,
     overlay: Option<&str>,
 ) -> knav_android::LayoutBindingInfo {
-    let canon = canonicalize_best_effort(path);
     let key = match overlay {
         Some(text) => Some(LayoutSourceKey::Overlay(hash_bytes(text.as_bytes()))),
-        None => file_stamp(&canon).map(LayoutSourceKey::Disk),
+        None => file_stamp(canon).map(LayoutSourceKey::Disk),
     };
     if let Some(key) = key {
-        if let Some(cached) = cache.get(&canon) {
+        if let Some(cached) = cache.get(canon) {
             if cached.key == key {
                 return cached.info.clone();
             }
@@ -838,11 +862,11 @@ fn cached_layout_binding(
     LAYOUT_BINDING_PARSES.with(|count| count.set(count.get() + 1));
     let info = match overlay {
         Some(text) => knav_android::parse_layout_binding_text(text).unwrap_or_default(),
-        None => knav_android::parse_layout_binding(&canon).unwrap_or_default(),
+        None => knav_android::parse_layout_binding(canon).unwrap_or_default(),
     };
     if let Some(key) = key {
         cache.insert(
-            canon,
+            canon.to_path_buf(),
             CachedLayoutBinding {
                 key,
                 info: info.clone(),
@@ -917,7 +941,11 @@ fn hash_binary_class(class: &knav_binary::BinaryClass, h: &mut impl Hasher) {
 /// Cheap identity of a module's Compose resource inputs: the dirs plus every file's stat
 /// stamp (or unsaved-overlay hash). Walking/stamping is far cheaper than reading and parsing
 /// every values XML on each resource keystroke (#462).
+///
+/// The directory walk itself is cached per canonical root dir and only repeated when one of
+/// the directories observed by the last walk changed (#476).
 fn compose_resources_key(
+    listings: &mut FxHashMap<PathBuf, CachedComposeListing>,
     dirs: &[PathBuf],
     overlays: &FxHashMap<PathBuf, String>,
 ) -> u64 {
@@ -928,29 +956,47 @@ fn compose_resources_key(
         if !dir.is_dir() {
             continue;
         }
-        for entry in WalkDir::new(dir)
-            .follow_links(true)
-            .min_depth(1)
-            .max_depth(8)
-            .into_iter()
-            .flatten()
-        {
-            if entry.file_type().is_file() {
-                files.push(entry.path().to_path_buf());
+        // Canonicalize the root once: every walked child inherits the canonical prefix, so
+        // the per-file overlay lookups no longer pay a realpath call each (#476).
+        let canon = canonicalize_best_effort(dir);
+        let current = listings.get(&canon).is_some_and(|c| c.is_current());
+        if !current {
+            #[cfg(test)]
+            COMPOSE_DIR_WALKS.with(|count| count.set(count.get() + 1));
+            let mut listing = CachedComposeListing {
+                dirs: Vec::new(),
+                files: Vec::new(),
+            };
+            for entry in WalkDir::new(&canon)
+                .follow_links(true)
+                .max_depth(8)
+                .into_iter()
+                .flatten()
+            {
+                if entry.file_type().is_dir() {
+                    if let Some(stamp) = file_stamp(entry.path()) {
+                        listing.dirs.push((entry.path().to_path_buf(), stamp));
+                    }
+                } else if entry.file_type().is_file() {
+                    listing.files.push(entry.path().to_path_buf());
+                }
             }
+            listings.insert(canon.clone(), listing);
+        }
+        if let Some(listing) = listings.get(&canon) {
+            files.extend(listing.files.iter().cloned());
         }
     }
     files.sort();
     files.dedup();
     for path in files {
         path.hash(&mut hasher);
-        let canon = canonicalize_best_effort(&path);
-        match overlays.get(&canon) {
+        match overlays.get(&path) {
             Some(text) => {
                 1u8.hash(&mut hasher);
                 hash_bytes(text.as_bytes()).hash(&mut hasher);
             }
-            None => match file_stamp(&canon) {
+            None => match file_stamp(&path) {
                 Some(stamp) => {
                     2u8.hash(&mut hasher);
                     stamp.hash(&mut hasher);
@@ -1342,7 +1388,11 @@ impl WorkspaceIndex {
                     // Re-walking + re-reading + re-parsing every values XML on every
                     // resource keystroke is the hot path: reuse the last scan while the
                     // dirs and per-file stat/overlay stamps are unchanged (#462).
-                    let key = compose_resources_key(&m.compose_resources_dirs, path_text_overlays);
+                    let key = compose_resources_key(
+                        &mut synthesis.compose_listings,
+                        &m.compose_resources_dirs,
+                        path_text_overlays,
+                    );
                     let cached = synthesis
                         .compose
                         .get(&m.id)
@@ -1501,12 +1551,11 @@ impl WorkspaceIndex {
                     // path overlay so the binding surface matches the `R` index built from the
                     // same text (#344). The parsed shape is cached by path + stamp/overlay so
                     // an unrelated XML keystroke never re-parses every layout (#384).
+                    let canon = canonicalize_best_effort(&layout_entry.file);
                     let info = cached_layout_binding(
                         &mut synthesis.layouts,
-                        &layout_entry.file,
-                        path_text_overlays
-                            .get(&canonicalize_best_effort(&layout_entry.file))
-                            .map(String::as_str),
+                        &canon,
+                        path_text_overlays.get(&canon).map(String::as_str),
                     );
                     hash_layout_binding(&info, &mut hasher);
                     let slot = bindings.entry(binding).or_default();
@@ -1782,19 +1831,23 @@ impl WorkspaceIndex {
                                 .trim_end_matches('?');
                             let rhs_simple = rhs_base.rsplit('.').next().unwrap_or(rhs_base);
                             if !rhs_simple.is_empty() {
-                                self.subtypes_by_super
-                                    .entry(rhs_simple.to_string())
-                                    .or_default()
-                                    .push(did);
+                                push_sorted(
+                                    self.subtypes_by_super
+                                        .entry(rhs_simple.to_string())
+                                        .or_default(),
+                                    did,
+                                );
                                 for imp in &f.summary.imports {
                                     if imp.alias.as_deref() == Some(rhs_simple) {
                                         let target_simple =
                                             imp.path.rsplit('.').next().unwrap_or(&imp.path);
                                         if target_simple != rhs_simple {
-                                            self.subtypes_by_super
-                                                .entry(target_simple.to_string())
-                                                .or_default()
-                                                .push(did);
+                                            push_sorted(
+                                                self.subtypes_by_super
+                                                    .entry(target_simple.to_string())
+                                                    .or_default(),
+                                                did,
+                                            );
                                         }
                                     }
                                 }
@@ -1803,10 +1856,12 @@ impl WorkspaceIndex {
                     }
                     for sup in &decl.supertypes {
                         let simple = sup.rsplit('.').next().unwrap_or(sup);
-                        self.subtypes_by_super
-                            .entry(simple.to_string())
-                            .or_default()
-                            .push(did);
+                        push_sorted(
+                            self.subtypes_by_super
+                                .entry(simple.to_string())
+                                .or_default(),
+                            did,
+                        );
                         // Also index under the real imported simple name when inheriting via an import alias
                         // (`import com.a.BaseRepo as BR; class Impl : BR`)!
                         for imp in &f.summary.imports {
@@ -1814,10 +1869,12 @@ impl WorkspaceIndex {
                                 let target_simple =
                                     imp.path.rsplit('.').next().unwrap_or(&imp.path);
                                 if target_simple != simple {
-                                    self.subtypes_by_super
-                                        .entry(target_simple.to_string())
-                                        .or_default()
-                                        .push(did);
+                                    push_sorted(
+                                        self.subtypes_by_super
+                                            .entry(target_simple.to_string())
+                                            .or_default(),
+                                        did,
+                                    );
                                 }
                             }
                         }
@@ -3639,6 +3696,8 @@ fn save_file_cache(cache_dir: &Path, files: &[IndexedFile], file_meta: &[FileMet
 /// Canonicalize `path` even when the leaf (or intermediate directories) do not exist yet
 /// or were already deleted — critical on macOS where `/var` is a symlink to `/private/var`.
 pub fn canonicalize_best_effort(path: &Path) -> PathBuf {
+    #[cfg(test)]
+    CANONICALIZE_CALLS.with(|count| count.set(count.get() + 1));
     if let Ok(c) = std::fs::canonicalize(path) {
         return c;
     }
@@ -4338,6 +4397,42 @@ mod tests {
             vec!["com.example.FOO.build", "com.example.Foo.build"],
             "every case-insensitive owner bucket must be searched"
         );
+    }
+
+    /// #476: a fresh build must produce the same deduplicated subtype postings as an
+    /// incremental edit. `class Impl : B, q.B` names the same supertype twice.
+    #[test]
+    fn subtype_postings_are_deduplicated_on_fresh_build() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = std::fs::canonicalize(tmp.path()).unwrap();
+        let src = root.join("src/main/kotlin");
+        fs::create_dir_all(&src).unwrap();
+        let a = src.join("A.kt");
+        fs::write(
+            &a,
+            "package com.example\nclass B\nclass Impl : B, q.B\n",
+        )
+        .unwrap();
+
+        let model = single_module_model(&root, &src);
+        let opts = BuildOptions {
+            use_disk_cache: false,
+            index_binaries: false,
+            static_project_only: true,
+        };
+        let mut index = WorkspaceIndex::build_from_model(model, opts).unwrap();
+        let postings = index.direct_subtypes_of("B").to_vec();
+        let mut unique = postings.clone();
+        unique.sort_unstable();
+        unique.dedup();
+        assert_eq!(
+            postings, unique,
+            "fresh build subtype postings must be deduplicated: {postings:?}"
+        );
+
+        // The incremental path already deduplicates; both must agree.
+        index.update_file(&a, "package com.example\n// edit\nclass B\nclass Impl : B, q.B\n");
+        assert_eq!(index.direct_subtypes_of("B"), unique.as_slice());
     }
 
     fn assert_table_state_eq(a: &WorkspaceIndex, b: &WorkspaceIndex) {
@@ -6409,11 +6504,17 @@ mod tests {
         let rebuilds = || SYNTHESIS_MAP_REBUILDS.with(|count| count.get());
 
         let parses_before = parses();
+        CANONICALIZE_CALLS.with(|count| count.set(0));
         index.refresh_android_synthesis();
         assert_eq!(
             parses(),
             parses_before,
             "an unchanged refresh must not re-parse any layout"
+        );
+        assert_eq!(
+            CANONICALIZE_CALLS.with(|count| count.get()),
+            2,
+            "each layout is canonicalized exactly once per refresh (#476)"
         );
 
         // A comment-only edit re-parses that one layout, but the binding shape (and so the
@@ -6663,13 +6764,21 @@ mod tests {
         )
         .unwrap();
         let scans = || COMPOSE_RESOURCE_SCANS.with(|count| count.get());
+        let walks = || COMPOSE_DIR_WALKS.with(|count| count.get());
         let after_build = scans();
         assert!(after_build >= 1);
+        let walks_after_build = walks();
+        assert!(walks_after_build >= 1);
         index.refresh_android_synthesis();
         assert_eq!(
             scans(),
             after_build,
             "an unchanged refresh must not re-scan Compose resources"
+        );
+        assert_eq!(
+            walks(),
+            walks_after_build,
+            "an unchanged refresh must not re-walk Compose resource dirs"
         );
 
         fs::write(
