@@ -202,6 +202,10 @@ fun makeEntity{i}(id: String, title: String, score: Int): Entity{i} =
     Entity{i}(id = id, title = title, score = score)
 
 fun Entity{i}.formattedTitle(): String = title
+
+// I4 negative control: referenced but never declared or imported, so Strict resolution
+// must leave it unresolved. It is deliberately absent from `ground_truth.json`.
+val negativeControl{i} = missingNegativeControlHelper
 "#
             ),
         )?;
@@ -225,7 +229,7 @@ public class JavaHelper{i} {{
 
 class Helper{i}_{f}(private val repo: Repository{i}) {{
     suspend fun countTitles(): Int {{
-        val items = repo.fetchItems()
+        /* ✓ café 日本語 */ val items = repo.fetchItems()
         return items.size
     }}
 }}
@@ -307,6 +311,7 @@ fun Feature{i}Screen(repo: Repository{core_idx}, helper: JavaHelper{core_idx}) {
     val state: Feat{i}UiState = Feat{i}UiState.Ready(item = scored)
     val trimmed = list.dropLast(n = 1)
     val sub = heading.substring(startIndex = 0, endIndex = 1)
+    val negativeControl = missingNegativeControlHelper
 }}
 "#
             ),
@@ -337,7 +342,7 @@ import com.synth.core.mod{core_idx}.Entity{core_idx}
 
 @Composable
 fun SubComponent{i}_{f}(entity: Entity{core_idx}) {{
-    val name = entity.title
+    /* ✓ café 日本語 */ val name = entity.title
 }}
 "#
                 ),
@@ -1181,5 +1186,80 @@ mod tests {
                 named.iter().map(|o| &*o.name).collect::<Vec<_>>()
             );
         }
+    }
+
+    /// #493: the scale fixture must exercise the non-ASCII (I5) and unresolved (I4)
+    /// oracles. Without them both invariants pass vacuously at 0/0 on synth250.
+    #[test]
+    fn generated_fixture_exercises_non_ascii_and_negative_controls() {
+        let dir = tempfile::tempdir().unwrap();
+        generate_synthetic_monorepo(dir.path(), 8, 2).unwrap();
+        let idx = WorkspaceIndex::build(
+            dir.path(),
+            BuildOptions {
+                use_disk_cache: false,
+                index_binaries: false,
+                static_project_only: false,
+            },
+        )
+        .unwrap();
+
+        let non_ascii: Vec<_> = idx
+            .files
+            .iter()
+            .filter(|f| !f.is_external && f.summary.has_non_ascii)
+            .collect();
+        assert!(
+            non_ascii.len() >= 5,
+            "expected >= 5 generated non-ASCII files (I5 oracle), got {} (#493)",
+            non_ascii.len()
+        );
+
+        // I5 only measures a difference when the non-ASCII text PRECEDES an occurrence on
+        // the same line: then its UTF-8 byte column differs from its UTF-16 column.
+        let mut preceded = 0usize;
+        for f in &non_ascii {
+            let Ok(src) = std::fs::read_to_string(&f.path) else {
+                continue;
+            };
+            for occ in &f.summary.occurrences {
+                let Some(line) = src.lines().nth(occ.span.start_line as usize) else {
+                    continue;
+                };
+                let end = (occ.span.start_col as usize).min(line.len());
+                if !line[..end].is_ascii() {
+                    preceded += 1;
+                }
+            }
+        }
+        assert!(
+            preceded > 0,
+            "non-ASCII text never precedes an occurrence on the same line: \
+             UTF-16 vs UTF-8 column math would never differ (#493)"
+        );
+
+        // I4 needs occurrences that stay unresolved in Strict mode, but they must not be
+        // part of the scored ground truth (no `ground_truth.json` case references them).
+        let mut unresolved = 0usize;
+        for f in idx.files.iter().filter(|f| !f.is_external) {
+            for occ in &f.summary.occurrences {
+                if occ.name.contains("NegativeControl")
+                    && knav_resolve::resolve_occurrence_with_mode(
+                        &idx,
+                        f.id,
+                        occ,
+                        knav_resolve::ResolveMode::Strict,
+                    )
+                    .is_none()
+                {
+                    unresolved += 1;
+                }
+            }
+        }
+        assert!(
+            unresolved > 0,
+            "generated fixture has no controlled unresolved negative-control identifier \
+             (I4 oracle) (#493)"
+        );
     }
 }
