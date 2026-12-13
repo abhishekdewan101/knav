@@ -568,28 +568,335 @@ pub struct BinaryClass {
     pub jar_id: u32,
 }
 
-/// Serialized per-JAR summary payload cached on disk under `.knav/cache/jars/`.
-/// The version/stamp/sources-JAR/content-hash checks live in the fixed [`JarCacheHeader`]
-/// prefix so a stale entry is rejected before this payload is deserialized (#446).
-#[derive(Debug, Deserialize)]
-struct CachedJarData {
-    /// Value-class underlyings declared by this archive, exactly as the parser's pre-pass
-    /// collected them. Persisting them (rather than re-deriving from `classes`) keeps the map
-    /// assembled on a warm run identical to the one a cold run used: package-private helper
-    /// classes contribute underlyings but never become `BinaryClass` entries (#406).
-    underlyings: FxHashMap<String, String>,
-    /// Fingerprint of the assembled workspace value-class map these classes were finalized
-    /// against. Validated once after the map is assembled; a mismatch re-indexes the JAR (#406).
-    value_classes_fingerprint: u64,
-    classes: Vec<BinaryClass>,
+/// Serialized per-JAR summary payload cached on disk under `.knav/cache/jars/`:
+/// `(strings, underlyings, value_classes_fingerprint, classes)`.
+///
+/// Every `Arc<str>` field of a cached class is stored as a [`StrId`] into `strings`, so a
+/// warm start shares one `Arc<str>` per distinct spelling instead of allocating one string
+/// per member field (#490). The table is also interned into a build-wide pool so identical
+/// spellings are shared across archives. The version/stamp/sources-JAR/content-hash checks
+/// live in the fixed [`JarCacheHeader`] prefix so a stale entry is rejected before this
+/// payload is deserialized (#446).
+type CachedJarPayload = (
+    Vec<Arc<str>>,
+    FxHashMap<String, String>,
+    u64,
+    Vec<CachedClass>,
+);
+
+/// Index into a cached JAR payload's string table.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+struct StrId(u32);
+
+/// Builds the string table for one cached JAR, deduplicating spellings by content.
+#[derive(Default)]
+struct JarStringTable {
+    strings: Vec<Arc<str>>,
+    ids: FxHashMap<Arc<str>, u32>,
+}
+
+impl JarStringTable {
+    fn intern(&mut self, s: &Arc<str>) -> StrId {
+        if let Some(&id) = self.ids.get(s.as_ref()) {
+            return StrId(id);
+        }
+        let id = self.strings.len() as u32;
+        self.strings.push(s.clone());
+        self.ids.insert(s.clone(), id);
+        StrId(id)
+    }
+
+    /// Id of an already-interned string. `u32::MAX` is never a valid table index, so a
+    /// corrupted payload is rejected by the reader instead of resolving to another string.
+    fn id(&self, s: &Arc<str>) -> StrId {
+        self.ids
+            .get(s.as_ref())
+            .copied()
+            .map(StrId)
+            .unwrap_or(StrId(u32::MAX))
+    }
+
+    fn intern_class(&mut self, cls: &BinaryClass) {
+        for m in &cls.members {
+            self.intern(&m.name);
+            self.intern(&m.return_type);
+            if let Some(recv) = &m.receiver_type {
+                self.intern(recv);
+            }
+            if let Some(tps) = &m.type_params {
+                for tp in tps.iter() {
+                    self.intern(tp);
+                }
+            }
+            if let Some(params) = &m.params {
+                for ty in params.types.iter() {
+                    self.intern(ty);
+                }
+                for name in params.names.iter() {
+                    self.intern(name);
+                }
+            }
+        }
+        if let Some(underlying) = &cls.value_class_underlying {
+            self.intern(underlying);
+        }
+    }
 }
 
 /// Zero-copy borrowing wrapper for serializing per-JAR summaries without cloning `Vec<BinaryClass>`.
+/// Field order MUST match [`CachedJarPayload`]: postcard encodes a struct and a tuple identically.
 #[derive(Serialize)]
 struct CachedJarDataRef<'a> {
+    strings: &'a [Arc<str>],
     underlyings: &'a FxHashMap<String, String>,
     value_classes_fingerprint: u64,
-    classes: &'a [BinaryClass],
+    classes: Vec<CachedClassRef<'a>>,
+}
+
+/// Borrowing serialization mirror of [`BinaryClass`] with `Arc<str>` fields replaced by ids.
+#[derive(Serialize)]
+struct CachedClassRef<'a> {
+    fqn: &'a str,
+    simple_name: &'a str,
+    package: &'a str,
+    kind: &'a BinaryClassKind,
+    super_fqn: &'a Option<String>,
+    interfaces: &'a [String],
+    members: Vec<CachedMemberRef>,
+    ctor_params: &'a [Vec<BinaryParam>],
+    type_params: &'a [String],
+    type_param_decls: &'a [String],
+    typealiases: &'a [BinaryTypeAlias],
+    value_class_underlying: Option<StrId>,
+    is_deprecated: bool,
+}
+
+impl<'a> CachedClassRef<'a> {
+    fn new(cls: &'a BinaryClass, table: &JarStringTable) -> Self {
+        Self {
+            fqn: &cls.fqn,
+            simple_name: &cls.simple_name,
+            package: &cls.package,
+            kind: &cls.kind,
+            super_fqn: &cls.super_fqn,
+            interfaces: &cls.interfaces,
+            members: cls
+                .members
+                .iter()
+                .map(|m| CachedMemberRef::new(m, table))
+                .collect(),
+            ctor_params: &cls.ctor_params,
+            type_params: &cls.type_params,
+            type_param_decls: &cls.type_param_decls,
+            typealiases: &cls.typealiases,
+            value_class_underlying: cls.value_class_underlying.as_ref().map(|s| table.id(s)),
+            is_deprecated: cls.is_deprecated,
+        }
+    }
+}
+
+/// Serialization mirror of [`BinaryMember`] with `Arc<str>` fields replaced by ids.
+#[derive(Serialize)]
+struct CachedMemberRef {
+    name: StrId,
+    return_type: StrId,
+    receiver_type: Option<StrId>,
+    params: Option<CachedMemberParamsRef>,
+    param_defaults_mask: u64,
+    vararg_mask: u64,
+    type_params: Option<Vec<StrId>>,
+    flags: u8,
+    is_protected: bool,
+}
+
+impl CachedMemberRef {
+    fn new(m: &BinaryMember, table: &JarStringTable) -> Self {
+        Self {
+            name: table.id(&m.name),
+            return_type: table.id(&m.return_type),
+            receiver_type: m.receiver_type.as_ref().map(|s| table.id(s)),
+            params: m.params.as_ref().map(|p| CachedMemberParamsRef {
+                types: p.types.iter().map(|s| table.id(s)).collect(),
+                names: p.names.iter().map(|s| table.id(s)).collect(),
+            }),
+            param_defaults_mask: m.param_defaults_mask,
+            vararg_mask: m.vararg_mask,
+            type_params: m
+                .type_params
+                .as_ref()
+                .map(|tps| tps.iter().map(|s| table.id(s)).collect()),
+            flags: m.flags,
+            is_protected: m.is_protected,
+        }
+    }
+}
+
+#[derive(Serialize)]
+struct CachedMemberParamsRef {
+    types: Vec<StrId>,
+    names: Vec<StrId>,
+}
+
+/// Owned deserialization mirror of [`BinaryClass`]; ids are resolved against the payload table.
+#[derive(Deserialize)]
+struct CachedClass {
+    fqn: String,
+    simple_name: String,
+    package: String,
+    kind: BinaryClassKind,
+    super_fqn: Option<String>,
+    interfaces: Vec<String>,
+    members: Vec<CachedMember>,
+    ctor_params: Vec<Vec<BinaryParam>>,
+    type_params: Vec<String>,
+    type_param_decls: Vec<String>,
+    typealiases: Vec<BinaryTypeAlias>,
+    value_class_underlying: Option<StrId>,
+    is_deprecated: bool,
+}
+
+#[derive(Deserialize)]
+struct CachedMember {
+    name: StrId,
+    return_type: StrId,
+    receiver_type: Option<StrId>,
+    params: Option<CachedMemberParams>,
+    param_defaults_mask: u64,
+    vararg_mask: u64,
+    type_params: Option<Box<[StrId]>>,
+    flags: u8,
+    is_protected: bool,
+}
+
+#[derive(Deserialize)]
+struct CachedMemberParams {
+    types: Box<[StrId]>,
+    names: Box<[StrId]>,
+}
+
+fn table_get(table: &[Arc<str>], id: StrId) -> Option<Arc<str>> {
+    table.get(id.0 as usize).cloned()
+}
+
+impl CachedClass {
+    fn into_binary(self, table: &[Arc<str>]) -> Option<BinaryClass> {
+        let members = self
+            .members
+            .into_iter()
+            .map(|m| m.into_binary(table))
+            .collect::<Option<Vec<_>>>()?;
+        let value_class_underlying = match self.value_class_underlying {
+            Some(id) => Some(table_get(table, id)?),
+            None => None,
+        };
+        Some(BinaryClass {
+            fqn: self.fqn,
+            simple_name: self.simple_name,
+            package: self.package,
+            kind: self.kind,
+            super_fqn: self.super_fqn,
+            interfaces: self.interfaces,
+            members,
+            ctor_params: self.ctor_params,
+            type_params: self.type_params,
+            type_param_decls: self.type_param_decls,
+            typealiases: self.typealiases,
+            value_class_underlying,
+            is_deprecated: self.is_deprecated,
+            jar_id: 0,
+        })
+    }
+}
+
+impl CachedMember {
+    fn into_binary(self, table: &[Arc<str>]) -> Option<BinaryMember> {
+        let receiver_type = match self.receiver_type {
+            Some(id) => Some(table_get(table, id)?),
+            None => None,
+        };
+        let params = match self.params {
+            Some(p) => Some(Box::new(p.into_binary(table)?)),
+            None => None,
+        };
+        let type_params = match self.type_params {
+            Some(ids) => Some(
+                ids.iter()
+                    .map(|&id| table_get(table, id))
+                    .collect::<Option<Box<[_]>>>()?,
+            ),
+            None => None,
+        };
+        Some(BinaryMember {
+            name: table_get(table, self.name)?,
+            return_type: table_get(table, self.return_type)?,
+            receiver_type,
+            params,
+            param_defaults_mask: self.param_defaults_mask,
+            vararg_mask: self.vararg_mask,
+            type_params,
+            flags: self.flags,
+            is_protected: self.is_protected,
+        })
+    }
+}
+
+impl CachedMemberParams {
+    fn into_binary(self, table: &[Arc<str>]) -> Option<BinaryMemberParams> {
+        Some(BinaryMemberParams {
+            types: self
+                .types
+                .iter()
+                .map(|&id| table_get(table, id))
+                .collect::<Option<Box<[_]>>>()?,
+            names: self
+                .names
+                .iter()
+                .map(|&id| table_get(table, id))
+                .collect::<Option<Box<[_]>>>()?,
+        })
+    }
+}
+
+fn encode_cached_jar_payload(
+    underlyings: &FxHashMap<String, String>,
+    value_classes_fingerprint: u64,
+    classes: &[BinaryClass],
+) -> Option<Vec<u8>> {
+    let mut table = JarStringTable::default();
+    for cls in classes {
+        table.intern_class(cls);
+    }
+    let data = CachedJarDataRef {
+        strings: &table.strings,
+        underlyings,
+        value_classes_fingerprint,
+        classes: classes
+            .iter()
+            .map(|c| CachedClassRef::new(c, &table))
+            .collect(),
+    };
+    postcard::to_allocvec(&data).ok()
+}
+
+/// Build-wide string pool shared by every warm JAR cache read, so one `Arc<str>` backs a
+/// spelling used by any archive after the first one that interns it (#490).
+type SharedStringPool = std::sync::Mutex<FxHashSet<Arc<str>>>;
+
+fn intern_table_into_pool(table: Vec<Arc<str>>, pool: &SharedStringPool) -> Vec<Arc<str>> {
+    let mut pool = pool.lock().unwrap();
+    table
+        .into_iter()
+        .map(|s| {
+            let existing = pool.get(s.as_ref()).cloned();
+            match existing {
+                Some(existing) => existing,
+                None => {
+                    pool.insert(s.clone());
+                    s
+                }
+            }
+        })
+        .collect()
 }
 
 /// Stat stamp for a JAR/AAR. `ctime` cannot be set back by userspace, so a same-size
@@ -753,7 +1060,7 @@ impl JarCacheHeader {
     }
 }
 
-const CACHE_FORMAT_VERSION: u32 = 39;
+const CACHE_FORMAT_VERSION: u32 = 40;
 
 #[derive(Debug, Default)]
 pub struct BinaryIndex {
@@ -823,10 +1130,18 @@ impl BinaryIndex {
         // Parsed entries are dropped as soon as their archive is finalized, so the cold
         // peak never holds every archive's intermediate entries at once. A warm per-JAR
         // cache is deserialized exactly once here and carried into the reconciliation pass.
+        // The pool is shared by every warm read so one `Arc<str>` backs a spelling used by
+        // any archive (#490).
+        let string_pool = SharedStringPool::default();
         let locally_finalized: Vec<FinalizedJar> = jars
             .par_iter()
             .map(|(jar_path, sources_jar)| {
-                finalize_jar_locally(jar_path, sources_jar.as_ref(), jar_cache_dir.as_deref())
+                finalize_jar_locally(
+                    jar_path,
+                    sources_jar.as_ref(),
+                    jar_cache_dir.as_deref(),
+                    Some(&string_pool),
+                )
             })
             .collect();
 
@@ -850,6 +1165,7 @@ impl BinaryIndex {
                     sources_jar.as_ref(),
                     &value_classes,
                     value_classes_fingerprint,
+                    Some(&string_pool),
                 )
             })
             .collect();
@@ -1663,6 +1979,7 @@ fn read_cached_jar(
     jar_path: &Path,
     sources_jar: Option<&PathBuf>,
     stamp: JarStamp,
+    string_pool: Option<&SharedStringPool>,
 ) -> Option<CachedJar> {
     let raw = std::fs::read(cf).ok()?;
     let (header, payload) = JarCacheHeader::decode(&raw)?;
@@ -1675,21 +1992,30 @@ fn read_cached_jar(
     if !stamp.is_trusted() && header.content_hash != hash_file(jar_path) {
         return None;
     }
-    let (cached, rest): (CachedJarData, &[u8]) = postcard::take_from_bytes(payload).ok()?;
+    let (payload, rest): (CachedJarPayload, &[u8]) = postcard::take_from_bytes(payload).ok()?;
     if !rest.is_empty() {
         return None;
     }
+    let (strings, underlyings, value_classes_fingerprint, cached_classes) = payload;
+    let table = match string_pool {
+        Some(pool) => intern_table_into_pool(strings, pool),
+        None => strings,
+    };
+    let classes = cached_classes
+        .into_iter()
+        .map(|c| c.into_binary(&table))
+        .collect::<Option<Vec<_>>>()?;
     #[cfg(test)]
     record_cache_read(cf);
     // An empty index is never authoritative: it is indistinguishable from a previously
     // failed archive read, so re-index instead of trusting it.
-    if cached.classes.is_empty() {
+    if classes.is_empty() {
         return None;
     }
     Some(CachedJar {
-        classes: cached.classes,
-        underlyings: cached.underlyings,
-        value_classes_fingerprint: cached.value_classes_fingerprint,
+        classes,
+        underlyings,
+        value_classes_fingerprint,
     })
 }
 
@@ -1759,7 +2085,7 @@ fn load_or_index_jar(
     jar_cache_dir: Option<&Path>,
     value_classes: &FxHashMap<String, String>,
 ) -> Vec<BinaryClass> {
-    let prepared = prepare_jar(jar_path, sources_jar, jar_cache_dir);
+    let prepared = prepare_jar(jar_path, sources_jar, jar_cache_dir, None);
     let fingerprint = value_classes_fingerprint(value_classes);
     finish_prepared_jar(prepared, jar_path, sources_jar, value_classes, fingerprint)
 }
@@ -1791,13 +2117,14 @@ fn prepare_jar(
     jar_path: &Path,
     sources_jar: Option<&PathBuf>,
     jar_cache_dir: Option<&Path>,
+    string_pool: Option<&SharedStringPool>,
 ) -> PreparedJar {
     let Some(stamp) = jar_stamp(jar_path) else {
         return PreparedJar::Empty;
     };
     let cache_file = jar_cache_path(jar_path, jar_cache_dir);
     if let Some(ref cf) = cache_file {
-        if let Some(cached) = read_cached_jar(cf, jar_path, sources_jar, stamp) {
+        if let Some(cached) = read_cached_jar(cf, jar_path, sources_jar, stamp, string_pool) {
             return PreparedJar::Cached {
                 classes: cached.classes,
                 underlyings: cached.underlyings,
@@ -1843,8 +2170,9 @@ fn finalize_jar_locally(
     jar_path: &Path,
     sources_jar: Option<&PathBuf>,
     jar_cache_dir: Option<&Path>,
+    string_pool: Option<&SharedStringPool>,
 ) -> FinalizedJar {
-    match prepare_jar(jar_path, sources_jar, jar_cache_dir) {
+    match prepare_jar(jar_path, sources_jar, jar_cache_dir, string_pool) {
         PreparedJar::Empty => FinalizedJar {
             classes: Vec::new(),
             underlyings: FxHashMap::default(),
@@ -1916,6 +2244,7 @@ fn reconcile_jar(
     sources_jar: Option<&PathBuf>,
     value_classes: &FxHashMap<String, String>,
     value_classes_fingerprint: u64,
+    string_pool: Option<&SharedStringPool>,
 ) -> FinalizedJar {
     match jar.cached_fingerprint {
         Some(cached) => {
@@ -2002,6 +2331,7 @@ fn reconcile_jar(
                                 jar_path,
                                 sources_jar,
                                 stamp,
+                                string_pool,
                             ) {
                                 jar.classes = cached.classes;
                                 jar.underlyings = cached.underlyings;
@@ -2134,12 +2464,8 @@ fn write_cached_jar(
         sources_jar: sources_jar.map(|p| path_digest(p)),
         content_hash,
     };
-    let data = CachedJarDataRef {
-        underlyings,
-        value_classes_fingerprint,
-        classes,
-    };
-    if let Ok(encoded) = postcard::to_allocvec(&data) {
+    if let Some(encoded) = encode_cached_jar_payload(underlyings, value_classes_fingerprint, classes)
+    {
         let mut bytes = header.encode();
         bytes.extend_from_slice(&encoded);
         // Unique per process so two concurrent knav instances cannot clobber
@@ -6103,17 +6429,13 @@ mod tests {
             },
         };
         let underlyings = FxHashMap::default();
-        let data = CachedJarDataRef {
-            underlyings: &underlyings,
-            value_classes_fingerprint: 0,
-            classes: &[],
-        };
+        let data = encode_cached_jar_payload(&underlyings, 0, &[]).unwrap();
         let mut bytes = header.encode();
-        bytes.extend_from_slice(&postcard::to_allocvec(&data).unwrap());
+        bytes.extend_from_slice(&data);
         std::fs::write(&cf, bytes).unwrap();
 
         clear_cache_read_counts();
-        assert!(read_cached_jar(&cf, &jar, None, stamp).is_none());
+        assert!(read_cached_jar(&cf, &jar, None, stamp, None).is_none());
         assert_eq!(
             take_cache_read_count(&cf),
             0,
@@ -6145,8 +6467,172 @@ mod tests {
         std::fs::write(&cf, raw).unwrap();
 
         clear_cache_read_counts();
-        assert!(read_cached_jar(&cf, &jar, None, stamp).is_none());
+        assert!(read_cached_jar(&cf, &jar, None, stamp, None).is_none());
         assert_eq!(take_cache_read_count(&cf), 0);
+    }
+
+    fn cached_class(fqn: &str, members: Vec<BinaryMember>) -> BinaryClass {
+        BinaryClass {
+            fqn: fqn.to_string(),
+            simple_name: fqn.rsplit('.').next().unwrap().to_string(),
+            package: fqn
+                .rsplit_once('.')
+                .map(|(p, _)| p.to_string())
+                .unwrap_or_default(),
+            kind: BinaryClassKind::FileFacade,
+            super_fqn: None,
+            interfaces: Vec::new(),
+            members,
+            ctor_params: Vec::new(),
+            type_params: Vec::new(),
+            type_param_decls: Vec::new(),
+            typealiases: Vec::new(),
+            value_class_underlying: None,
+            is_deprecated: false,
+            jar_id: 0,
+        }
+    }
+
+    fn member_returning(name: &str, ty: &str) -> BinaryMember {
+        BinaryMember::new(
+            name,
+            true,
+            false,
+            false,
+            false,
+            false,
+            false,
+            None,
+            Vec::new(),
+            Vec::new(),
+            &[],
+            ty,
+        )
+    }
+
+    fn collect_arcs(classes: &[BinaryClass]) -> Vec<Arc<str>> {
+        let mut out = Vec::new();
+        for cls in classes {
+            if let Some(underlying) = &cls.value_class_underlying {
+                out.push(underlying.clone());
+            }
+            for m in &cls.members {
+                out.push(m.name.clone());
+                out.push(m.return_type.clone());
+                if let Some(recv) = &m.receiver_type {
+                    out.push(recv.clone());
+                }
+                if let Some(tps) = &m.type_params {
+                    out.extend(tps.iter().cloned());
+                }
+                if let Some(params) = &m.params {
+                    out.extend(params.types.iter().cloned());
+                    out.extend(params.names.iter().cloned());
+                }
+            }
+        }
+        out
+    }
+
+    fn distinct_arc_count(arcs: &[Arc<str>]) -> usize {
+        let mut seen = std::collections::HashSet::new();
+        for arc in arcs {
+            seen.insert(Arc::as_ptr(arc));
+        }
+        seen.len()
+    }
+
+    #[test]
+    fn warm_jar_cache_shares_identical_member_strings() {
+        // #490: postcard used to allocate one `Arc<str>` per member field on every warm
+        // read, even when every field spelled the same type.
+        let tmp = tempfile::tempdir().unwrap();
+        let jar = tmp.path().join("lib.jar");
+        std::fs::write(&jar, b"not a zip").unwrap();
+        let stamp = jar_stamp(&jar).unwrap();
+        let cf = tmp.path().join("cache.bin");
+        // Distinct allocations with identical content, like a cold parse before interning.
+        let classes = vec![cached_class(
+            "com.ex.Foo",
+            vec![
+                member_returning("first", "kotlin.String"),
+                member_returning("second", "kotlin.String"),
+            ],
+        )];
+        write_cached_jar(&cf, &jar, stamp, None, &FxHashMap::default(), &classes, 0);
+        let loaded = read_cached_jar(&cf, &jar, None, stamp, None).unwrap();
+        assert!(
+            Arc::ptr_eq(
+                &loaded.classes[0].members[0].return_type,
+                &loaded.classes[0].members[1].return_type,
+            ),
+            "identical cached strings must share one Arc<str>"
+        );
+    }
+
+    #[test]
+    fn warm_jar_cache_shares_strings_and_matches_cold_index() {
+        let tmp = tempfile::tempdir().unwrap();
+        let jar = tmp.path().join("lib.jar");
+        std::fs::write(&jar, b"not a zip").unwrap();
+        let stamp = jar_stamp(&jar).unwrap();
+        let cf = tmp.path().join("cache.bin");
+        let mut members = Vec::new();
+        for i in 0..4 {
+            members.push(member_returning(&format!("m{i}"), "kotlin.String"));
+            members.push(member_returning(&format!("n{i}"), "kotlin.Int"));
+        }
+        let mut classes = vec![cached_class("com.ex.Foo", members)];
+        // `jar_id` is not serialized; normalize it so the content comparison is meaningful.
+        classes[0].jar_id = 0;
+        write_cached_jar(&cf, &jar, stamp, None, &FxHashMap::default(), &classes, 0);
+        let loaded = read_cached_jar(&cf, &jar, None, stamp, None).unwrap();
+        assert_eq!(format!("{:?}", loaded.classes), format!("{:?}", classes));
+        let arcs = collect_arcs(&loaded.classes);
+        let distinct = distinct_arc_count(&arcs);
+        assert!(arcs.len() > 2);
+        assert!(
+            distinct < arcs.len(),
+            "expected sharing, got {distinct} distinct of {} string fields",
+            arcs.len()
+        );
+    }
+
+    #[test]
+    fn warm_jar_cache_shares_strings_across_archives() {
+        let tmp = tempfile::tempdir().unwrap();
+        let cache = tmp.path().join("cache");
+        let jars_dir = cache.join("jars");
+        std::fs::create_dir_all(&jars_dir).unwrap();
+        let mut jars = Vec::new();
+        for i in 0..2 {
+            let jar = tmp.path().join(format!("{i}.jar"));
+            std::fs::write(&jar, b"not a zip").unwrap();
+            let stamp = jar_stamp(&jar).unwrap();
+            let cf = jar_cache_path(&jar, Some(&jars_dir)).unwrap();
+            let classes = vec![cached_class(
+                &format!("com.ex.C{i}"),
+                vec![member_returning("m", "kotlin.String")],
+            )];
+            write_cached_jar(
+                &cf,
+                &jar,
+                stamp,
+                None,
+                &FxHashMap::default(),
+                &classes,
+                value_classes_fingerprint(&FxHashMap::default()),
+            );
+            jars.push((jar, None));
+        }
+
+        let idx = BinaryIndex::build(&jars, Some(&cache), None);
+        let a = idx.lookup_fqn("com.ex.C0").unwrap();
+        let b = idx.lookup_fqn("com.ex.C1").unwrap();
+        assert!(Arc::ptr_eq(
+            &a.members[0].return_type,
+            &b.members[0].return_type,
+        ));
     }
 
     #[test]
