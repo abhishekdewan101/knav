@@ -4,35 +4,39 @@
   "report": {
     "root": "/Users/adewan/Documents/workspace/knav/.bench/corpus/detekt",
     "modules": 41,
-    "files": 1129,
-    "decls": 13514,
-    "binary_classes": 30934,
+    "files": 1116,
+    "decls": 13485,
+    "binary_classes": 28391,
     "android_resources": 0,
-    "cold_index_ms": 1758.07,
-    "warm_index_ms": 222.14,
-    "rss_mb": 315.86,
+    "cold_index_ms": 1749.23,
+    "warm_index_ms": 262.09,
+    "rss_mb": 302.63,
+    "cold_peak_rss_mb": 264.08,
+    "warm_rss_mb": 302.63,
+    "post_churn_rss_mb": 368.14,
+    "rss_delta_mb": 65.52,
     "resolution": {
-      "total_occurrences": 112663,
-      "resolved_total": 89383,
-      "resolution_pct": 79.34,
-      "workspace_hits": 43999,
-      "local_hits": 19212,
-      "binary_hits": 26172,
+      "total_occurrences": 112362,
+      "resolved_total": 89197,
+      "resolution_pct": 79.38,
+      "workspace_hits": 43786,
+      "local_hits": 19162,
+      "binary_hits": 26249,
       "android_res_hits": 0,
-      "type_refs_total": 17817,
-      "type_refs_resolved": 10542,
-      "calls_total": 16072,
-      "calls_resolved": 12796,
-      "member_refs_total": 33300,
-      "member_refs_resolved": 24413,
+      "type_refs_total": 17763,
+      "type_refs_resolved": 10512,
+      "calls_total": 16034,
+      "calls_resolved": 12770,
+      "member_refs_total": 33236,
+      "member_refs_resolved": 24395,
       "top_unresolved": [
         [
           "Test",
-          5580
+          5572
         ],
         [
           "assertThat",
-          2622
+          2616
         ],
         [
           "isEmpty",
@@ -40,7 +44,7 @@
         ],
         [
           "hasSize",
-          1398
+          1397
         ],
         [
           "Nested",
@@ -48,15 +52,15 @@
         ],
         [
           "singleElement",
-          626
+          625
         ],
         [
           "isEqualTo",
-          400
+          399
         ],
         [
           "Assertions",
-          292
+          289
         ],
         [
           "analyze",
@@ -68,7 +72,7 @@
         ],
         [
           "text",
-          221
+          224
         ],
         [
           "ParameterizedTest",
@@ -76,7 +80,7 @@
         ],
         [
           "name",
-          181
+          183
         ],
         [
           "DisplayName",
@@ -109,40 +113,40 @@
       ],
       "buckets": {
         "types": {
-          "total": 17634,
-          "resolved": 10365,
-          "pct": 58.78
+          "total": 17580,
+          "resolved": 10335,
+          "pct": 58.79
         },
         "calls": {
-          "total": 16010,
-          "resolved": 12734,
-          "pct": 79.54
+          "total": 15972,
+          "resolved": 12708,
+          "pct": 79.56
         },
         "members": {
-          "total": 33295,
-          "resolved": 24408,
-          "pct": 73.31
+          "total": 33231,
+          "resolved": 24390,
+          "pct": 73.4
         },
         "named_args": {
-          "total": 2185,
-          "resolved": 1933,
-          "pct": 88.47
+          "total": 2179,
+          "resolved": 1927,
+          "pct": 88.44
         },
         "refs": {
-          "total": 14636,
-          "resolved": 13771,
-          "pct": 94.09
+          "total": 14605,
+          "resolved": 13758,
+          "pct": 94.2
         },
         "imports": {
-          "total": 9679,
-          "resolved": 6954,
-          "pct": 71.85
+          "total": 9621,
+          "resolved": 6911,
+          "pct": 71.83
         }
       },
       "score": {
         "score_version": 1,
-        "knav_score": 75.03,
-        "bottleneck": 58.78,
+        "knav_score": 75.05,
+        "bottleneck": 58.79,
         "bottleneck_bucket": "types",
         "contributing_buckets": [
           "types",
@@ -151,22 +155,59 @@
           "named_args"
         ]
       },
+      "strict_buckets": {
+        "types": {
+          "total": 17580,
+          "resolved": 10293,
+          "pct": 58.55
+        },
+        "calls": {
+          "total": 15972,
+          "resolved": 12701,
+          "pct": 79.52
+        },
+        "members": {
+          "total": 33231,
+          "resolved": 22479,
+          "pct": 67.64
+        },
+        "named_args": {
+          "total": 2179,
+          "resolved": 1883,
+          "pct": 86.42
+        },
+        "refs": {
+          "total": 14605,
+          "resolved": 13758,
+          "pct": 94.2
+        },
+        "imports": {
+          "total": 9621,
+          "resolved": 6911,
+          "pct": 71.83
+        }
+      },
+      "strict_knav_score": 73.03,
+      "strict_bottleneck": 58.55,
+      "strict_bottleneck_bucket": "types",
+      "lenient_only_count": 2033,
+      "lenient_strict_target_mismatch": 21,
       "dependency_unavailable": {
         "by_bucket": {
-          "calls": 2998,
-          "imports": 2062,
+          "calls": 2995,
+          "imports": 2037,
           "members": 347,
-          "refs": 466,
-          "types": 7242
+          "refs": 458,
+          "types": 7218
         },
         "top_missing_packages": [
           [
             "org.junit.jupiter.api",
-            7073
+            7065
           ],
           [
             "org.assertj.core.api.Assertions",
-            2859
+            2853
           ],
           [
             "org.jetbrains.kotlin.analysis.api",
@@ -244,7 +285,7 @@
       }
     },
     "artifact_resolution": {
-      "declared": 54,
+      "declared": 51,
       "resolved": 12,
       "unresolved": [
         "com.gradle.develocity:com.gradle.develocity.gradle.plugin:4.6.1",
@@ -282,9 +323,6 @@
         "org.jetbrains.kotlinx:kotlinx-html-jvm:0.12.0",
         "org.slf4j:slf4j-nop:2.0.20",
         "com.pinterest.ktlint:ktlint-ruleset-standard:1.8.0",
-        "dev.detekt:detekt-api:2.0.0-alpha.7",
-        "dev.detekt:detekt-test:2.0.0-alpha.7",
-        "dev.detekt:detekt-test-assertj:2.0.0-alpha.7",
         "org.assertj:assertj-core:3.27.4",
         "org.opentest4j:opentest4j:1.3.0",
         "org.junit.jupiter:junit-jupiter-api:5.1.0",
@@ -294,7 +332,7 @@
         {
           "name": "gradle_modules",
           "path": "/Users/adewan/.gradle/caches/modules-2/files-2.1",
-          "declared": 54,
+          "declared": 51,
           "resolved": 12,
           "unresolved": [
             "com.gradle.develocity:com.gradle.develocity.gradle.plugin:4.6.1",
@@ -332,9 +370,6 @@
             "org.jetbrains.kotlinx:kotlinx-html-jvm:0.12.0",
             "org.slf4j:slf4j-nop:2.0.20",
             "com.pinterest.ktlint:ktlint-ruleset-standard:1.8.0",
-            "dev.detekt:detekt-api:2.0.0-alpha.7",
-            "dev.detekt:detekt-test:2.0.0-alpha.7",
-            "dev.detekt:detekt-test-assertj:2.0.0-alpha.7",
             "org.assertj:assertj-core:3.27.4",
             "org.opentest4j:opentest4j:1.3.0",
             "org.junit.jupiter:junit-jupiter-api:5.1.0",
@@ -363,158 +398,3907 @@
     },
     "completion": {
       "queries": 400,
-      "top1_hits": 319,
-      "top5_hits": 321,
-      "any_hits": 321,
-      "top1_pct": 79.75,
-      "top5_pct": 80.25,
-      "any_pct": 80.25,
-      "mrr": 0.8,
+      "top1_hits": 184,
+      "top5_hits": 224,
+      "any_hits": 244,
+      "top1_pct": 46.0,
+      "top5_pct": 56.0,
+      "any_pct": 61.0,
+      "mrr": 0.509,
       "latency": {
         "count": 400,
-        "p50_ms": 0.415,
-        "p95_ms": 0.893,
-        "p99_ms": 1.25,
-        "max_ms": 2.301
+        "p50_ms": 0.446,
+        "p95_ms": 0.992,
+        "p99_ms": 1.171,
+        "max_ms": 1.381
       },
       "sample_misses": [
-        "MemberAccess:second (prefix=sec)",
-        "MemberCall:contains (prefix=con)",
-        "MemberCall:contains (prefix=con)",
-        "Call:execution (prefix=exe)",
-        "MemberCall:containsAll (prefix=con)",
-        "MemberCall:to (prefix=t)",
-        "MemberCall:subConfig (prefix=sub)",
-        "MemberCall:isFalse (prefix=isF)",
-        "SimpleRef:outputChannel (prefix=out)",
-        "MemberCall:getPlainValue (prefix=get)",
-        "MemberCall:isThrownBy (prefix=isT)",
-        "MemberCall:contains (prefix=con)",
-        "MemberAccess:output (prefix=out)",
-        "MemberCall:startsWith (prefix=sta)",
-        "MemberCall:contains (prefix=con)"
+        "MemberCall:isFamily (prefix=isF)",
+        "MemberCall:sumOf (prefix=su)",
+        "MemberCall:isEqualTo (prefix=isE)",
+        "SimpleRef:source (prefix=sou)",
+        "MemberCall:toString (prefix=toS)",
+        "MemberAccess:jdkHome (prefix=jdk)",
+        "MemberCall:resolve (prefix=res)",
+        "Call:executeDetekt (prefix=exe)",
+        "SimpleRef:analysisMode (prefix=ana)",
+        "SimpleRef:it (prefix=i)",
+        "SimpleRef:baselinePath (prefix=bas)",
+        "SimpleRef:writer (prefix=wri)",
+        "Call:createYamlLoad (prefix=cre)",
+        "SimpleRef:key (prefix=k)",
+        "Call:hasValue (prefix=has)"
       ],
       "rank_histogram": [
-        319,
-        2,
-        0,
-        0,
-        0
+        184,
+        29,
+        5,
+        3,
+        3
       ],
       "sample_rank_misses": [
-        "SimpleRef:item (prefix=it, rank=2)",
-        "Call:addAll (prefix=add, rank=2)"
-      ]
+        "TypeRef:KDocTag (prefix=KDo, rank=2)",
+        "Call:assertThat (prefix=ass, rank=2)",
+        "SimpleRef:ALLOWED_FUNCTIONS_PER_OBJECT (prefix=ALL, rank=4)",
+        "Call:assertThat (prefix=ass, rank=2)",
+        "TypeRef:KtCallableReferenceExpression (prefix=KtC, rank=2)",
+        "SimpleRef:Config (prefix=Con, rank=2)",
+        "MemberCall:toString (prefix=toS, rank=2)",
+        "SimpleRef:config (prefix=con, rank=2)",
+        "Call:assertThat (prefix=ass, rank=2)",
+        "Call:ParameterListWrapping (prefix=Par, rank=2)",
+        "Call:Entity (prefix=Ent, rank=5)",
+        "TypeRef:KtClassOrObject (prefix=KtC, rank=2)",
+        "Call:assertThat (prefix=ass, rank=2)",
+        "SimpleRef:Config (prefix=Con, rank=2)",
+        "Call:ObjectPropertyNaming (prefix=Obj, rank=2)"
+      ],
+      "zero_prefix_member": 2,
+      "zero_prefix_member_queries": 126,
+      "zero_prefix_member_pct": 1.59
     },
     "definition": {
       "count": 250,
-      "p50_ms": 0.014,
-      "p95_ms": 1.527,
-      "p99_ms": 2.045,
-      "max_ms": 2.217
+      "p50_ms": 0.011,
+      "p95_ms": 1.595,
+      "p99_ms": 2.284,
+      "max_ms": 2.988
     },
     "references": {
       "count": 200,
-      "p50_ms": 0.081,
-      "p95_ms": 1.452,
-      "p99_ms": 2.274,
-      "max_ms": 12.95
+      "p50_ms": 0.076,
+      "p95_ms": 1.465,
+      "p99_ms": 3.934,
+      "max_ms": 240.378
     },
     "hover": {
       "count": 250,
       "p50_ms": 0.015,
-      "p95_ms": 0.149,
-      "p99_ms": 0.369,
-      "max_ms": 0.74
+      "p95_ms": 0.146,
+      "p99_ms": 0.615,
+      "max_ms": 1.154
     },
     "workspace_symbol": {
       "count": 100,
-      "p50_ms": 0.403,
-      "p95_ms": 0.654,
-      "p99_ms": 0.698,
-      "max_ms": 0.713
+      "p50_ms": 0.402,
+      "p95_ms": 0.667,
+      "p99_ms": 0.716,
+      "max_ms": 0.779
     },
     "document_symbol": {
       "count": 100,
-      "p50_ms": 0.015,
-      "p95_ms": 0.041,
+      "p50_ms": 0.01,
+      "p95_ms": 0.038,
       "p99_ms": 0.068,
-      "max_ms": 0.094
+      "max_ms": 0.108
     },
     "incremental_edit": {
-      "count": 100,
-      "p50_ms": 0.306,
-      "p95_ms": 1.212,
-      "p99_ms": 3.983,
-      "max_ms": 4.198
+      "count": 12,
+      "p50_ms": 0.727,
+      "p95_ms": 3.002,
+      "p99_ms": 4.664,
+      "max_ms": 4.664
+    },
+    "incremental_decl_edit": {
+      "count": 12,
+      "p50_ms": 1.512,
+      "p95_ms": 3.785,
+      "p99_ms": 9.942,
+      "max_ms": 9.942
+    },
+    "semantic_tokens": {
+      "count": 20,
+      "p50_ms": 0.549,
+      "p95_ms": 27.718,
+      "p99_ms": 28.189,
+      "max_ms": 28.189
+    },
+    "inlay_hint": {
+      "count": 20,
+      "p50_ms": 0.313,
+      "p95_ms": 7.766,
+      "p99_ms": 13.433,
+      "max_ms": 13.433
+    },
+    "code_action": {
+      "count": 40,
+      "p50_ms": 0.104,
+      "p95_ms": 0.358,
+      "p99_ms": 5.449,
+      "max_ms": 5.449
+    },
+    "signature_help": {
+      "count": 27,
+      "p50_ms": 0.028,
+      "p95_ms": 0.165,
+      "p99_ms": 0.178,
+      "max_ms": 0.178
+    },
+    "rename": {
+      "count": 28,
+      "p50_ms": 0.196,
+      "p95_ms": 2.747,
+      "p99_ms": 3.922,
+      "max_ms": 3.922
     },
     "invariants": {
       "invariants": [
         {
           "id": "I1_strict_definition_roundtrip",
-          "passed": 60,
-          "total": 60,
-          "covered": 60,
+          "passed": 120,
+          "total": 120,
+          "covered": 120,
           "failures": [],
-          "notes": []
+          "notes": [
+            "I1: skipped NamedParam targets: no hermetic oracle wired for that kind yet",
+            "I1: skipped TypeParam targets: no hermetic oracle wired for that kind yet"
+          ]
         },
         {
           "id": "I2_reference_completeness",
-          "passed": 60,
+          "passed": 50,
           "total": 60,
           "covered": 60,
-          "failures": [],
+          "failures": [
+            "detekt-rules-potential-bugs/src/test/kotlin/dev/detekt/rules/potentialbugs/MissingPackageDeclarationSpec.kt: `assertThat` missing=0 strict_false_negative=500 checked=500 first= first_fn=detekt-api/src/test/kotlin/dev/detekt/api/ConfigPropertySpec.kt:3:39 `assertThat`",
+            "detekt-rules-style/src/test/kotlin/dev/detekt/rules/style/BracesOnIfStatementsSpec.kt: `flag` missing=0 strict_false_negative=14 checked=354 first= first_fn=detekt-cli/src/main/kotlin/dev/detekt/cli/CliArgs.kt:14:49 `flag`",
+            "detekt-rules-style/src/test/kotlin/dev/detekt/rules/style/UnusedPrivateFunctionSpec.kt: `assertThat` missing=0 strict_false_negative=500 checked=500 first= first_fn=detekt-api/src/test/kotlin/dev/detekt/api/ConfigPropertySpec.kt:3:39 `assertThat`",
+            "detekt-rules-potential-bugs/src/test/kotlin/dev/detekt/rules/potentialbugs/UnnamedParameterUseSpec.kt: `assertThat` missing=0 strict_false_negative=500 checked=500 first= first_fn=detekt-api/src/test/kotlin/dev/detekt/api/ConfigPropertySpec.kt:3:39 `assertThat`",
+            "detekt-rules-style/src/test/kotlin/dev/detekt/rules/style/optional/MandatoryBracesLoopsSpec.kt: `lint` missing=0 strict_false_negative=2 checked=500 first= first_fn=detekt-rules-empty-blocks/src/test/kotlin/dev/detekt/rules/emptyblocks/EmptyCodeSpec.kt:203:24 `lint`",
+            "detekt-rules-style/src/test/kotlin/dev/detekt/rules/style/MaxLineLengthSpec.kt: `code` missing=0 strict_false_negative=1 checked=500 first= first_fn=detekt-report-html/src/main/kotlin/dev/detekt/report/html/HtmlUtils.kt:6:20 `code`",
+            "detekt-rules-coroutines/src/test/kotlin/dev/detekt/rules/coroutines/SuspendFunSwallowedCancellationSpec.kt: `column` missing=0 strict_false_negative=3 checked=75 first= first_fn=detekt-api/src/main/kotlin/dev/detekt/api/Location.kt:26:66 `column`",
+            "detekt-rules-standard-library/src/test/kotlin/dev/detekt/rules/standardlibrary/UnnecessaryApplySpec.kt: `assertThat` missing=0 strict_false_negative=500 checked=500 first= first_fn=detekt-api/src/test/kotlin/dev/detekt/api/ConfigPropertySpec.kt:3:39 `assertThat`",
+            "detekt-test-utils/src/main/kotlin/dev/detekt/test/utils/KtTestCompiler.kt: `project` missing=0 strict_false_negative=2 checked=164 first= first_fn=detekt-test-utils/src/main/kotlin/dev/detekt/test/utils/KtTestCompiler.kt:22:61 `project`",
+            "detekt-rules-potential-bugs/src/test/kotlin/dev/detekt/rules/potentialbugs/UnconditionalJumpStatementInLoopSpec.kt: `lint` missing=0 strict_false_negative=2 checked=500 first= first_fn=detekt-rules-empty-blocks/src/test/kotlin/dev/detekt/rules/emptyblocks/EmptyCodeSpec.kt:203:24 `lint`"
+          ],
           "notes": [
-            "detekt-rules-potential-bugs/src/test/kotlin/dev/detekt/rules/potentialbugs/UnnamedParameterUseSpec.kt: hit cap reached (500) while checking `assertThat`",
-            "detekt-rules-style/src/test/kotlin/dev/detekt/rules/style/ForbiddenMethodCallSpec.kt: hit cap reached (500) while checking `assertThat`",
+            "detekt-rules-potential-bugs/src/main/kotlin/dev/detekt/rules/potentialbugs/MissingPackageDeclaration.kt: file cap reached (50 of 268 candidates) while checking `Rule`",
+            "detekt-rules-coroutines/src/main/kotlin/dev/detekt/rules/coroutines/SuspendFunWithFlowReturnType.kt: file cap reached (50 of 258 candidates) while checking `Finding`",
+            "detekt-rules-style/src/main/kotlin/dev/detekt/rules/style/UnusedPrivateClass.kt: file cap reached (50 of 233 candidates) while checking `since`",
+            "detekt-rules-potential-bugs/src/main/kotlin/dev/detekt/rules/potentialbugs/MissingPackageDeclaration.kt: file cap reached (50 of 268 candidates) while checking `Rule`",
+            "detekt-rules-exceptions/src/main/kotlin/dev/detekt/rules/exceptions/ThrowingExceptionsWithoutMessageOrCause.kt: file cap reached (50 of 246 candidates) while checking `Entity`",
+            "detekt-rules-libraries/src/test/kotlin/dev/detekt/rules/libraries/LibraryCodeMustSpecifyReturnTypeSpec.kt: file cap reached (50 of 105 candidates) while checking `lintWithContext`",
             "detekt-rules-libraries/src/test/kotlin/dev/detekt/rules/libraries/LibraryCodeMustSpecifyReturnTypeSpec.kt: hit cap reached (500) while checking `lintWithContext`",
-            "detekt-rules-potential-bugs/src/test/kotlin/dev/detekt/rules/potentialbugs/ImplicitDefaultLocaleSpec.kt: hit cap reached (500) while checking `env`",
-            "detekt-rules-standard-library/src/test/kotlin/dev/detekt/rules/standardlibrary/DoubleMutabilityForCollectionSpec.kt: hit cap reached (500) while checking `assertThat`",
-            "detekt-rules-style/src/test/kotlin/dev/detekt/rules/style/UnnecessaryCompanionObjectAccessSpec.kt: hit cap reached (500) while checking `subject`",
-            "detekt-rules-style/src/test/kotlin/dev/detekt/rules/style/UnusedPrivateClassSpec.kt: hit cap reached (500) while checking `lint`",
+            "detekt-rules-naming/src/test/kotlin/dev/detekt/rules/naming/MemberNameEqualsClassNameSpec.kt: file cap reached (50 of 110 candidates) while checking `KotlinEnvironmentContainer`",
+            "detekt-rules-style/src/test/kotlin/dev/detekt/rules/style/UnusedImportSpec.kt: file cap reached (50 of 105 candidates) while checking `lintWithContext`",
+            "detekt-rules-style/src/test/kotlin/dev/detekt/rules/style/UnusedImportSpec.kt: hit cap reached (500) while checking `lintWithContext`",
+            "detekt-rules-potential-bugs/src/test/kotlin/dev/detekt/rules/potentialbugs/ExitOutsideMainSpec.kt: file cap reached (50 of 105 candidates) while checking `lintWithContext`",
+            "detekt-rules-potential-bugs/src/test/kotlin/dev/detekt/rules/potentialbugs/ExitOutsideMainSpec.kt: hit cap reached (500) while checking `lintWithContext`",
+            "detekt-rules-naming/src/main/kotlin/dev/detekt/rules/naming/ObjectPropertyNaming.kt: file cap reached (50 of 268 candidates) while checking `Rule`",
+            "detekt-rules-style/src/test/kotlin/dev/detekt/rules/style/WildcardImportSpec.kt: file cap reached (50 of 245 candidates) while checking `empty`",
+            "detekt-rules-potential-bugs/src/test/kotlin/dev/detekt/rules/potentialbugs/MissingPackageDeclarationSpec.kt: file cap reached (50 of 390 candidates) while checking `assertThat`",
+            "detekt-rules-potential-bugs/src/test/kotlin/dev/detekt/rules/potentialbugs/MissingPackageDeclarationSpec.kt: hit cap reached (500) while checking `assertThat`",
+            "detekt-rules-style/src/main/kotlin/dev/detekt/rules/style/RedundantExplicitType.kt: file cap reached (50 of 59 candidates) while checking `atName`",
+            "detekt-rules-standard-library/src/test/kotlin/dev/detekt/rules/standardlibrary/DoubleMutabilityForCollectionSpec.kt: file cap reached (50 of 218 candidates) while checking `subject`",
+            "detekt-rules-standard-library/src/test/kotlin/dev/detekt/rules/standardlibrary/DoubleMutabilityForCollectionSpec.kt: hit cap reached (500) while checking `subject`",
+            "detekt-rules-style/src/test/kotlin/dev/detekt/rules/style/movelambdaout/UnnecessaryBracesAroundTrailingLambdaSpec.kt: file cap reached (50 of 105 candidates) while checking `lintWithContext`",
+            "detekt-rules-style/src/test/kotlin/dev/detekt/rules/style/movelambdaout/UnnecessaryBracesAroundTrailingLambdaSpec.kt: hit cap reached (500) while checking `lintWithContext`",
+            "detekt-rules-coroutines/src/test/kotlin/dev/detekt/rules/coroutines/CoroutineLaunchedInTestWithoutRunTestSpec.kt: file cap reached (50 of 105 candidates) while checking `lintWithContext`",
+            "detekt-rules-coroutines/src/test/kotlin/dev/detekt/rules/coroutines/CoroutineLaunchedInTestWithoutRunTestSpec.kt: hit cap reached (500) while checking `lintWithContext`",
+            "detekt-rules-naming/src/test/kotlin/dev/detekt/rules/naming/ObjectPropertyNamingSpec.kt: file cap reached (50 of 621 candidates) while checking `Config`",
+            "detekt-rules-style/src/test/kotlin/dev/detekt/rules/style/UnusedPrivateFunctionSpec.kt: file cap reached (50 of 390 candidates) while checking `assertThat`",
+            "detekt-rules-style/src/test/kotlin/dev/detekt/rules/style/UnusedPrivateFunctionSpec.kt: hit cap reached (500) while checking `assertThat`",
+            "detekt-rules-standard-library/src/test/kotlin/dev/detekt/rules/standardlibrary/MissingUseCallSpec.kt: file cap reached (50 of 106 candidates) while checking `env`",
+            "detekt-rules-standard-library/src/test/kotlin/dev/detekt/rules/standardlibrary/MissingUseCallSpec.kt: hit cap reached (500) while checking `env`",
+            "detekt-rules-style/src/main/kotlin/dev/detekt/rules/style/LoopWithTooManyJumpStatements.kt: file cap reached (50 of 246 candidates) while checking `Entity`",
+            "detekt-rules-naming/src/test/kotlin/dev/detekt/rules/naming/ConstructorParameterNamingSpec.kt: file cap reached (50 of 621 candidates) while checking `Config`",
+            "detekt-rules-comments/src/test/kotlin/dev/detekt/rules/comments/OutdatedDocumentationSpec.kt: file cap reached (50 of 218 candidates) while checking `subject`",
             "detekt-rules-comments/src/test/kotlin/dev/detekt/rules/comments/OutdatedDocumentationSpec.kt: hit cap reached (500) while checking `subject`",
-            "detekt-rules-standard-library/src/main/kotlin/dev/detekt/rules/standardlibrary/TrimMultilineRawString.kt: hit cap reached (500) while checking `config`",
-            "detekt-rules-coroutines/src/test/kotlin/dev/detekt/rules/coroutines/RedundantSuspendModifierSpec.kt: hit cap reached (500) while checking `lintWithContext`",
-            "detekt-rules-style/src/test/kotlin/dev/detekt/rules/style/NestedClassesVisibilitySpec.kt: hit cap reached (500) while checking `subject`",
-            "detekt-rules-potential-bugs/src/test/kotlin/dev/detekt/rules/potentialbugs/IgnoredJavaDefaultMethodSpec.kt: hit cap reached (500) while checking `env`",
-            "detekt-rules-style/src/test/kotlin/dev/detekt/rules/style/UnusedPrivatePropertySpec.kt: hit cap reached (500) while checking `assertThat`",
-            "detekt-rules-comments/src/test/kotlin/dev/detekt/rules/comments/OutdatedDocumentationSpec.kt: hit cap reached (500) while checking `lint`",
-            "detekt-rules-ktlint-wrapper/src/main/kotlin/dev/detekt/rules/ktlintwrapper/wrappers/MultilineLoop.kt: hit cap reached (500) while checking `config`",
-            "detekt-rules-potential-bugs/src/test/kotlin/dev/detekt/rules/potentialbugs/NullableToStringCallSpec.kt: hit cap reached (500) while checking `subject`",
-            "detekt-rules-style/src/test/kotlin/dev/detekt/rules/style/ExplicitItLambdaMultipleParametersSpec.kt: hit cap reached (500) while checking `assertThat`"
+            "detekt-core/src/main/kotlin/dev/detekt/core/config/DisabledAutoCorrectConfig.kt: file cap reached (50 of 621 candidates) while checking `Config`",
+            "detekt-rules-potential-bugs/src/test/kotlin/dev/detekt/rules/potentialbugs/UnnamedParameterUseSpec.kt: file cap reached (50 of 390 candidates) while checking `assertThat`",
+            "detekt-rules-potential-bugs/src/test/kotlin/dev/detekt/rules/potentialbugs/UnnamedParameterUseSpec.kt: hit cap reached (500) while checking `assertThat`",
+            "detekt-rules-standard-library/src/main/kotlin/dev/detekt/rules/standardlibrary/UnnecessaryAny.kt: file cap reached (50 of 246 candidates) while checking `Entity`",
+            "detekt-rules-style/src/test/kotlin/dev/detekt/rules/style/optional/MandatoryBracesLoopsSpec.kt: file cap reached (50 of 160 candidates) while checking `lint`",
+            "detekt-rules-style/src/test/kotlin/dev/detekt/rules/style/optional/MandatoryBracesLoopsSpec.kt: hit cap reached (500) while checking `lint`",
+            "detekt-rules-style/src/test/kotlin/dev/detekt/rules/style/UseDataClassSpec.kt: file cap reached (50 of 105 candidates) while checking `lintWithContext`",
+            "detekt-rules-style/src/test/kotlin/dev/detekt/rules/style/UseDataClassSpec.kt: hit cap reached (500) while checking `lintWithContext`",
+            "detekt-rules-standard-library/src/test/kotlin/dev/detekt/rules/standardlibrary/DoubleMutabilityForCollectionSpec.kt: file cap reached (50 of 106 candidates) while checking `env`",
+            "detekt-rules-standard-library/src/test/kotlin/dev/detekt/rules/standardlibrary/DoubleMutabilityForCollectionSpec.kt: hit cap reached (500) while checking `env`",
+            "detekt-rules-style/src/test/kotlin/dev/detekt/rules/style/MaxLineLengthSpec.kt: file cap reached (50 of 260 candidates) while checking `code`",
+            "detekt-rules-style/src/test/kotlin/dev/detekt/rules/style/MaxLineLengthSpec.kt: hit cap reached (500) while checking `code`",
+            "detekt-rules-standard-library/src/test/kotlin/dev/detekt/rules/standardlibrary/UnnecessaryFilterSpec.kt: file cap reached (50 of 218 candidates) while checking `subject`",
+            "detekt-rules-standard-library/src/test/kotlin/dev/detekt/rules/standardlibrary/UnnecessaryFilterSpec.kt: hit cap reached (500) while checking `subject`",
+            "detekt-rules-exceptions/src/main/kotlin/dev/detekt/rules/exceptions/SwallowedException.kt: file cap reached (50 of 449 candidates) while checking `config`",
+            "detekt-rules-standard-library/src/test/kotlin/dev/detekt/rules/standardlibrary/UnnecessaryApplySpec.kt: file cap reached (50 of 390 candidates) while checking `assertThat`",
+            "detekt-rules-standard-library/src/test/kotlin/dev/detekt/rules/standardlibrary/UnnecessaryApplySpec.kt: hit cap reached (500) while checking `assertThat`",
+            "detekt-rules-standard-library/src/main/kotlin/dev/detekt/rules/standardlibrary/UselessCallOnNotNull.kt: file cap reached (50 of 109 candidates) while checking `RequiresAnalysisApi`",
+            "detekt-rules-style/src/test/kotlin/dev/detekt/rules/style/UnnecessaryCompanionObjectAccessSpec.kt: file cap reached (50 of 105 candidates) while checking `lintWithContext`",
+            "detekt-rules-style/src/test/kotlin/dev/detekt/rules/style/UnnecessaryCompanionObjectAccessSpec.kt: hit cap reached (500) while checking `lintWithContext`",
+            "detekt-rules-naming/src/main/kotlin/dev/detekt/rules/naming/BooleanPropertyNaming.kt: file cap reached (50 of 621 candidates) while checking `Config`",
+            "detekt-rules-ktlint-wrapper/src/main/kotlin/dev/detekt/rules/ktlintwrapper/wrappers/NoBlankLinesInChainedMethodCalls.kt: file cap reached (50 of 89 candidates) while checking `AutoCorrectable`",
+            "detekt-rules-performance/src/test/kotlin/dev/detekt/rules/performance/UnnecessaryPartOfBinaryExpressionSpec.kt: file cap reached (50 of 621 candidates) while checking `Config`",
+            "detekt-rules-potential-bugs/src/test/kotlin/dev/detekt/rules/potentialbugs/UnconditionalJumpStatementInLoopSpec.kt: file cap reached (50 of 218 candidates) while checking `subject`",
+            "detekt-rules-potential-bugs/src/test/kotlin/dev/detekt/rules/potentialbugs/UnconditionalJumpStatementInLoopSpec.kt: hit cap reached (500) while checking `subject`",
+            "detekt-rules-ktlint-wrapper/src/main/kotlin/dev/detekt/rules/ktlintwrapper/wrappers/NoUnitReturn.kt: file cap reached (50 of 104 candidates) while checking `KtlintRule`",
+            "detekt-rules-potential-bugs/src/test/kotlin/dev/detekt/rules/potentialbugs/UnconditionalJumpStatementInLoopSpec.kt: file cap reached (50 of 160 candidates) while checking `lint`",
+            "detekt-rules-potential-bugs/src/test/kotlin/dev/detekt/rules/potentialbugs/UnconditionalJumpStatementInLoopSpec.kt: hit cap reached (500) while checking `lint`",
+            "detekt-rules-complexity/src/main/kotlin/dev/detekt/rules/complexity/LongParameterList.kt: file cap reached (50 of 246 candidates) while checking `Entity`"
           ]
         },
         {
           "id": "I3_rename_contract",
-          "passed": 17,
-          "total": 17,
-          "covered": 17,
+          "passed": 19,
+          "total": 19,
+          "covered": 19,
           "failures": [],
-          "notes": []
+          "notes": [
+            "detekt-rules-potential-bugs/src/test/kotlin/dev/detekt/rules/potentialbugs/MissingPackageDeclarationSpec.kt: rename `assertThat` rejected: Cannot safely rename `assertThat` because another overload with overlapping arity exists"
+          ]
         },
         {
           "id": "I4_negative_control",
-          "passed": 66,
-          "total": 66,
-          "covered": 66,
+          "passed": 57,
+          "total": 57,
+          "covered": 57,
           "failures": [],
           "notes": []
         },
         {
           "id": "I5_utf16_position_roundtrip",
-          "passed": 3,
-          "total": 3,
-          "covered": 3,
+          "passed": 20,
+          "total": 20,
+          "covered": 20,
           "failures": [],
-          "notes": []
+          "notes": [
+            "detekt-rules-style/src/main/kotlin/dev/detekt/rules/style/UnnecessaryCompanionObjectAccess.kt:122:16 not renameable, handler round-trip skipped",
+            "detekt-test-assertj/src/main/kotlin/dev/detekt/test/assertj/FindingsAssertions.kt:75:12 not renameable, handler round-trip skipped",
+            "detekt-test-assertj/src/test/kotlin/dev/detekt/test/assertj/FindingAssertSpec.kt:278:21 not renameable, handler round-trip skipped",
+            "detekt-test-assertj/src/test/kotlin/dev/detekt/test/assertj/FindingAssertSpec.kt:338:37 not renameable, handler round-trip skipped"
+          ]
         }
       ],
-      "lenient_strict_divergence": 0
+      "lenient_strict_divergence": 21
     },
     "seed": 0,
-    "sample_fingerprint": "04d27a3f7867afa3",
-    "completion_fingerprint": "27db4fa0a71d5b49",
-    "correctness_fingerprint": "a164b300874f3971",
+    "sample_fingerprint": "72daa549b5864814",
+    "completion_fingerprint": "5d559626267c7e8f",
+    "correctness_fingerprint": "9ec265d25632276d",
+    "completion_anchors": [
+      {
+        "path": "detekt-rules-ktlint-wrapper/src/test/kotlin/dev/detekt/rules/ktlintwrapper/ParameterListWrappingSpec.kt",
+        "line": 15,
+        "col": 18,
+        "kind": "Call",
+        "name": "ParameterListWrapping"
+      },
+      {
+        "path": "detekt-rules-style/src/test/kotlin/dev/detekt/rules/style/ForbiddenImportSpec.kt",
+        "line": 154,
+        "col": 13,
+        "kind": "MemberCall",
+        "name": "lint"
+      },
+      {
+        "path": "detekt-rules-exceptions/src/test/kotlin/dev/detekt/rules/exceptions/InstanceOfCheckForExceptionSpec.kt",
+        "line": 73,
+        "col": 55,
+        "kind": "MemberCall",
+        "name": "isEmpty"
+      },
+      {
+        "path": "detekt-rules-ktlint-wrapper/src/test/kotlin/dev/detekt/rules/ktlintwrapper/NoWildcardImportsSpec.kt",
+        "line": 69,
+        "col": 12,
+        "kind": "Call",
+        "name": "assertThat"
+      },
+      {
+        "path": "detekt-rules-style/src/test/kotlin/dev/detekt/rules/style/UnusedPrivateFunctionSpec.kt",
+        "line": 364,
+        "col": 52,
+        "kind": "SimpleRef",
+        "name": "code"
+      },
+      {
+        "path": "detekt-rules-potential-bugs/src/test/kotlin/dev/detekt/rules/potentialbugs/IgnoredReturnValueSpec.kt",
+        "line": 351,
+        "col": 56,
+        "kind": "SimpleRef",
+        "name": "code"
+      },
+      {
+        "path": "detekt-rules-standard-library/src/test/kotlin/dev/detekt/rules/standardlibrary/UselessCallOnNotNullSpec.kt",
+        "line": 209,
+        "col": 52,
+        "kind": "SimpleRef",
+        "name": "code"
+      },
+      {
+        "path": "detekt-rules-comments/src/test/kotlin/dev/detekt/rules/comments/UndocumentedPublicPropertySpec.kt",
+        "line": 313,
+        "col": 9,
+        "kind": "AnnotationRef",
+        "name": "Test"
+      },
+      {
+        "path": "detekt-psi-utils/src/main/kotlin/dev/detekt/psi/FunctionMatcher.kt",
+        "line": 56,
+        "col": 35,
+        "kind": "MemberAccess",
+        "name": "isVarArg"
+      },
+      {
+        "path": "detekt-rules-style/src/test/kotlin/dev/detekt/rules/style/UnnecessaryFullyQualifiedNameSpec.kt",
+        "line": 1315,
+        "col": 12,
+        "kind": "Call",
+        "name": "assertThat"
+      },
+      {
+        "path": "detekt-rules-empty-blocks/src/test/kotlin/dev/detekt/rules/emptyblocks/EmptyDefaultConstructorSpec.kt",
+        "line": 22,
+        "col": 57,
+        "kind": "MemberCall",
+        "name": "lint"
+      },
+      {
+        "path": "detekt-suppressors/src/test/kotlin/dev/detekt/suppressors/AnnotationSuppressorSpec.kt",
+        "line": 491,
+        "col": 81,
+        "kind": "TypeRef",
+        "name": "KotlinAnalysisApiEngine"
+      },
+      {
+        "path": "detekt-utils/src/test/kotlin/dev/detekt/utils/PathFiltersSpec.kt",
+        "line": 11,
+        "col": 19,
+        "kind": "SimpleRef",
+        "name": "pathFilter"
+      },
+      {
+        "path": "detekt-rules-style/src/main/kotlin/dev/detekt/rules/style/ForbiddenNamedParam.kt",
+        "line": 82,
+        "col": 53,
+        "kind": "MemberAccess",
+        "name": "reason"
+      },
+      {
+        "path": "detekt-rules-naming/src/main/kotlin/dev/detekt/rules/naming/MemberNameEqualsClassName.kt",
+        "line": 83,
+        "col": 50,
+        "kind": "TypeRef",
+        "name": "KtClassOrObject"
+      },
+      {
+        "path": "detekt-rules-potential-bugs/src/main/kotlin/dev/detekt/rules/potentialbugs/ExitOutsideMain.kt",
+        "line": 54,
+        "col": 12,
+        "kind": "SimpleRef",
+        "name": "expression"
+      },
+      {
+        "path": "detekt-gradle-plugin/src/testFixtures/kotlin/dev/detekt/gradle/testkit/DslGradleRunner.kt",
+        "line": 33,
+        "col": 5,
+        "kind": "AnnotationRef",
+        "name": "Language"
+      },
+      {
+        "path": "detekt-rules-style/src/main/kotlin/dev/detekt/rules/style/AvoidDollarLiteralInterpolation.kt",
+        "line": 58,
+        "col": 36,
+        "kind": "Call",
+        "name": "reportFindingBy"
+      },
+      {
+        "path": "detekt-rules-complexity/src/test/kotlin/dev/detekt/rules/complexity/LargeClassSpec.kt",
+        "line": 78,
+        "col": 12,
+        "kind": "MemberCall",
+        "name": "trimIndent"
+      },
+      {
+        "path": "detekt-rules-style/src/test/kotlin/dev/detekt/rules/style/CanBeNonNullableSpec.kt",
+        "line": 680,
+        "col": 52,
+        "kind": "SimpleRef",
+        "name": "code"
+      },
+      {
+        "path": "detekt-rules-style/src/main/kotlin/dev/detekt/rules/style/movelambdaout/MoveLambdaOutsideParenthesesInspection.kt",
+        "line": 28,
+        "col": 21,
+        "kind": "MemberCall",
+        "name": "not"
+      },
+      {
+        "path": "detekt-core/src/test/kotlin/dev/detekt/core/tooling/ProcessingSpecSettingsBridgeSpec.kt",
+        "line": 174,
+        "col": 48,
+        "kind": "TypeRef",
+        "name": "Boolean"
+      },
+      {
+        "path": "detekt-rules-style/src/test/kotlin/dev/detekt/rules/style/ThrowsCountSpec.kt",
+        "line": 170,
+        "col": 36,
+        "kind": "SimpleRef",
+        "name": "codeWithGuardClause"
+      },
+      {
+        "path": "detekt-rules-standard-library/src/test/kotlin/dev/detekt/rules/standardlibrary/UseCheckOrErrorSpec.kt",
+        "line": 47,
+        "col": 19,
+        "kind": "SimpleRef",
+        "name": "subject"
+      },
+      {
+        "path": "detekt-gradle-plugin/src/main/kotlin/dev/detekt/gradle/internal/SharedTasks.kt",
+        "line": 23,
+        "col": 95,
+        "kind": "MemberAccess",
+        "name": "compilerOptions"
+      },
+      {
+        "path": "detekt-rules-style/src/main/kotlin/dev/detekt/rules/style/UnusedPrivateFunction.kt",
+        "line": 59,
+        "col": 39,
+        "kind": "Call",
+        "name": "config"
+      },
+      {
+        "path": "detekt-rules-style/src/main/kotlin/dev/detekt/rules/style/VarCouldBeVal.kt",
+        "line": 85,
+        "col": 16,
+        "kind": "Call",
+        "name": "report"
+      },
+      {
+        "path": "detekt-rules-style/src/test/kotlin/dev/detekt/rules/style/BracesOnIfStatementsSpec.kt",
+        "line": 2148,
+        "col": 5,
+        "kind": "AnnotationRef",
+        "name": "Nested"
+      },
+      {
+        "path": "detekt-rules-standard-library/src/test/kotlin/dev/detekt/rules/standardlibrary/MissingUseCallSpec.kt",
+        "line": 44,
+        "col": 8,
+        "kind": "Call",
+        "name": "assertThat"
+      },
+      {
+        "path": "detekt-psi-utils/src/main/kotlin/dev/detekt/psi/IsPartOfUtils.kt",
+        "line": 9,
+        "col": 60,
+        "kind": "Call",
+        "name": "getNonStrictParentOfType"
+      },
+      {
+        "path": "detekt-rules-style/src/test/kotlin/dev/detekt/rules/style/MagicNumberSpec.kt",
+        "line": 1217,
+        "col": 23,
+        "kind": "SimpleRef",
+        "name": "findings"
+      },
+      {
+        "path": "detekt-rules-naming/src/test/kotlin/dev/detekt/rules/naming/FunctionNamingSpec.kt",
+        "line": 54,
+        "col": 60,
+        "kind": "MemberCall",
+        "name": "singleElement"
+      },
+      {
+        "path": "detekt-tooling/src/main/kotlin/dev/detekt/tooling/dsl/ExtensionsSpecBuilder.kt",
+        "line": 10,
+        "col": 32,
+        "kind": "TypeRef",
+        "name": "Plugins"
+      },
+      {
+        "path": "detekt-rules-ktlint-wrapper/src/main/kotlin/dev/detekt/rules/ktlintwrapper/wrappers/TrailingCommaOnCallSite.kt",
+        "line": 23,
+        "col": 15,
+        "kind": "SimpleRef",
+        "name": "config"
+      },
+      {
+        "path": "detekt-rules-style/src/test/kotlin/dev/detekt/rules/style/UnnecessaryParenthesesSpec.kt",
+        "line": 63,
+        "col": 45,
+        "kind": "MemberCall",
+        "name": "isEmpty"
+      },
+      {
+        "path": "detekt-core/src/test/kotlin/dev/detekt/core/AnalyzerSpec.kt",
+        "line": 502,
+        "col": 19,
+        "kind": "Call",
+        "name": "Finding"
+      },
+      {
+        "path": "detekt-rules-style/src/test/kotlin/dev/detekt/rules/style/LoopWithTooManyJumpStatementsSpec.kt",
+        "line": 95,
+        "col": 19,
+        "kind": "SimpleRef",
+        "name": "findings"
+      },
+      {
+        "path": "detekt-rules-style/src/main/kotlin/dev/detekt/rules/style/ForbiddenComment.kt",
+        "line": 114,
+        "col": 34,
+        "kind": "SimpleRef",
+        "name": "text"
+      },
+      {
+        "path": "detekt-rules-style/src/test/kotlin/dev/detekt/rules/style/AbstractClassCanBeInterfaceSpec.kt",
+        "line": 39,
+        "col": 39,
+        "kind": "MemberCall",
+        "name": "lintWithContext"
+      },
+      {
+        "path": "detekt-rules-standard-library/src/main/kotlin/dev/detekt/rules/standardlibrary/UselessCallOnNotNull.kt",
+        "line": 113,
+        "col": 56,
+        "kind": "Call",
+        "name": "Conversion"
+      },
+      {
+        "path": "detekt-rules-ktlint-wrapper/src/main/kotlin/dev/detekt/rules/ktlintwrapper/wrappers/ParameterListWrapping.kt",
+        "line": 17,
+        "col": 17,
+        "kind": "NamedArg",
+        "name": "since"
+      },
+      {
+        "path": "detekt-generator/src/test/kotlin/dev/detekt/generator/collection/RuleSetProviderCollectorSpec.kt",
+        "line": 256,
+        "col": 12,
+        "kind": "MemberCall",
+        "name": "trimIndent"
+      },
+      {
+        "path": "detekt-rules-naming/src/main/kotlin/dev/detekt/rules/naming/NoNameShadowing.kt",
+        "line": 141,
+        "col": 18,
+        "kind": "MemberCall",
+        "name": "containingClassOrObject"
+      },
+      {
+        "path": "detekt-core/src/main/kotlin/dev/detekt/core/tooling/Lifecycle.kt",
+        "line": 55,
+        "col": 12,
+        "kind": "SimpleRef",
+        "name": "processors"
+      },
+      {
+        "path": "detekt-gradle-plugin/src/functionalTest/kotlin/dev/detekt/gradle/DetektAndroidBuiltInKotlinSpec.kt",
+        "line": 681,
+        "col": 20,
+        "kind": "NamedArg",
+        "name": "name"
+      },
+      {
+        "path": "detekt-rules-style/src/main/kotlin/dev/detekt/rules/style/DataClassContainsFunctions.kt",
+        "line": 53,
+        "col": 12,
+        "kind": "SimpleRef",
+        "name": "allowOperators"
+      },
+      {
+        "path": "detekt-rules-style/src/test/kotlin/dev/detekt/rules/style/UnnecessaryCompanionObjectAccessSpec.kt",
+        "line": 327,
+        "col": 12,
+        "kind": "Call",
+        "name": "assertThat"
+      },
+      {
+        "path": "detekt-rules-style/src/test/kotlin/dev/detekt/rules/style/BracesOnIfStatementsSpec.kt",
+        "line": 43,
+        "col": 62,
+        "kind": "SimpleRef",
+        "name": "IllegalArgumentException"
+      },
+      {
+        "path": "detekt-core/src/main/kotlin/dev/detekt/core/baseline/IndentingXMLStreamWriter.kt",
+        "line": 51,
+        "col": 8,
+        "kind": "SimpleRef",
+        "name": "writer"
+      },
+      {
+        "path": "detekt-suppressors/src/test/kotlin/dev/detekt/suppressors/FunctionSuppressorSpec.kt",
+        "line": 117,
+        "col": 16,
+        "kind": "Call",
+        "name": "assertThat"
+      },
+      {
+        "path": "detekt-rules-comments/src/test/kotlin/dev/detekt/rules/comments/UndocumentedPublicClassSpec.kt",
+        "line": 66,
+        "col": 27,
+        "kind": "MemberCall",
+        "name": "lint"
+      },
+      {
+        "path": "detekt-rules-coroutines/src/test/kotlin/dev/detekt/rules/coroutines/SuspendFunSwallowedCancellationSpec.kt",
+        "line": 291,
+        "col": 12,
+        "kind": "MemberCall",
+        "name": "trimIndent"
+      },
+      {
+        "path": "detekt-rules-potential-bugs/src/main/kotlin/dev/detekt/rules/potentialbugs/ElseCaseInsteadOfExhaustiveWhen.kt",
+        "line": 105,
+        "col": 56,
+        "kind": "SimpleRef",
+        "name": "symbol"
+      },
+      {
+        "path": "detekt-rules-performance/src/test/kotlin/dev/detekt/rules/performance/UnnecessaryInitOnArraySpec.kt",
+        "line": 15,
+        "col": 5,
+        "kind": "AnnotationRef",
+        "name": "ParameterizedTest"
+      },
+      {
+        "path": "detekt-rules-style/src/test/kotlin/dev/detekt/rules/style/VarCouldBeValSpec.kt",
+        "line": 257,
+        "col": 23,
+        "kind": "SimpleRef",
+        "name": "subject"
+      },
+      {
+        "path": "detekt-rules-complexity/src/test/kotlin/dev/detekt/rules/complexity/LongParameterListSpec.kt",
+        "line": 179,
+        "col": 46,
+        "kind": "SimpleRef",
+        "name": "env"
+      },
+      {
+        "path": "detekt-rules-style/src/test/kotlin/dev/detekt/rules/style/ObjectLiteralToLambdaSpec.kt",
+        "line": 84,
+        "col": 21,
+        "kind": "MemberCall",
+        "name": "hasStartSourceLocation"
+      },
+      {
+        "path": "detekt-test/src/main/kotlin/dev/detekt/test/TestConfig.kt",
+        "line": 8,
+        "col": 81,
+        "kind": "SimpleRef",
+        "name": "pairs"
+      },
+      {
+        "path": "detekt-rules-style/src/test/kotlin/dev/detekt/rules/style/BracesOnIfStatementsSpec.kt",
+        "line": 455,
+        "col": 101,
+        "kind": "SimpleRef",
+        "name": "NOTHING"
+      },
+      {
+        "path": "detekt-rules-style/src/test/kotlin/dev/detekt/rules/style/optional/OptionalUnitSpec.kt",
+        "line": 25,
+        "col": 29,
+        "kind": "MemberCall",
+        "name": "hasSize"
+      },
+      {
+        "path": "detekt-rules-style/src/main/kotlin/dev/detekt/rules/style/UnnecessaryParentheses.kt",
+        "line": 75,
+        "col": 22,
+        "kind": "MemberCall",
+        "name": "deparenthesize"
+      },
+      {
+        "path": "detekt-rules-empty-blocks/src/test/kotlin/dev/detekt/rules/emptyblocks/EmptyClassBlockSpec.kt",
+        "line": 27,
+        "col": 19,
+        "kind": "SimpleRef",
+        "name": "subject"
+      },
+      {
+        "path": "detekt-core/src/main/kotlin/dev/detekt/core/rules/RuleSets.kt",
+        "line": 22,
+        "col": 28,
+        "kind": "SimpleRef",
+        "name": "runPolicy"
+      },
+      {
+        "path": "detekt-test-assertj/src/test/kotlin/dev/detekt/test/assertj/FindingAssertSpec.kt",
+        "line": 258,
+        "col": 28,
+        "kind": "MemberCall",
+        "name": "trimIndent"
+      },
+      {
+        "path": "detekt-rules-standard-library/src/main/kotlin/dev/detekt/rules/standardlibrary/UnnecessaryAny.kt",
+        "line": 85,
+        "col": 5,
+        "kind": "AnnotationRef",
+        "name": "Suppress"
+      },
+      {
+        "path": "detekt-rules-style/src/test/kotlin/dev/detekt/rules/style/UnnecessaryFullyQualifiedNameSpec.kt",
+        "line": 608,
+        "col": 47,
+        "kind": "SimpleRef",
+        "name": "env"
+      },
+      {
+        "path": "detekt-rules-style/src/test/kotlin/dev/detekt/rules/style/UnusedPrivateFunctionSpec.kt",
+        "line": 571,
+        "col": 31,
+        "kind": "MemberCall",
+        "name": "lintWithContext"
+      },
+      {
+        "path": "detekt-rules-standard-library/src/test/kotlin/dev/detekt/rules/standardlibrary/MapGetWithNotNullAssertionOperatorSpec.kt",
+        "line": 218,
+        "col": 48,
+        "kind": "SimpleRef",
+        "name": "code"
+      },
+      {
+        "path": "detekt-rules-standard-library/src/test/kotlin/dev/detekt/rules/standardlibrary/UseIsNullOrEmptySpec.kt",
+        "line": 72,
+        "col": 37,
+        "kind": "MemberCall",
+        "name": "hasSize"
+      },
+      {
+        "path": "detekt-rules-standard-library/src/test/kotlin/dev/detekt/rules/standardlibrary/TrimMultilineRawStringSpec.kt",
+        "line": 42,
+        "col": 8,
+        "kind": "Call",
+        "name": "assertThat"
+      },
+      {
+        "path": "detekt-rules-potential-bugs/src/main/kotlin/dev/detekt/rules/potentialbugs/UnnamedParameterUse.kt",
+        "line": 133,
+        "col": 20,
+        "kind": "NamedArg",
+        "name": "isNamed"
+      },
+      {
+        "path": "detekt-report-checkstyle/src/main/kotlin/dev/detekt/report/xml/CheckstyleOutputReport.kt",
+        "line": 32,
+        "col": 39,
+        "kind": "SimpleRef",
+        "name": "it"
+      },
+      {
+        "path": "detekt-rules-style/src/test/kotlin/dev/detekt/rules/style/ExpressionBodySyntaxSpec.kt",
+        "line": 56,
+        "col": 43,
+        "kind": "MemberCall",
+        "name": "isEmpty"
+      },
+      {
+        "path": "detekt-rules-standard-library/src/test/kotlin/dev/detekt/rules/standardlibrary/UseIsNullOrEmptySpec.kt",
+        "line": 454,
+        "col": 33,
+        "kind": "MemberCall",
+        "name": "isEmpty"
+      },
+      {
+        "path": "detekt-rules-performance/src/test/kotlin/dev/detekt/rules/performance/UnnecessaryInitOnArraySpec.kt",
+        "line": 22,
+        "col": 5,
+        "kind": "AnnotationRef",
+        "name": "ParameterizedTest"
+      },
+      {
+        "path": "detekt-rules-potential-bugs/src/test/kotlin/dev/detekt/rules/potentialbugs/ExitOutsideMainSpec.kt",
+        "line": 84,
+        "col": 12,
+        "kind": "MemberCall",
+        "name": "trimIndent"
+      },
+      {
+        "path": "detekt-metrics/src/main/kotlin/dev/detekt/metrics/CyclomaticComplexity.kt",
+        "line": 129,
+        "col": 12,
+        "kind": "SimpleRef",
+        "name": "node"
+      },
+      {
+        "path": "detekt-rules-naming/src/main/kotlin/dev/detekt/rules/naming/InvalidPackageDeclaration.kt",
+        "line": 21,
+        "col": 9,
+        "kind": "SimpleRef",
+        "name": "config"
+      },
+      {
+        "path": "detekt-rules-standard-library/src/main/kotlin/dev/detekt/rules/standardlibrary/MapGetWithNotNullAssertionOperator.kt",
+        "line": 113,
+        "col": 46,
+        "kind": "MemberAccess",
+        "name": "superTypes"
+      },
+      {
+        "path": "detekt-rules-comments/src/test/kotlin/dev/detekt/rules/comments/OutdatedDocumentationSpec.kt",
+        "line": 732,
+        "col": 17,
+        "kind": "MemberCall",
+        "name": "extracting"
+      },
+      {
+        "path": "detekt-gradle-plugin/src/functionalTest/kotlin/dev/detekt/gradle/DetektAndroidBuiltInKotlinSpec.kt",
+        "line": 626,
+        "col": 60,
+        "kind": "MemberCall",
+        "name": "mkdirs"
+      },
+      {
+        "path": "detekt-gradle-plugin/src/main/kotlin/dev/detekt/gradle/invoke/DetektInvoker.kt",
+        "line": 93,
+        "col": 63,
+        "kind": "TypeRef",
+        "name": "Set"
+      },
+      {
+        "path": "detekt-rules-style/src/test/kotlin/dev/detekt/rules/style/BracesOnIfStatementsSpec.kt",
+        "line": 483,
+        "col": 20,
+        "kind": "Call",
+        "name": "flag"
+      },
+      {
+        "path": "detekt-rules-style/src/test/kotlin/dev/detekt/rules/style/optional/OptionalUnitSpec.kt",
+        "line": 33,
+        "col": 23,
+        "kind": "SimpleRef",
+        "name": "subject"
+      },
+      {
+        "path": "detekt-rules-style/src/test/kotlin/dev/detekt/rules/style/MaxLineLengthSpec.kt",
+        "line": 531,
+        "col": 16,
+        "kind": "Call",
+        "name": "TestConfig"
+      },
+      {
+        "path": "detekt-rules-style/src/main/kotlin/dev/detekt/rules/style/UnnecessaryFullyQualifiedName.kt",
+        "line": 193,
+        "col": 38,
+        "kind": "MemberCall",
+        "name": "getPossiblyQualifiedCallExpression"
+      },
+      {
+        "path": "detekt-rules-style/src/main/kotlin/dev/detekt/rules/style/AvoidDollarLiteralInterpolation.kt",
+        "line": 93,
+        "col": 37,
+        "kind": "MemberCall",
+        "name": "isStaticallyKnownDollar"
+      },
+      {
+        "path": "detekt-suppressors/src/test/kotlin/dev/detekt/suppressors/AnnotationSuppressorSpec.kt",
+        "line": 334,
+        "col": 49,
+        "kind": "TypeRef",
+        "name": "KtFile"
+      },
+      {
+        "path": "detekt-rules-style/src/test/kotlin/dev/detekt/rules/style/ForbiddenCommentSpec.kt",
+        "line": 645,
+        "col": 28,
+        "kind": "Call",
+        "name": "ForbiddenComment"
+      },
+      {
+        "path": "detekt-generator/src/main/kotlin/dev/detekt/generator/out/AbstractWriter.kt",
+        "line": 12,
+        "col": 38,
+        "kind": "SimpleRef",
+        "name": "fileName"
+      },
+      {
+        "path": "detekt-rules-comments/src/test/kotlin/dev/detekt/rules/comments/OutdatedDocumentationSpec.kt",
+        "line": 1024,
+        "col": 9,
+        "kind": "AnnotationRef",
+        "name": "Test"
+      },
+      {
+        "path": "detekt-core/src/main/kotlin/dev/detekt/core/config/YamlConfig.kt",
+        "line": 76,
+        "col": 20,
+        "kind": "Call",
+        "name": "createYamlLoad"
+      },
+      {
+        "path": "detekt-utils/src/main/kotlin/dev/detekt/utils/Markdown.kt",
+        "line": 30,
+        "col": 11,
+        "kind": "TypeRef",
+        "name": "MarkdownContent"
+      },
+      {
+        "path": "detekt-test/src/main/kotlin/dev/detekt/test/RuleExtensions.kt",
+        "line": 41,
+        "col": 53,
+        "kind": "SimpleRef",
+        "name": "ex"
+      },
+      {
+        "path": "detekt-rules-ktlint-wrapper/src/test/kotlin/dev/detekt/rules/ktlintwrapper/AutoCorrectLevelSpec.kt",
+        "line": 33,
+        "col": 25,
+        "kind": "MemberCall",
+        "name": "to"
+      },
+      {
+        "path": "detekt-psi-utils/src/test/kotlin/dev/detekt/psi/PathGlobToRegexSpec.kt",
+        "line": 168,
+        "col": 31,
+        "kind": "SimpleRef",
+        "name": "actual"
+      },
+      {
+        "path": "detekt-rules-coroutines/src/main/kotlin/dev/detekt/rules/coroutines/SleepInsteadOfDelay.kt",
+        "line": 147,
+        "col": 67,
+        "kind": "MemberAccess",
+        "name": "java"
+      },
+      {
+        "path": "detekt-rules-style/src/main/kotlin/dev/detekt/rules/style/ForbiddenVoid.kt",
+        "line": 63,
+        "col": 33,
+        "kind": "SimpleRef",
+        "name": "typeReference"
+      },
+      {
+        "path": "detekt-generator/src/test/kotlin/dev/detekt/generator/collection/RuleSetProviderCollectorSpec.kt",
+        "line": 346,
+        "col": 36,
+        "kind": "SimpleRef",
+        "name": "code"
+      },
+      {
+        "path": "detekt-rules-style/src/test/kotlin/dev/detekt/rules/style/ForbiddenAnnotationSpec.kt",
+        "line": 247,
+        "col": 31,
+        "kind": "SimpleRef",
+        "name": "code"
+      },
+      {
+        "path": "detekt-rules-potential-bugs/src/test/kotlin/dev/detekt/rules/potentialbugs/UnnamedParameterUseSpec.kt",
+        "line": 169,
+        "col": 33,
+        "kind": "SimpleRef",
+        "name": "env"
+      },
+      {
+        "path": "detekt-generator/src/test/kotlin/dev/detekt/generator/printer/ConfigurationsPrinterSpec.kt",
+        "line": 43,
+        "col": 73,
+        "kind": "MemberCall",
+        "name": "of"
+      },
+      {
+        "path": "detekt-rules-style/src/test/kotlin/dev/detekt/rules/style/ForbiddenSuperclassSpec.kt",
+        "line": 213,
+        "col": 62,
+        "kind": "SimpleRef",
+        "name": "FORBIDDEN_PARENT_DEPENDENCY"
+      },
+      {
+        "path": "detekt-rules-potential-bugs/src/main/kotlin/dev/detekt/rules/potentialbugs/UnusedUnaryOperator.kt",
+        "line": 35,
+        "col": 17,
+        "kind": "NamedArg",
+        "name": "since"
+      },
+      {
+        "path": "detekt-utils/src/test/kotlin/dev/detekt/utils/YamlSpec.kt",
+        "line": 96,
+        "col": 25,
+        "kind": "Call",
+        "name": "yaml"
+      },
+      {
+        "path": "detekt-cli/src/test/kotlin/dev/detekt/cli/CliArgsSpec.kt",
+        "line": 103,
+        "col": 42,
+        "kind": "SimpleRef",
+        "name": "input"
+      },
+      {
+        "path": "detekt-rules-style/src/main/kotlin/dev/detekt/rules/style/UnusedPrivateFunction.kt",
+        "line": 94,
+        "col": 91,
+        "kind": "SimpleRef",
+        "name": "it"
+      },
+      {
+        "path": "detekt-rules-style/src/main/kotlin/dev/detekt/rules/style/UnusedVariable.kt",
+        "line": 129,
+        "col": 43,
+        "kind": "MemberCall",
+        "name": "getChildrenOfType"
+      },
+      {
+        "path": "detekt-rules-standard-library/src/main/kotlin/dev/detekt/rules/standardlibrary/UnnecessaryLet.kt",
+        "line": 84,
+        "col": 8,
+        "kind": "Call",
+        "name": "report"
+      },
+      {
+        "path": "detekt-rules-empty-blocks/src/test/kotlin/dev/detekt/rules/emptyblocks/EmptyClassBlockSpec.kt",
+        "line": 92,
+        "col": 50,
+        "kind": "MemberAccess",
+        "name": "DEFAULT"
+      },
+      {
+        "path": "detekt-rules-standard-library/src/test/kotlin/dev/detekt/rules/standardlibrary/MissingUseCallSpec.kt",
+        "line": 450,
+        "col": 19,
+        "kind": "SimpleRef",
+        "name": "findings"
+      },
+      {
+        "path": "detekt-rules-style/src/main/kotlin/dev/detekt/rules/style/DoubleNegativeExpression.kt",
+        "line": 50,
+        "col": 23,
+        "kind": "MemberCall",
+        "name": "isDoubleNegativeExpression"
+      },
+      {
+        "path": "detekt-rules-style/src/main/kotlin/dev/detekt/rules/style/UnnecessaryFullyQualifiedName.kt",
+        "line": 293,
+        "col": 45,
+        "kind": "MemberCall",
+        "name": "let"
+      },
+      {
+        "path": "detekt-rules-coroutines/src/test/kotlin/dev/detekt/rules/coroutines/SuspendFunSwallowedCancellationSpec.kt",
+        "line": 547,
+        "col": 13,
+        "kind": "MemberCall",
+        "name": "hasEndSourceLocation"
+      },
+      {
+        "path": "detekt-rules-style/src/main/kotlin/dev/detekt/rules/style/UnusedPrivateFunction.kt",
+        "line": 83,
+        "col": 43,
+        "kind": "MemberCall",
+        "name": "any"
+      },
+      {
+        "path": "detekt-rules-style/src/main/kotlin/dev/detekt/rules/style/SafeCast.kt",
+        "line": 32,
+        "col": 1,
+        "kind": "AnnotationRef",
+        "name": "ActiveByDefault"
+      },
+      {
+        "path": "detekt-rules-standard-library/src/test/kotlin/dev/detekt/rules/standardlibrary/DoubleMutabilityForCollectionSpec.kt",
+        "line": 869,
+        "col": 53,
+        "kind": "SimpleRef",
+        "name": "env"
+      },
+      {
+        "path": "detekt-rules-style/src/test/kotlin/dev/detekt/rules/style/UnusedParameterSpec.kt",
+        "line": 183,
+        "col": 5,
+        "kind": "AnnotationRef",
+        "name": "Nested"
+      },
+      {
+        "path": "detekt-rules-complexity/src/test/kotlin/dev/detekt/rules/complexity/ComplexInterfaceSpec.kt",
+        "line": 185,
+        "col": 20,
+        "kind": "MemberCall",
+        "name": "trimIndent"
+      },
+      {
+        "path": "detekt-core/src/main/kotlin/dev/detekt/core/reporting/console/AbstractIssuesReport.kt",
+        "line": 19,
+        "col": 47,
+        "kind": "TypeRef",
+        "name": "String"
+      },
+      {
+        "path": "detekt-rules-complexity/src/test/kotlin/dev/detekt/rules/complexity/TooManyFunctionsSpec.kt",
+        "line": 351,
+        "col": 16,
+        "kind": "SimpleRef",
+        "name": "ALLOWED_FUNCTIONS_PER_OBJECT"
+      },
+      {
+        "path": "detekt-rules-potential-bugs/src/main/kotlin/dev/detekt/rules/potentialbugs/IgnoredJavaDefaultMethod.kt",
+        "line": 181,
+        "col": 15,
+        "kind": "MemberAccess",
+        "name": "fakeOverrideOriginal"
+      },
+      {
+        "path": "detekt-suppressors/src/test/kotlin/dev/detekt/suppressors/AnnotationSuppressorSpec.kt",
+        "line": 211,
+        "col": 34,
+        "kind": "SimpleRef",
+        "name": "root"
+      },
+      {
+        "path": "detekt-rules-coroutines/src/test/kotlin/dev/detekt/rules/coroutines/SleepInsteadOfDelaySpec.kt",
+        "line": 187,
+        "col": 43,
+        "kind": "SimpleRef",
+        "name": "env"
+      },
+      {
+        "path": "detekt-rules-style/src/test/kotlin/dev/detekt/rules/style/AbstractClassCanBeConcreteClassSpec.kt",
+        "line": 140,
+        "col": 52,
+        "kind": "SimpleRef",
+        "name": "code"
+      },
+      {
+        "path": "detekt-rules-complexity/src/main/kotlin/dev/detekt/rules/complexity/CognitiveComplexMethod.kt",
+        "line": 34,
+        "col": 25,
+        "kind": "SimpleRef",
+        "name": "CognitiveComplexity"
+      },
+      {
+        "path": "detekt-report-complexity/src/main/kotlin/dev/detekt/report/complexity/LLOC.kt",
+        "line": 79,
+        "col": 23,
+        "kind": "MemberCall",
+        "name": "isEmpty"
+      },
+      {
+        "path": "detekt-rules-ktlint-wrapper/src/main/kotlin/dev/detekt/rules/ktlintwrapper/wrappers/SpacingAroundComma.kt",
+        "line": 11,
+        "col": 1,
+        "kind": "AnnotationRef",
+        "name": "ActiveByDefault"
+      },
+      {
+        "path": "detekt-rules-exceptions/src/test/kotlin/dev/detekt/rules/exceptions/ReturnFromFinallySpec.kt",
+        "line": 87,
+        "col": 51,
+        "kind": "SimpleRef",
+        "name": "env"
+      },
+      {
+        "path": "detekt-rules-style/src/test/kotlin/dev/detekt/rules/style/MagicNumberSpec.kt",
+        "line": 231,
+        "col": 17,
+        "kind": "MemberCall",
+        "name": "hasStartSourceLocation"
+      },
+      {
+        "path": "detekt-rules-style/src/main/kotlin/dev/detekt/rules/style/UseDataClass.kt",
+        "line": 82,
+        "col": 33,
+        "kind": "SimpleRef",
+        "name": "klass"
+      },
+      {
+        "path": "detekt-rules-style/src/test/kotlin/dev/detekt/rules/style/UnnecessaryParenthesesSpec.kt",
+        "line": 20,
+        "col": 5,
+        "kind": "AnnotationRef",
+        "name": "ParameterizedTest"
+      },
+      {
+        "path": "detekt-rules-style/src/test/kotlin/dev/detekt/rules/style/ForbiddenMethodCallSpec.kt",
+        "line": 980,
+        "col": 31,
+        "kind": "SimpleRef",
+        "name": "METHODS"
+      },
+      {
+        "path": "detekt-suppressors/src/test/kotlin/dev/detekt/suppressors/AnnotationSuppressorSpec.kt",
+        "line": 500,
+        "col": 12,
+        "kind": "Call",
+        "name": "assertThat"
+      },
+      {
+        "path": "detekt-rules-exceptions/src/test/kotlin/dev/detekt/rules/exceptions/ThrowingExceptionInMainSpec.kt",
+        "line": 23,
+        "col": 32,
+        "kind": "SimpleRef",
+        "name": "code"
+      },
+      {
+        "path": "detekt-rules-style/src/test/kotlin/dev/detekt/rules/style/CollapseAnnotationUseSiteTargetsSpec.kt",
+        "line": 279,
+        "col": 86,
+        "kind": "SimpleRef",
+        "name": "env"
+      },
+      {
+        "path": "detekt-core/src/main/kotlin/dev/detekt/core/reporting/OutputFacade.kt",
+        "line": 26,
+        "col": 58,
+        "kind": "SimpleRef",
+        "name": "ReportPaths"
+      },
+      {
+        "path": "detekt-test-assertj/src/main/kotlin/dev/detekt/test/assertj/FindingsAssertions.kt",
+        "line": 62,
+        "col": 50,
+        "kind": "SimpleRef",
+        "name": "expected"
+      },
+      {
+        "path": "detekt-rules-style/src/test/kotlin/dev/detekt/rules/style/ForbiddenVoidSpec.kt",
+        "line": 132,
+        "col": 49,
+        "kind": "MemberCall",
+        "name": "lintWithContext"
+      },
+      {
+        "path": "detekt-rules-standard-library/src/test/kotlin/dev/detekt/rules/standardlibrary/UnnecessaryLetSpec.kt",
+        "line": 232,
+        "col": 31,
+        "kind": "MemberCall",
+        "name": "lintWithContext"
+      },
+      {
+        "path": "detekt-metrics/src/test/kotlin/dev/detekt/metrics/CognitiveComplexitySpec.kt",
+        "line": 402,
+        "col": 60,
+        "kind": "MemberCall",
+        "name": "isEqualTo"
+      },
+      {
+        "path": "detekt-rules-style/src/test/kotlin/dev/detekt/rules/style/AbstractClassCanBeInterfaceSpec.kt",
+        "line": 58,
+        "col": 32,
+        "kind": "SimpleRef",
+        "name": "NO_CONCRETE_MEMBER"
+      },
+      {
+        "path": "detekt-api/src/test/kotlin/dev/detekt/api/ConfigPropertySpec.kt",
+        "line": 398,
+        "col": 62,
+        "kind": "MemberCall",
+        "name": "sumOf"
+      },
+      {
+        "path": "detekt-rules-style/src/test/kotlin/dev/detekt/rules/style/ExplicitCollectionElementAccessMethodSpec.kt",
+        "line": 474,
+        "col": 16,
+        "kind": "Call",
+        "name": "assertThat"
+      },
+      {
+        "path": "detekt-core/src/test/kotlin/dev/detekt/core/config/FailurePoliciesKtTest.kt",
+        "line": 47,
+        "col": 20,
+        "kind": "NamedArg",
+        "name": "value"
+      },
+      {
+        "path": "detekt-rules-complexity/src/main/kotlin/dev/detekt/rules/complexity/TooManyFunctions.kt",
+        "line": 60,
+        "col": 34,
+        "kind": "TypeRef",
+        "name": "Boolean"
+      },
+      {
+        "path": "detekt-core/src/main/kotlin/dev/detekt/core/reporting/Colorizer.kt",
+        "line": 17,
+        "col": 12,
+        "kind": "TypeRef",
+        "name": "String"
+      },
+      {
+        "path": "detekt-utils/src/main/kotlin/dev/detekt/utils/Markdown.kt",
+        "line": 57,
+        "col": 11,
+        "kind": "TypeRef",
+        "name": "MarkdownList"
+      },
+      {
+        "path": "detekt-gradle-plugin/src/functionalTest/kotlin/dev/detekt/gradle/DetektMultiplatformSpec.kt",
+        "line": 423,
+        "col": 16,
+        "kind": "SimpleRef",
+        "name": "it"
+      },
+      {
+        "path": "detekt-core/src/test/kotlin/dev/detekt/core/TopLevelAutoCorrectSpec.kt",
+        "line": 47,
+        "col": 16,
+        "kind": "Call",
+        "name": "assertThat"
+      },
+      {
+        "path": "detekt-rules-ktlint-wrapper/src/test/kotlin/dev/detekt/rules/ktlintwrapper/AutoCorrectLevelSpec.kt",
+        "line": 76,
+        "col": 9,
+        "kind": "MemberCall",
+        "name": "map"
+      },
+      {
+        "path": "detekt-rules-style/src/test/kotlin/dev/detekt/rules/style/UnusedPrivateFunctionSpec.kt",
+        "line": 346,
+        "col": 59,
+        "kind": "MemberCall",
+        "name": "isEmpty"
+      },
+      {
+        "path": "detekt-rules-style/src/test/kotlin/dev/detekt/rules/style/AbstractClassCanBeInterfaceSpec.kt",
+        "line": 176,
+        "col": 47,
+        "kind": "SimpleRef",
+        "name": "env"
+      },
+      {
+        "path": "detekt-metrics/src/test/kotlin/dev/detekt/metrics/CyclomaticComplexitySpec.kt",
+        "line": 272,
+        "col": 52,
+        "kind": "Call",
+        "name": "error"
+      },
+      {
+        "path": "detekt-rules-coroutines/src/test/kotlin/dev/detekt/rules/coroutines/SuspendFunWithCoroutineScopeReceiverSpec.kt",
+        "line": 128,
+        "col": 12,
+        "kind": "Call",
+        "name": "assertThat"
+      },
+      {
+        "path": "detekt-rules-complexity/src/test/kotlin/dev/detekt/rules/complexity/ComplexConditionSpec.kt",
+        "line": 53,
+        "col": 50,
+        "kind": "MemberCall",
+        "name": "lint"
+      },
+      {
+        "path": "detekt-core/src/test/kotlin/dev/detekt/core/baseline/BaselineFormatSpec.kt",
+        "line": 90,
+        "col": 35,
+        "kind": "SimpleRef",
+        "name": "savedBaseline"
+      },
+      {
+        "path": "detekt-generator/src/test/kotlin/dev/detekt/generator/printer/defaultconfig/RuleSetConfigPrinterTest.kt",
+        "line": 135,
+        "col": 20,
+        "kind": "Call",
+        "name": "assertThat"
+      },
+      {
+        "path": "detekt-rules-style/src/test/kotlin/dev/detekt/rules/style/ModifierOrderSpec.kt",
+        "line": 118,
+        "col": 23,
+        "kind": "SimpleRef",
+        "name": "subject"
+      },
+      {
+        "path": "detekt-metrics/src/test/kotlin/dev/detekt/metrics/CyclomaticComplexitySpec.kt",
+        "line": 238,
+        "col": 41,
+        "kind": "SimpleRef",
+        "name": "defaultFunctionComplexity"
+      },
+      {
+        "path": "detekt-core/src/test/kotlin/dev/detekt/core/RuleDescriptorKtTest.kt",
+        "line": 232,
+        "col": 5,
+        "kind": "AnnotationRef",
+        "name": "Test"
+      },
+      {
+        "path": "detekt-rules-complexity/src/test/kotlin/dev/detekt/rules/complexity/StringLiteralDuplicationSpec.kt",
+        "line": 113,
+        "col": 9,
+        "kind": "AnnotationRef",
+        "name": "Test"
+      },
+      {
+        "path": "detekt-rules-style/src/main/kotlin/dev/detekt/rules/style/RangeUntilInsteadOfRangeTo.kt",
+        "line": 51,
+        "col": 12,
+        "kind": "SimpleRef",
+        "name": "operationToken"
+      },
+      {
+        "path": "detekt-rules-empty-blocks/src/test/kotlin/dev/detekt/rules/emptyblocks/EmptyDefaultConstructorSpec.kt",
+        "line": 97,
+        "col": 43,
+        "kind": "SimpleRef",
+        "name": "Config"
+      },
+      {
+        "path": "detekt-rules-style/src/main/kotlin/dev/detekt/rules/style/UnnecessaryFullyQualifiedName.kt",
+        "line": 283,
+        "col": 57,
+        "kind": "SimpleRef",
+        "name": "name"
+      },
+      {
+        "path": "detekt-rules-standard-library/src/test/kotlin/dev/detekt/rules/standardlibrary/UseCheckOrErrorSpec.kt",
+        "line": 85,
+        "col": 13,
+        "kind": "MemberCall",
+        "name": "hasStartSourceLocation"
+      },
+      {
+        "path": "detekt-rules-style/src/test/kotlin/dev/detekt/rules/style/MagicNumberSpec.kt",
+        "line": 549,
+        "col": 58,
+        "kind": "NamedArg",
+        "name": "compile"
+      },
+      {
+        "path": "detekt-psi-utils/src/main/kotlin/dev/detekt/psi/internal/KotlinNoImportClasses.kt",
+        "line": 78,
+        "col": 12,
+        "kind": "MemberCall",
+        "name": "to"
+      },
+      {
+        "path": "detekt-rules-potential-bugs/src/main/kotlin/dev/detekt/rules/potentialbugs/UnnecessaryNotNullCheck.kt",
+        "line": 37,
+        "col": 34,
+        "kind": "SimpleRef",
+        "name": "expression"
+      },
+      {
+        "path": "detekt-api/src/test/kotlin/dev/detekt/api/internal/SignaturesSpec.kt",
+        "line": 35,
+        "col": 27,
+        "kind": "MemberCall",
+        "name": "isEqualTo"
+      },
+      {
+        "path": "detekt-cli/src/main/kotlin/dev/detekt/cli/Spec.kt",
+        "line": 72,
+        "col": 39,
+        "kind": "MemberCall",
+        "name": "toString"
+      },
+      {
+        "path": "detekt-rules-style/src/test/kotlin/dev/detekt/rules/style/OptionalAbstractKeywordSpec.kt",
+        "line": 27,
+        "col": 8,
+        "kind": "Call",
+        "name": "assertThat"
+      },
+      {
+        "path": "detekt-generator/src/main/kotlin/dev/detekt/generator/printer/ConfigurationsPrinter.kt",
+        "line": 29,
+        "col": 46,
+        "kind": "SimpleRef",
+        "name": "it"
+      },
+      {
+        "path": "detekt-core/src/main/kotlin/dev/detekt/core/Analyzer.kt",
+        "line": 93,
+        "col": 45,
+        "kind": "SimpleRef",
+        "name": "analysisMode"
+      },
+      {
+        "path": "detekt-gradle-plugin/src/functionalTest/kotlin/dev/detekt/gradle/DetektTaskDslSpec.kt",
+        "line": 273,
+        "col": 72,
+        "kind": "SimpleRef",
+        "name": "xmlReportFile"
+      },
+      {
+        "path": "detekt-cli/src/main/kotlin/dev/detekt/cli/Main.kt",
+        "line": 65,
+        "col": 8,
+        "kind": "SimpleRef",
+        "name": "arguments"
+      },
+      {
+        "path": "detekt-gradle-plugin/src/main/kotlin/dev/detekt/gradle/plugin/DetektPlugin.kt",
+        "line": 76,
+        "col": 64,
+        "kind": "SimpleRef",
+        "name": "CommonExtension"
+      },
+      {
+        "path": "detekt-psi-utils/src/test/kotlin/dev/detekt/psi/AnnotationExcluderSpec.kt",
+        "line": 205,
+        "col": 4,
+        "kind": "Call",
+        "name": "findChildByClass"
+      },
+      {
+        "path": "detekt-core/src/test/kotlin/dev/detekt/core/tooling/ProcessingSpecSettingsBridgeSpec.kt",
+        "line": 173,
+        "col": 27,
+        "kind": "SimpleRef",
+        "name": "style"
+      },
+      {
+        "path": "detekt-rules-comments/src/main/kotlin/dev/detekt/rules/comments/OutdatedDocumentation.kt",
+        "line": 163,
+        "col": 92,
+        "kind": "TypeRef",
+        "name": "Declaration"
+      },
+      {
+        "path": "detekt-gradle-plugin/src/functionalTest/kotlin/dev/detekt/gradle/DetektTaskDslSpec.kt",
+        "line": 623,
+        "col": 12,
+        "kind": "Call",
+        "name": "assertThat"
+      },
+      {
+        "path": "detekt-gradle-plugin/src/main/kotlin/dev/detekt/gradle/extensions/DetektReports.kt",
+        "line": 19,
+        "col": 19,
+        "kind": "TypeRef",
+        "name": "DetektReport"
+      },
+      {
+        "path": "detekt-core/src/main/kotlin/dev/detekt/core/settings/ClassloaderAware.kt",
+        "line": 23,
+        "col": 23,
+        "kind": "MemberCall",
+        "name": "exists"
+      },
+      {
+        "path": "detekt-rules-standard-library/src/test/kotlin/dev/detekt/rules/standardlibrary/UseOrEmptySpec.kt",
+        "line": 48,
+        "col": 33,
+        "kind": "MemberCall",
+        "name": "hasSize"
+      },
+      {
+        "path": "detekt-rules/src/test/kotlin/dev/detekt/rules/RuleProviderSpec.kt",
+        "line": 39,
+        "col": 27,
+        "kind": "SimpleRef",
+        "name": "providerType"
+      },
+      {
+        "path": "detekt-gradle-plugin/src/main/kotlin/dev/detekt/gradle/plugin/internal/SharedTasks.kt",
+        "line": 126,
+        "col": 19,
+        "kind": "SimpleRef",
+        "name": "compilation"
+      },
+      {
+        "path": "detekt-gradle-plugin/src/functionalTest/kotlin/dev/detekt/gradle/DetektTaskDslSpec.kt",
+        "line": 139,
+        "col": 53,
+        "kind": "NamedArg",
+        "name": "srcDirs"
+      },
+      {
+        "path": "detekt-rules-coroutines/src/test/kotlin/dev/detekt/rules/coroutines/MissingStackTraceRecoverableSpec.kt",
+        "line": 53,
+        "col": 47,
+        "kind": "SimpleRef",
+        "name": "env"
+      },
+      {
+        "path": "detekt-rules-coroutines/src/test/kotlin/dev/detekt/rules/coroutines/SuspendFunSwallowedCancellationSpec.kt",
+        "line": 418,
+        "col": 21,
+        "kind": "MemberCall",
+        "name": "hasStartSourceLocation"
+      },
+      {
+        "path": "detekt-rules-style/src/test/kotlin/dev/detekt/rules/style/AbstractClassCanBeConcreteClassSpec.kt",
+        "line": 84,
+        "col": 35,
+        "kind": "MemberCall",
+        "name": "lintWithContext"
+      },
+      {
+        "path": "detekt-rules-exceptions/src/test/kotlin/dev/detekt/rules/exceptions/SwallowedExceptionSpec.kt",
+        "line": 163,
+        "col": 23,
+        "kind": "SimpleRef",
+        "name": "rule"
+      },
+      {
+        "path": "detekt-rules-standard-library/src/main/kotlin/dev/detekt/rules/standardlibrary/UseCheckNotNull.kt",
+        "line": 26,
+        "col": 30,
+        "kind": "TypeRef",
+        "name": "Config"
+      },
+      {
+        "path": "detekt-core/src/test/kotlin/dev/detekt/core/tooling/ProcessingSpecSettingsBridgeSpec.kt",
+        "line": 163,
+        "col": 20,
+        "kind": "SimpleRef",
+        "name": "autoCorrect"
+      },
+      {
+        "path": "detekt-rules-style/src/test/kotlin/dev/detekt/rules/style/UseDataClassSpec.kt",
+        "line": 61,
+        "col": 23,
+        "kind": "SimpleRef",
+        "name": "subject"
+      },
+      {
+        "path": "detekt-rules-standard-library/src/main/kotlin/dev/detekt/rules/standardlibrary/UselessCallOnNotNull.kt",
+        "line": 93,
+        "col": 38,
+        "kind": "MemberCall",
+        "name": "getSpreadElement"
+      },
+      {
+        "path": "detekt-rules-coroutines/src/test/kotlin/dev/detekt/rules/coroutines/SleepInsteadOfDelaySpec.kt",
+        "line": 843,
+        "col": 56,
+        "kind": "SimpleRef",
+        "name": "code"
+      },
+      {
+        "path": "detekt-rules-style/src/main/kotlin/dev/detekt/rules/style/UtilityClassWithPublicConstructor.kt",
+        "line": 124,
+        "col": 54,
+        "kind": "SimpleRef",
+        "name": "publicModifier"
+      },
+      {
+        "path": "detekt-metrics/src/test/kotlin/dev/detekt/metrics/CyclomaticComplexitySpec.kt",
+        "line": 191,
+        "col": 5,
+        "kind": "AnnotationRef",
+        "name": "Nested"
+      },
+      {
+        "path": "detekt-cli/src/main/kotlin/dev/detekt/cli/Main.kt",
+        "line": 56,
+        "col": 22,
+        "kind": "TypeRef",
+        "name": "Array"
+      },
+      {
+        "path": "detekt-rules-style/src/test/kotlin/dev/detekt/rules/style/MagicNumberSpec.kt",
+        "line": 330,
+        "col": 9,
+        "kind": "AnnotationRef",
+        "name": "Test"
+      },
+      {
+        "path": "detekt-rules-potential-bugs/src/test/kotlin/dev/detekt/rules/potentialbugs/CastToNullableTypeSpec.kt",
+        "line": 55,
+        "col": 23,
+        "kind": "SimpleRef",
+        "name": "subject"
+      },
+      {
+        "path": "detekt-rules-style/src/main/kotlin/dev/detekt/rules/style/optional/OptionalUnit.kt",
+        "line": 106,
+        "col": 49,
+        "kind": "TypeRef",
+        "name": "Boolean"
+      },
+      {
+        "path": "detekt-rules-potential-bugs/src/test/kotlin/dev/detekt/rules/potentialbugs/MissingSuperCallSpec.kt",
+        "line": 246,
+        "col": 50,
+        "kind": "SimpleRef",
+        "name": "code"
+      },
+      {
+        "path": "detekt-rules-exceptions/src/test/kotlin/dev/detekt/rules/exceptions/TooGenericExceptionCaughtSpec.kt",
+        "line": 130,
+        "col": 28,
+        "kind": "MemberCall",
+        "name": "lint"
+      },
+      {
+        "path": "detekt-rules-comments/src/test/kotlin/dev/detekt/rules/comments/OutdatedDocumentationSpec.kt",
+        "line": 886,
+        "col": 16,
+        "kind": "MemberCall",
+        "name": "trimIndent"
+      },
+      {
+        "path": "detekt-rules-empty-blocks/src/test/kotlin/dev/detekt/rules/emptyblocks/EmptyDefaultConstructorSpec.kt",
+        "line": 46,
+        "col": 57,
+        "kind": "MemberCall",
+        "name": "lint"
+      },
+      {
+        "path": "detekt-rules-style/src/test/kotlin/dev/detekt/rules/style/AvoidDollarLiteralInterpolationSpec.kt",
+        "line": 83,
+        "col": 29,
+        "kind": "MemberCall",
+        "name": "allMatch"
+      },
+      {
+        "path": "detekt-rules-style/src/test/kotlin/dev/detekt/rules/style/MaxChainedCallsOnSameLineSpec.kt",
+        "line": 115,
+        "col": 40,
+        "kind": "SimpleRef",
+        "name": "env"
+      },
+      {
+        "path": "detekt-rules-complexity/src/main/kotlin/dev/detekt/rules/complexity/LongParameterList.kt",
+        "line": 68,
+        "col": 28,
+        "kind": "SimpleRef",
+        "name": "constructor"
+      },
+      {
+        "path": "detekt-core/src/main/kotlin/dev/detekt/core/tooling/Lifecycle.kt",
+        "line": 54,
+        "col": 46,
+        "kind": "SimpleRef",
+        "name": "rules"
+      },
+      {
+        "path": "detekt-rules-naming/src/test/kotlin/dev/detekt/rules/naming/NonBooleanPropertyWithPrefixIsSpec.kt",
+        "line": 94,
+        "col": 12,
+        "kind": "Call",
+        "name": "assertThat"
+      },
+      {
+        "path": "detekt-rules-style/src/test/kotlin/dev/detekt/rules/style/BracesOnIfStatementsSpec.kt",
+        "line": 1552,
+        "col": 20,
+        "kind": "Call",
+        "name": "flag"
+      },
+      {
+        "path": "detekt-psi-utils/src/test/kotlin/dev/detekt/psi/AnnotationExcluderSpec.kt",
+        "line": 109,
+        "col": 35,
+        "kind": "SimpleRef",
+        "name": "file"
+      },
+      {
+        "path": "detekt-core/src/test/kotlin/dev/detekt/core/config/YamlConfigSpec.kt",
+        "line": 357,
+        "col": 76,
+        "kind": "SimpleRef",
+        "name": "key"
+      },
+      {
+        "path": "detekt-rules-standard-library/src/main/kotlin/dev/detekt/rules/standardlibrary/UnnecessaryFilter.kt",
+        "line": 63,
+        "col": 44,
+        "kind": "MemberCall",
+        "name": "lambda"
+      },
+      {
+        "path": "detekt-rules-coroutines/src/test/kotlin/dev/detekt/rules/coroutines/SuspendFunSwallowedCancellationSpec.kt",
+        "line": 771,
+        "col": 38,
+        "kind": "Call",
+        "name": "SourceLocation"
+      },
+      {
+        "path": "detekt-rules-style/src/test/kotlin/dev/detekt/rules/style/ExplicitItLambdaMultipleParametersSpec.kt",
+        "line": 97,
+        "col": 12,
+        "kind": "Call",
+        "name": "assertThat"
+      },
+      {
+        "path": "detekt-cli/src/test/kotlin/dev/detekt/cli/ReportPathSpec.kt",
+        "line": 77,
+        "col": 5,
+        "kind": "AnnotationRef",
+        "name": "Nested"
+      },
+      {
+        "path": "detekt-rules-style/src/test/kotlin/dev/detekt/rules/style/UnusedPrivatePropertySpec.kt",
+        "line": 255,
+        "col": 47,
+        "kind": "SimpleRef",
+        "name": "env"
+      },
+      {
+        "path": "detekt-api/src/test/kotlin/dev/detekt/api/internal/SignaturesSpec.kt",
+        "line": 91,
+        "col": 5,
+        "kind": "AnnotationRef",
+        "name": "Test"
+      },
+      {
+        "path": "detekt-cli/src/test/kotlin/dev/detekt/cli/runners/ConfigExporterSpec.kt",
+        "line": 14,
+        "col": 32,
+        "kind": "MemberCall",
+        "name": "resolve"
+      },
+      {
+        "path": "detekt-rules-comments/src/test/kotlin/dev/detekt/rules/comments/KDocReferencesNonPublicPropertySpec.kt",
+        "line": 98,
+        "col": 39,
+        "kind": "MemberCall",
+        "name": "isEmpty"
+      },
+      {
+        "path": "detekt-rules-ktlint-wrapper/src/main/kotlin/dev/detekt/rules/ktlintwrapper/wrappers/ValueParameterComment.kt",
+        "line": 11,
+        "col": 1,
+        "kind": "AnnotationRef",
+        "name": "ActiveByDefault"
+      },
+      {
+        "path": "detekt-rules-style/src/main/kotlin/dev/detekt/rules/style/UnusedPrivateProperty.kt",
+        "line": 108,
+        "col": 20,
+        "kind": "SimpleRef",
+        "name": "it"
+      },
+      {
+        "path": "detekt-rules-style/src/test/kotlin/dev/detekt/rules/style/ThrowsCountSpec.kt",
+        "line": 54,
+        "col": 36,
+        "kind": "SimpleRef",
+        "name": "code"
+      },
+      {
+        "path": "detekt-rules-style/src/test/kotlin/dev/detekt/rules/style/UnusedPrivateFunctionSpec.kt",
+        "line": 15,
+        "col": 5,
+        "kind": "AnnotationRef",
+        "name": "Nested"
+      },
+      {
+        "path": "detekt-cli/src/test/kotlin/dev/detekt/cli/runners/RunnerSpec.kt",
+        "line": 232,
+        "col": 33,
+        "kind": "Call",
+        "name": "executeDetekt"
+      },
+      {
+        "path": "detekt-rules-style/src/test/kotlin/dev/detekt/rules/style/MagicNumberSpec.kt",
+        "line": 436,
+        "col": 33,
+        "kind": "MemberCall",
+        "name": "isEmpty"
+      },
+      {
+        "path": "detekt-rules-style/src/test/kotlin/dev/detekt/rules/style/UnusedPrivatePropertySpec.kt",
+        "line": 366,
+        "col": 47,
+        "kind": "SimpleRef",
+        "name": "env"
+      },
+      {
+        "path": "detekt-rules-ktlint-wrapper/src/test/kotlin/dev/detekt/rules/ktlintwrapper/KtlintFileCopySpec.kt",
+        "line": 21,
+        "col": 25,
+        "kind": "SimpleRef",
+        "name": "ktFile"
+      },
+      {
+        "path": "detekt-rules-style/src/main/kotlin/dev/detekt/rules/style/ForbiddenSuperclass.kt",
+        "line": 75,
+        "col": 14,
+        "kind": "MemberCall",
+        "name": "visitClassOrObject"
+      },
+      {
+        "path": "detekt-rules-potential-bugs/src/test/kotlin/dev/detekt/rules/potentialbugs/CastNullableToNonNullableTypeSpec.kt",
+        "line": 78,
+        "col": 38,
+        "kind": "MemberCall",
+        "name": "to"
+      },
+      {
+        "path": "detekt-report-statistics/src/test/kotlin/dev/detekt/report/statistics/KtFileCountProcessorSpec.kt",
+        "line": 26,
+        "col": 24,
+        "kind": "Call",
+        "name": "KtFileCountProcessor"
+      },
+      {
+        "path": "detekt-rules-style/src/test/kotlin/dev/detekt/rules/style/MaxChainedCallsOnSameLineSpec.kt",
+        "line": 491,
+        "col": 16,
+        "kind": "MemberCall",
+        "name": "trimIndent"
+      },
+      {
+        "path": "detekt-rules-naming/src/main/kotlin/dev/detekt/rules/naming/MatchingDeclarationName.kt",
+        "line": 81,
+        "col": 24,
+        "kind": "Call",
+        "name": "Entity"
+      },
+      {
+        "path": "detekt-rules-style/src/test/kotlin/dev/detekt/rules/style/UnnecessaryFullyQualifiedNameSpec.kt",
+        "line": 224,
+        "col": 16,
+        "kind": "MemberCall",
+        "name": "trimIndent"
+      },
+      {
+        "path": "detekt-generator/src/test/kotlin/dev/detekt/generator/collection/RuleCollectorSpec.kt",
+        "line": 848,
+        "col": 71,
+        "kind": "MemberAccess",
+        "name": "java"
+      },
+      {
+        "path": "detekt-rules-style/src/test/kotlin/dev/detekt/rules/style/MagicNumberSpec.kt",
+        "line": 166,
+        "col": 33,
+        "kind": "MemberCall",
+        "name": "singleElement"
+      },
+      {
+        "path": "detekt-rules-style/src/test/kotlin/dev/detekt/rules/style/UseDataClassSpec.kt",
+        "line": 216,
+        "col": 59,
+        "kind": "MemberCall",
+        "name": "hasSize"
+      },
+      {
+        "path": "detekt-rules-complexity/src/test/kotlin/dev/detekt/rules/complexity/TooManyFunctionsSpec.kt",
+        "line": 40,
+        "col": 8,
+        "kind": "Call",
+        "name": "assertThat"
+      },
+      {
+        "path": "detekt-rules-style/src/test/kotlin/dev/detekt/rules/style/ExplicitCollectionElementAccessMethodSpec.kt",
+        "line": 351,
+        "col": 35,
+        "kind": "MemberCall",
+        "name": "lintWithContext"
+      },
+      {
+        "path": "detekt-rules-complexity/src/main/kotlin/dev/detekt/rules/complexity/TooManyFunctions.kt",
+        "line": 60,
+        "col": 45,
+        "kind": "Call",
+        "name": "config"
+      },
+      {
+        "path": "detekt-generator/src/main/kotlin/dev/detekt/generator/collection/DefaultValue.kt",
+        "line": 72,
+        "col": 30,
+        "kind": "SimpleRef",
+        "name": "asMap"
+      },
+      {
+        "path": "detekt-rules-coroutines/src/test/kotlin/dev/detekt/rules/coroutines/SuspendFunSwallowedCancellationSpec.kt",
+        "line": 1136,
+        "col": 12,
+        "kind": "MemberCall",
+        "name": "trimIndent"
+      },
+      {
+        "path": "detekt-rules-naming/src/test/kotlin/dev/detekt/rules/naming/ObjectPropertyNamingSpec.kt",
+        "line": 77,
+        "col": 9,
+        "kind": "AnnotationRef",
+        "name": "Test"
+      },
+      {
+        "path": "detekt-rules-style/src/main/kotlin/dev/detekt/rules/style/TrailingWhitespace.kt",
+        "line": 27,
+        "col": 9,
+        "kind": "SimpleRef",
+        "name": "config"
+      },
+      {
+        "path": "detekt-rules-standard-library/src/test/kotlin/dev/detekt/rules/standardlibrary/UselessCallOnNotNullSpec.kt",
+        "line": 83,
+        "col": 55,
+        "kind": "MemberCall",
+        "name": "hasSize"
+      },
+      {
+        "path": "detekt-gradle-plugin/src/testFixtures/kotlin/dev/detekt/gradle/testkit/DslGradleRunner.kt",
+        "line": 31,
+        "col": 31,
+        "kind": "SimpleRef",
+        "name": "UUID"
+      },
+      {
+        "path": "detekt-tooling/src/main/kotlin/dev/detekt/tooling/dsl/RulesSpecBuilder.kt",
+        "line": 9,
+        "col": 39,
+        "kind": "SimpleRef",
+        "name": "FailurePolicy"
+      },
+      {
+        "path": "detekt-rules-potential-bugs/src/test/kotlin/dev/detekt/rules/potentialbugs/ImplicitUnitReturnTypeSpec.kt",
+        "line": 93,
+        "col": 5,
+        "kind": "AnnotationRef",
+        "name": "Test"
+      },
+      {
+        "path": "detekt-rules-exceptions/src/main/kotlin/dev/detekt/rules/exceptions/SwallowedException.kt",
+        "line": 113,
+        "col": 23,
+        "kind": "TypeRef",
+        "name": "String"
+      },
+      {
+        "path": "detekt-core/src/test/kotlin/dev/detekt/core/reporting/console/NotificationReportSpec.kt",
+        "line": 18,
+        "col": 46,
+        "kind": "MemberCall",
+        "name": "isEqualTo"
+      },
+      {
+        "path": "detekt-rules-standard-library/src/test/kotlin/dev/detekt/rules/standardlibrary/ArrayPrimitiveSpec.kt",
+        "line": 101,
+        "col": 59,
+        "kind": "MemberCall",
+        "name": "isEmpty"
+      },
+      {
+        "path": "detekt-rules-style/src/test/kotlin/dev/detekt/rules/style/UnusedParameterSpec.kt",
+        "line": 179,
+        "col": 47,
+        "kind": "SimpleRef",
+        "name": "env"
+      },
+      {
+        "path": "detekt-rules-standard-library/src/test/kotlin/dev/detekt/rules/standardlibrary/DontDowncastCollectionTypesSpec.kt",
+        "line": 285,
+        "col": 16,
+        "kind": "MemberCall",
+        "name": "trimIndent"
+      },
+      {
+        "path": "detekt-rules-exceptions/src/main/kotlin/dev/detekt/rules/exceptions/ThrowingNewInstanceOfSameException.kt",
+        "line": 46,
+        "col": 56,
+        "kind": "MemberAccess",
+        "name": "typeReference"
+      },
+      {
+        "path": "detekt-rules-style/src/test/kotlin/dev/detekt/rules/style/ForbiddenImportSpec.kt",
+        "line": 53,
+        "col": 13,
+        "kind": "MemberCall",
+        "name": "extracting"
+      },
+      {
+        "path": "detekt-suppressors/src/test/kotlin/dev/detekt/suppressors/AnnotationSuppressorSpec.kt",
+        "line": 96,
+        "col": 55,
+        "kind": "SimpleRef",
+        "name": "KtClass"
+      },
+      {
+        "path": "detekt-rules-style/src/test/kotlin/dev/detekt/rules/style/AbstractClassCanBeInterfaceSpec.kt",
+        "line": 424,
+        "col": 31,
+        "kind": "MemberCall",
+        "name": "lintWithContext"
+      },
+      {
+        "path": "detekt-rules-empty-blocks/src/main/kotlin/dev/detekt/rules/emptyblocks/EmptyRule.kt",
+        "line": 42,
+        "col": 21,
+        "kind": "TypeRef",
+        "name": "KtBlockExpression"
+      },
+      {
+        "path": "detekt-rules-complexity/src/test/kotlin/dev/detekt/rules/complexity/ComplexConditionSpec.kt",
+        "line": 9,
+        "col": 60,
+        "kind": "MemberCall",
+        "name": "to"
+      },
+      {
+        "path": "detekt-gradle-plugin/src/functionalTest/kotlin/dev/detekt/gradle/DetektAndroidSpec.kt",
+        "line": 527,
+        "col": 34,
+        "kind": "SimpleRef",
+        "name": "it"
+      },
+      {
+        "path": "detekt-rules-style/src/test/kotlin/dev/detekt/rules/style/BracesOnWhenStatementsSpec.kt",
+        "line": 1280,
+        "col": 37,
+        "kind": "SimpleRef",
+        "name": "NOTHING"
+      },
+      {
+        "path": "detekt-rules-complexity/src/test/kotlin/dev/detekt/rules/complexity/StringLiteralDuplicationSpec.kt",
+        "line": 164,
+        "col": 12,
+        "kind": "Call",
+        "name": "assertThat"
+      },
+      {
+        "path": "detekt-report-sarif/src/main/kotlin/dev/detekt/report/sarif/Results.kt",
+        "line": 27,
+        "col": 21,
+        "kind": "Call",
+        "name": "listOf"
+      },
+      {
+        "path": "detekt-gradle-plugin/src/main/kotlin/dev/detekt/gradle/plugin/internal/DetektAndroidCompilations.kt",
+        "line": 14,
+        "col": 12,
+        "kind": "SimpleRef",
+        "name": "variant"
+      },
+      {
+        "path": "detekt-core/src/main/kotlin/dev/detekt/core/baseline/BaselineResultMapping.kt",
+        "line": 37,
+        "col": 32,
+        "kind": "SimpleRef",
+        "name": "baselinePath"
+      },
+      {
+        "path": "detekt-rules-ktlint-wrapper/src/main/kotlin/dev/detekt/rules/ktlintwrapper/wrappers/StringTemplate.kt",
+        "line": 13,
+        "col": 15,
+        "kind": "SimpleRef",
+        "name": "config"
+      },
+      {
+        "path": "detekt-rules-standard-library/src/main/kotlin/dev/detekt/rules/standardlibrary/MissingUseCall.kt",
+        "line": 245,
+        "col": 61,
+        "kind": "TypeRef",
+        "name": "KtExpression"
+      },
+      {
+        "path": "detekt-rules-performance/src/test/kotlin/dev/detekt/rules/performance/SpreadOperatorSpec.kt",
+        "line": 10,
+        "col": 34,
+        "kind": "TypeRef",
+        "name": "KotlinEnvironmentContainer"
+      },
+      {
+        "path": "detekt-report-complexity/src/main/kotlin/dev/detekt/report/complexity/ProjectLLOCProcessor.kt",
+        "line": 13,
+        "col": 26,
+        "kind": "TypeRef",
+        "name": "Int"
+      },
+      {
+        "path": "detekt-rules-standard-library/src/test/kotlin/dev/detekt/rules/standardlibrary/UseIfEmptyOrIfBlankSpec.kt",
+        "line": 389,
+        "col": 12,
+        "kind": "Call",
+        "name": "assertThat"
+      },
+      {
+        "path": "detekt-gradle-plugin/src/main/kotlin/dev/detekt/gradle/internal/SharedTasks.kt",
+        "line": 35,
+        "col": 40,
+        "kind": "SimpleRef",
+        "name": "extension"
+      },
+      {
+        "path": "detekt-rules-style/src/test/kotlin/dev/detekt/rules/style/MagicNumberSpec.kt",
+        "line": 1082,
+        "col": 9,
+        "kind": "AnnotationRef",
+        "name": "Test"
+      },
+      {
+        "path": "detekt-rules-naming/src/main/kotlin/dev/detekt/rules/naming/InvalidPackageDeclaration.kt",
+        "line": 34,
+        "col": 16,
+        "kind": "SimpleRef",
+        "name": "requireRootInDeclaration"
+      },
+      {
+        "path": "detekt-rules-comments/src/main/kotlin/dev/detekt/rules/comments/OutdatedDocumentation.kt",
+        "line": 198,
+        "col": 38,
+        "kind": "TypeRef",
+        "name": "KDocTag"
+      },
+      {
+        "path": "detekt-rules-ktlint-wrapper/src/main/kotlin/dev/detekt/rules/ktlintwrapper/wrappers/FunctionReturnTypeSpacing.kt",
+        "line": 28,
+        "col": 54,
+        "kind": "MemberCall",
+        "name": "toString"
+      },
+      {
+        "path": "detekt-core/src/main/kotlin/dev/detekt/core/baseline/BaselineFormat.kt",
+        "line": 60,
+        "col": 76,
+        "kind": "SimpleRef",
+        "name": "it"
+      },
+      {
+        "path": "detekt-rules-standard-library/src/test/kotlin/dev/detekt/rules/standardlibrary/ReplaceSafeCallChainWithRunSpec.kt",
+        "line": 71,
+        "col": 48,
+        "kind": "SimpleRef",
+        "name": "code"
+      },
+      {
+        "path": "detekt-rules-style/src/test/kotlin/dev/detekt/rules/style/ReturnCountSpec.kt",
+        "line": 116,
+        "col": 17,
+        "kind": "MemberCall",
+        "name": "lint"
+      },
+      {
+        "path": "detekt-gradle-plugin/src/test/kotlin/dev/detekt/gradle/internal/ClassLoaderCacheSpec.kt",
+        "line": 16,
+        "col": 57,
+        "kind": "Call",
+        "name": "File"
+      },
+      {
+        "path": "detekt-gradle-plugin/src/functionalTest/kotlin/dev/detekt/gradle/DetektAndroidBuiltInKotlinSpec.kt",
+        "line": 83,
+        "col": 43,
+        "kind": "MemberAccess",
+        "name": "output"
+      },
+      {
+        "path": "detekt-rules-style/src/test/kotlin/dev/detekt/rules/style/BracesOnWhenStatementsSpec.kt",
+        "line": 374,
+        "col": 90,
+        "kind": "TypeRef",
+        "name": "DynamicNode"
+      },
+      {
+        "path": "detekt-suppressors/src/test/kotlin/dev/detekt/suppressors/AnnotationSuppressorSpec.kt",
+        "line": 226,
+        "col": 9,
+        "kind": "AnnotationRef",
+        "name": "Nested"
+      },
+      {
+        "path": "detekt-rules-naming/src/test/kotlin/dev/detekt/rules/naming/NonBooleanPropertyWithPrefixIsSpec.kt",
+        "line": 229,
+        "col": 9,
+        "kind": "AnnotationRef",
+        "name": "Test"
+      },
+      {
+        "path": "detekt-generator/src/test/kotlin/dev/detekt/generator/printer/defaultconfig/RuleSetConfigPrinterTest.kt",
+        "line": 113,
+        "col": 29,
+        "kind": "Call",
+        "name": "yaml"
+      },
+      {
+        "path": "detekt-gradle-plugin/src/test/kotlin/dev/detekt/gradle/DetektPlainSpec.kt",
+        "line": 59,
+        "col": 20,
+        "kind": "SimpleRef",
+        "name": "it"
+      },
+      {
+        "path": "detekt-core/src/test/kotlin/dev/detekt/core/baseline/BaselineResultMappingSpec.kt",
+        "line": 41,
+        "col": 23,
+        "kind": "SimpleRef",
+        "name": "dir"
+      },
+      {
+        "path": "detekt-rules-style/src/test/kotlin/dev/detekt/rules/style/CanBeNonNullableSpec.kt",
+        "line": 906,
+        "col": 43,
+        "kind": "SimpleRef",
+        "name": "env"
+      },
+      {
+        "path": "detekt-rules-style/src/test/kotlin/dev/detekt/rules/style/UnusedVariableSpec.kt",
+        "line": 14,
+        "col": 18,
+        "kind": "Call",
+        "name": "UnusedVariable"
+      },
+      {
+        "path": "detekt-rules-style/src/test/kotlin/dev/detekt/rules/style/MaxLineLengthSpec.kt",
+        "line": 578,
+        "col": 16,
+        "kind": "Call",
+        "name": "TestConfig"
+      },
+      {
+        "path": "detekt-rules-style/src/test/kotlin/dev/detekt/rules/style/MaxLineLengthSpec.kt",
+        "line": 266,
+        "col": 20,
+        "kind": "SimpleRef",
+        "name": "MAX_LINE_LENGTH"
+      },
+      {
+        "path": "detekt-rules-potential-bugs/src/test/kotlin/dev/detekt/rules/potentialbugs/UnconditionalJumpStatementInLoopSpec.kt",
+        "line": 408,
+        "col": 32,
+        "kind": "SimpleRef",
+        "name": "code"
+      },
+      {
+        "path": "detekt-test/src/main/kotlin/dev/detekt/test/RuleExtensions.kt",
+        "line": 23,
+        "col": 5,
+        "kind": "AnnotationRef",
+        "name": "Language"
+      },
+      {
+        "path": "detekt-rules-style/src/test/kotlin/dev/detekt/rules/style/MagicNumberSpec.kt",
+        "line": 230,
+        "col": 23,
+        "kind": "SimpleRef",
+        "name": "findings"
+      },
+      {
+        "path": "detekt-rules-style/src/main/kotlin/dev/detekt/rules/style/RedundantExplicitType.kt",
+        "line": 74,
+        "col": 30,
+        "kind": "MemberAccess",
+        "name": "elementType"
+      },
+      {
+        "path": "detekt-rules-style/src/main/kotlin/dev/detekt/rules/style/ForbiddenVoid.kt",
+        "line": 51,
+        "col": 30,
+        "kind": "SimpleRef",
+        "name": "typeReference"
+      },
+      {
+        "path": "detekt-rules-naming/src/test/kotlin/dev/detekt/rules/naming/MemberNameEqualsClassNameSpec.kt",
+        "line": 171,
+        "col": 79,
+        "kind": "SimpleRef",
+        "name": "env"
+      },
+      {
+        "path": "detekt-rules-style/src/test/kotlin/dev/detekt/rules/style/AvoidDollarLiteralInterpolationSpec.kt",
+        "line": 96,
+        "col": 31,
+        "kind": "MemberCall",
+        "name": "lintWithContext"
+      },
+      {
+        "path": "detekt-rules-style/src/test/kotlin/dev/detekt/rules/style/ForbiddenAnnotationSpec.kt",
+        "line": 165,
+        "col": 13,
+        "kind": "MemberCall",
+        "name": "hasTextLocation"
+      },
+      {
+        "path": "detekt-rules-standard-library/src/main/kotlin/dev/detekt/rules/standardlibrary/UnnecessaryAny.kt",
+        "line": 192,
+        "col": 22,
+        "kind": "SimpleRef",
+        "name": "rightExpression"
+      },
+      {
+        "path": "detekt-generator/src/test/kotlin/dev/detekt/generator/collection/RuleCollectorSpec.kt",
+        "line": 254,
+        "col": 36,
+        "kind": "SimpleRef",
+        "name": "code"
+      },
+      {
+        "path": "detekt-report-checkstyle/src/test/kotlin/dev/detekt/report/xml/CheckstyleOutputReportSpec.kt",
+        "line": 51,
+        "col": 34,
+        "kind": "MemberCall",
+        "name": "render"
+      },
+      {
+        "path": "detekt-rules-style/src/test/kotlin/dev/detekt/rules/style/ForbiddenNamedParamSpec.kt",
+        "line": 80,
+        "col": 8,
+        "kind": "Call",
+        "name": "assertThat"
+      },
+      {
+        "path": "detekt-gradle-plugin/src/functionalTest/kotlin/dev/detekt/gradle/DetektTaskMultiModuleSpec.kt",
+        "line": 29,
+        "col": 18,
+        "kind": "SimpleRef",
+        "name": "builder"
+      },
+      {
+        "path": "detekt-gradle-plugin/src/functionalTest/kotlin/dev/detekt/gradle/DetektTaskDslSpec.kt",
+        "line": 139,
+        "col": 70,
+        "kind": "SimpleRef",
+        "name": "customSrc1"
+      },
+      {
+        "path": "detekt-rules-style/src/test/kotlin/dev/detekt/rules/style/AbstractClassCanBeInterfaceSpec.kt",
+        "line": 31,
+        "col": 17,
+        "kind": "MemberCall",
+        "name": "hasStartSourceLocation"
+      },
+      {
+        "path": "detekt-rules-exceptions/src/main/kotlin/dev/detekt/rules/exceptions/SwallowedException.kt",
+        "line": 98,
+        "col": 16,
+        "kind": "SimpleRef",
+        "name": "catchBody"
+      },
+      {
+        "path": "detekt-rules-style/src/main/kotlin/dev/detekt/rules/style/VarCouldBeVal.kt",
+        "line": 83,
+        "col": 8,
+        "kind": "Call",
+        "name": "analyze"
+      },
+      {
+        "path": "detekt-rules/src/test/kotlin/dev/detekt/rules/RuleProviderSpec.kt",
+        "line": 97,
+        "col": 46,
+        "kind": "SimpleRef",
+        "name": "clazz"
+      },
+      {
+        "path": "detekt-rules-standard-library/src/test/kotlin/dev/detekt/rules/standardlibrary/NestedScopeFunctionsSpec.kt",
+        "line": 116,
+        "col": 27,
+        "kind": "MemberCall",
+        "name": "singleElement"
+      },
+      {
+        "path": "detekt-rules-ktlint-wrapper/src/test/kotlin/dev/detekt/rules/ktlintwrapper/MaximumLineLengthSpec.kt",
+        "line": 17,
+        "col": 63,
+        "kind": "MemberCall",
+        "name": "to"
+      },
+      {
+        "path": "detekt-rules-complexity/src/test/kotlin/dev/detekt/rules/complexity/LongMethodSpec.kt",
+        "line": 148,
+        "col": 8,
+        "kind": "Call",
+        "name": "assertThat"
+      },
+      {
+        "path": "detekt-rules-standard-library/src/test/kotlin/dev/detekt/rules/standardlibrary/UseIsNullOrEmptySpec.kt",
+        "line": 12,
+        "col": 35,
+        "kind": "SimpleRef",
+        "name": "Config"
+      },
+      {
+        "path": "detekt-rules-naming/src/test/kotlin/dev/detekt/rules/naming/VariableNamingSpec.kt",
+        "line": 189,
+        "col": 4,
+        "kind": "NamedArg",
+        "name": "languageVersion"
+      },
+      {
+        "path": "detekt-gradle-plugin/src/test/kotlin/dev/detekt/gradle/DetektPlainSpec.kt",
+        "line": 60,
+        "col": 47,
+        "kind": "MemberCall",
+        "name": "set"
+      },
+      {
+        "path": "detekt-api/src/testFixtures/kotlin/dev/detekt/api/testfixtures/TestFactory.kt",
+        "line": 112,
+        "col": 32,
+        "kind": "SimpleRef",
+        "name": "source"
+      },
+      {
+        "path": "detekt-rules-standard-library/src/test/kotlin/dev/detekt/rules/standardlibrary/UseIfEmptyOrIfBlankSpec.kt",
+        "line": 273,
+        "col": 27,
+        "kind": "SimpleRef",
+        "name": "subject"
+      },
+      {
+        "path": "detekt-rules-naming/src/main/kotlin/dev/detekt/rules/naming/VariableNaming.kt",
+        "line": 50,
+        "col": 84,
+        "kind": "SimpleRef",
+        "name": "privateVariablePattern"
+      },
+      {
+        "path": "detekt-gradle-plugin/src/main/kotlin/dev/detekt/gradle/plugin/internal/DetektKmpJvmCompilations.kt",
+        "line": 14,
+        "col": 16,
+        "kind": "SimpleRef",
+        "name": "project"
+      },
+      {
+        "path": "detekt-report-markdown/src/test/kotlin/dev/detekt/report/markdown/MarkdownOutputReportSpec.kt",
+        "line": 244,
+        "col": 38,
+        "kind": "MemberCall",
+        "name": "to"
+      },
+      {
+        "path": "detekt-rules-style/src/main/kotlin/dev/detekt/rules/style/UnnecessaryInnerClass.kt",
+        "line": 88,
+        "col": 20,
+        "kind": "SimpleRef",
+        "name": "containingClass"
+      },
+      {
+        "path": "detekt-core/src/test/kotlin/dev/detekt/core/extensions/ReportingSpec.kt",
+        "line": 24,
+        "col": 57,
+        "kind": "MemberAccess",
+        "name": "message"
+      },
+      {
+        "path": "detekt-rules-style/src/test/kotlin/dev/detekt/rules/style/DataClassContainsFunctionsSpec.kt",
+        "line": 13,
+        "col": 45,
+        "kind": "SimpleRef",
+        "name": "Config"
+      },
+      {
+        "path": "detekt-rules-style/src/test/kotlin/dev/detekt/rules/style/CanBeNonNullableSpec.kt",
+        "line": 1390,
+        "col": 39,
+        "kind": "MemberCall",
+        "name": "lintWithContext"
+      },
+      {
+        "path": "detekt-rules-style/src/test/kotlin/dev/detekt/rules/style/UnusedImportSpec.kt",
+        "line": 743,
+        "col": 23,
+        "kind": "SimpleRef",
+        "name": "subject"
+      },
+      {
+        "path": "detekt-rules-style/src/test/kotlin/dev/detekt/rules/style/UseDataClassSpec.kt",
+        "line": 363,
+        "col": 47,
+        "kind": "MemberCall",
+        "name": "to"
+      },
+      {
+        "path": "detekt-rules-complexity/src/test/kotlin/dev/detekt/rules/complexity/StringLiteralDuplicationSpec.kt",
+        "line": 181,
+        "col": 58,
+        "kind": "MemberCall",
+        "name": "lint"
+      },
+      {
+        "path": "detekt-rules-naming/src/test/kotlin/dev/detekt/rules/naming/ObjectPropertyNamingSpec.kt",
+        "line": 18,
+        "col": 43,
+        "kind": "SimpleRef",
+        "name": "Config"
+      },
+      {
+        "path": "detekt-core/src/main/kotlin/dev/detekt/core/config/YamlConfig.kt",
+        "line": 44,
+        "col": 74,
+        "kind": "SimpleRef",
+        "name": "key"
+      },
+      {
+        "path": "detekt-rules-naming/src/test/kotlin/dev/detekt/rules/naming/ForbiddenClassNameSpec.kt",
+        "line": 31,
+        "col": 13,
+        "kind": "MemberCall",
+        "name": "matches"
+      },
+      {
+        "path": "detekt-rules-potential-bugs/src/main/kotlin/dev/detekt/rules/potentialbugs/EqualsAlwaysReturnsTrueOrFalse.kt",
+        "line": 80,
+        "col": 49,
+        "kind": "SimpleRef",
+        "name": "node"
+      },
+      {
+        "path": "detekt-rules-style/src/test/kotlin/dev/detekt/rules/style/ForbiddenVoidSpec.kt",
+        "line": 132,
+        "col": 70,
+        "kind": "SimpleRef",
+        "name": "code"
+      },
+      {
+        "path": "detekt-rules-naming/src/test/kotlin/dev/detekt/rules/naming/ObjectPropertyNamingSpec.kt",
+        "line": 263,
+        "col": 22,
+        "kind": "Call",
+        "name": "ObjectPropertyNaming"
+      },
+      {
+        "path": "detekt-cli/src/main/kotlin/dev/detekt/cli/Spec.kt",
+        "line": 76,
+        "col": 27,
+        "kind": "MemberAccess",
+        "name": "jdkHome"
+      },
+      {
+        "path": "detekt-rules-empty-blocks/src/test/kotlin/dev/detekt/rules/emptyblocks/EmptyElseBlockSpec.kt",
+        "line": 94,
+        "col": 27,
+        "kind": "MemberCall",
+        "name": "lint"
+      },
+      {
+        "path": "detekt-report-sarif/src/test/kotlin/dev/detekt/report/sarif/SarifOutputReportSpec.kt",
+        "line": 33,
+        "col": 86,
+        "kind": "MemberCall",
+        "name": "to"
+      },
+      {
+        "path": "detekt-rules-style/src/test/kotlin/dev/detekt/rules/style/ForbiddenNamedParamSpec.kt",
+        "line": 79,
+        "col": 10,
+        "kind": "MemberCall",
+        "name": "lintWithContext"
+      },
+      {
+        "path": "detekt-rules-coroutines/src/test/kotlin/dev/detekt/rules/coroutines/SleepInsteadOfDelaySpec.kt",
+        "line": 842,
+        "col": 20,
+        "kind": "MemberCall",
+        "name": "trimIndent"
+      },
+      {
+        "path": "detekt-gradle-plugin/src/main/kotlin/dev/detekt/gradle/internal/SharedTasks.kt",
+        "line": 69,
+        "col": 11,
+        "kind": "MemberAccess",
+        "name": "noJdk"
+      },
+      {
+        "path": "detekt-rules-standard-library/src/test/kotlin/dev/detekt/rules/standardlibrary/DoubleMutabilityForCollectionSpec.kt",
+        "line": 750,
+        "col": 31,
+        "kind": "SimpleRef",
+        "name": "MUTABLE_TYPES"
+      },
+      {
+        "path": "detekt-gradle-plugin/src/functionalTest/kotlin/dev/detekt/gradle/plugin/DetektBasePluginSpec.kt",
+        "line": 39,
+        "col": 21,
+        "kind": "MemberCall",
+        "name": "checkTask"
+      },
+      {
+        "path": "detekt-rules-standard-library/src/test/kotlin/dev/detekt/rules/standardlibrary/UseRequireNotNullSpec.kt",
+        "line": 11,
+        "col": 18,
+        "kind": "Call",
+        "name": "UseRequireNotNull"
+      },
+      {
+        "path": "detekt-report-sarif/src/main/kotlin/dev/detekt/report/sarif/RuleDescriptors.kt",
+        "line": 11,
+        "col": 59,
+        "kind": "SimpleRef",
+        "name": "description"
+      },
+      {
+        "path": "detekt-rules-ruleauthors/src/test/kotlin/dev/detekt/rules/ruleauthors/LeakingSessionBoundTypeSpec.kt",
+        "line": 190,
+        "col": 28,
+        "kind": "MemberCall",
+        "name": "lintWithContext"
+      },
+      {
+        "path": "detekt-gradle-plugin/src/main/kotlin/dev/detekt/gradle/Detekt.kt",
+        "line": 224,
+        "col": 30,
+        "kind": "TypeRef",
+        "name": "FileTree"
+      },
+      {
+        "path": "detekt-rules-performance/src/main/kotlin/dev/detekt/rules/performance/UnnecessarySubjectlessWhen.kt",
+        "line": 93,
+        "col": 14,
+        "kind": "MemberCall",
+        "name": "filterNotNull"
+      },
+      {
+        "path": "detekt-test-assertj/src/main/kotlin/dev/detekt/test/assertj/FindingsAssertions.kt",
+        "line": 22,
+        "col": 56,
+        "kind": "TypeRef",
+        "name": "String"
+      },
+      {
+        "path": "detekt-rules-comments/src/main/kotlin/dev/detekt/rules/comments/OutdatedDocumentation.kt",
+        "line": 109,
+        "col": 14,
+        "kind": "MemberCall",
+        "name": "visitSecondaryConstructor"
+      },
+      {
+        "path": "detekt-rules-comments/src/test/kotlin/dev/detekt/rules/comments/AbsentOrWrongFileLicenseSpec.kt",
+        "line": 14,
+        "col": 23,
+        "kind": "Call",
+        "name": "checkLicence"
+      },
+      {
+        "path": "detekt-rules-style/src/test/kotlin/dev/detekt/rules/style/ModifierOrderSpec.kt",
+        "line": 42,
+        "col": 5,
+        "kind": "AnnotationRef",
+        "name": "Nested"
+      },
+      {
+        "path": "detekt-report-complexity/src/main/kotlin/dev/detekt/report/complexity/ComplexityReportGenerator.kt",
+        "line": 43,
+        "col": 70,
+        "kind": "MemberAccess",
+        "name": "mcc"
+      },
+      {
+        "path": "detekt-rules-style/src/test/kotlin/dev/detekt/rules/style/ReturnCountSpec.kt",
+        "line": 766,
+        "col": 20,
+        "kind": "SimpleRef",
+        "name": "EXCLUDE_GUARD_CLAUSES"
+      },
+      {
+        "path": "detekt-rules-style/src/test/kotlin/dev/detekt/rules/style/BracesOnWhenStatementsSpec.kt",
+        "line": 825,
+        "col": 13,
+        "kind": "AnnotationRef",
+        "name": "TestFactory"
+      },
+      {
+        "path": "detekt-generator/src/test/kotlin/dev/detekt/generator/collection/RuleSetProviderCollectorSpec.kt",
+        "line": 209,
+        "col": 42,
+        "kind": "SimpleRef",
+        "name": "code"
+      },
+      {
+        "path": "detekt-gradle-plugin/src/main/kotlin/dev/detekt/gradle/plugin/internal/SharedTasks.kt",
+        "line": 70,
+        "col": 51,
+        "kind": "MemberAccess",
+        "name": "name"
+      },
+      {
+        "path": "detekt-gradle-plugin/src/main/kotlin/dev/detekt/gradle/plugin/DetektBasePlugin.kt",
+        "line": 131,
+        "col": 36,
+        "kind": "MemberAccess",
+        "name": "layout"
+      },
+      {
+        "path": "detekt-rules-coroutines/src/main/kotlin/dev/detekt/rules/coroutines/MissingStackTraceRecoverable.kt",
+        "line": 118,
+        "col": 27,
+        "kind": "SimpleRef",
+        "name": "THROWABLE_CLASS_IDS"
+      },
+      {
+        "path": "detekt-rules-style/src/main/kotlin/dev/detekt/rules/style/CollapsibleIfStatements.kt",
+        "line": 42,
+        "col": 27,
+        "kind": "SimpleRef",
+        "name": "Entity"
+      },
+      {
+        "path": "detekt-core/src/main/kotlin/dev/detekt/core/parser/KotlinEnvironmentUtils.kt",
+        "line": 81,
+        "col": 34,
+        "kind": "SimpleRef",
+        "name": "jvmCompilerArguments"
+      },
+      {
+        "path": "detekt-gradle-plugin/src/testFixtures/kotlin/dev/detekt/gradle/testkit/DslGradleRunner.kt",
+        "line": 112,
+        "col": 43,
+        "kind": "SimpleRef",
+        "name": "className"
+      },
+      {
+        "path": "detekt-rules-standard-library/src/test/kotlin/dev/detekt/rules/standardlibrary/DoubleMutabilityForCollectionSpec.kt",
+        "line": 671,
+        "col": 37,
+        "kind": "MemberCall",
+        "name": "lintWithContext"
+      },
+      {
+        "path": "detekt-rules-style/src/test/kotlin/dev/detekt/rules/style/UnusedPrivatePropertySpec.kt",
+        "line": 78,
+        "col": 47,
+        "kind": "SimpleRef",
+        "name": "env"
+      },
+      {
+        "path": "detekt-rules-style/src/test/kotlin/dev/detekt/rules/style/MagicNumberSpec.kt",
+        "line": 1123,
+        "col": 33,
+        "kind": "SimpleRef",
+        "name": "code"
+      },
+      {
+        "path": "detekt-rules-coroutines/src/main/kotlin/dev/detekt/rules/coroutines/SleepInsteadOfDelay.kt",
+        "line": 67,
+        "col": 62,
+        "kind": "TypeRef",
+        "name": "KtCallableReferenceExpression"
+      },
+      {
+        "path": "detekt-rules-style/src/main/kotlin/dev/detekt/rules/style/AbstractClassCanBeInterface.kt",
+        "line": 222,
+        "col": 23,
+        "kind": "SimpleRef",
+        "name": "KaExperimentalApi"
+      },
+      {
+        "path": "detekt-core/src/test/kotlin/dev/detekt/core/AnalyzerSpec.kt",
+        "line": 387,
+        "col": 63,
+        "kind": "TypeRef",
+        "name": "String"
+      },
+      {
+        "path": "detekt-rules-naming/src/test/kotlin/dev/detekt/rules/naming/FunctionMinNameLengthSpec.kt",
+        "line": 25,
+        "col": 5,
+        "kind": "AnnotationRef",
+        "name": "Test"
+      },
+      {
+        "path": "detekt-gradle-plugin/src/functionalTest/kotlin/dev/detekt/gradle/DetektReportMergeSpec.kt",
+        "line": 34,
+        "col": 12,
+        "kind": "MemberCall",
+        "name": "trimIndent"
+      },
+      {
+        "path": "detekt-rules-libraries/src/test/kotlin/dev/detekt/rules/libraries/LibraryCodeMustSpecifyReturnTypeSpec.kt",
+        "line": 189,
+        "col": 9,
+        "kind": "AnnotationRef",
+        "name": "Test"
+      },
+      {
+        "path": "detekt-rules-style/src/test/kotlin/dev/detekt/rules/style/ForbiddenImportSpec.kt",
+        "line": 153,
+        "col": 71,
+        "kind": "Call",
+        "name": "listOf"
+      },
+      {
+        "path": "detekt-rules-standard-library/src/test/kotlin/dev/detekt/rules/standardlibrary/UnnecessaryLetSpec.kt",
+        "line": 439,
+        "col": 31,
+        "kind": "MemberCall",
+        "name": "lintWithContext"
+      },
+      {
+        "path": "detekt-rules-style/src/test/kotlin/dev/detekt/rules/style/AvoidDollarLiteralInterpolationSpec.kt",
+        "line": 137,
+        "col": 8,
+        "kind": "Call",
+        "name": "assertThat"
+      },
+      {
+        "path": "detekt-report-html/src/main/kotlin/dev/detekt/report/html/HtmlOutputReport.kt",
+        "line": 131,
+        "col": 18,
+        "kind": "SimpleRef",
+        "name": "ruleInstance"
+      },
+      {
+        "path": "detekt-rules-standard-library/src/test/kotlin/dev/detekt/rules/standardlibrary/UseIfEmptyOrIfBlankSpec.kt",
+        "line": 120,
+        "col": 9,
+        "kind": "AnnotationRef",
+        "name": "DisplayName"
+      },
+      {
+        "path": "detekt-rules-naming/src/main/kotlin/dev/detekt/rules/naming/NoNameShadowing.kt",
+        "line": 106,
+        "col": 61,
+        "kind": "MemberAccess",
+        "name": "accessibleClasses"
+      },
+      {
+        "path": "detekt-rules-style/src/test/kotlin/dev/detekt/rules/style/UnnecessaryParenthesesSpec.kt",
+        "line": 596,
+        "col": 5,
+        "kind": "AnnotationRef",
+        "name": "MethodSource"
+      },
+      {
+        "path": "detekt-rules-style/src/test/kotlin/dev/detekt/rules/style/TrailingWhitespaceSpec.kt",
+        "line": 26,
+        "col": 33,
+        "kind": "MemberCall",
+        "name": "singleElement"
+      },
+      {
+        "path": "detekt-rules-style/src/test/kotlin/dev/detekt/rules/style/RedundantExplicitTypeSpec.kt",
+        "line": 85,
+        "col": 5,
+        "kind": "AnnotationRef",
+        "name": "Test"
+      },
+      {
+        "path": "detekt-rules-coroutines/src/test/kotlin/dev/detekt/rules/coroutines/SuspendFunSwallowedCancellationSpec.kt",
+        "line": 1493,
+        "col": 17,
+        "kind": "MemberCall",
+        "name": "hasEndSourceLocation"
+      },
+      {
+        "path": "detekt-gradle-plugin/src/functionalTest/kotlin/dev/detekt/gradle/DetektAndroidSpec.kt",
+        "line": 100,
+        "col": 27,
+        "kind": "SimpleRef",
+        "name": "buildResult"
+      },
+      {
+        "path": "detekt-rules-coroutines/src/main/kotlin/dev/detekt/rules/coroutines/SleepInsteadOfDelay.kt",
+        "line": 102,
+        "col": 15,
+        "kind": "TypeRef",
+        "name": "KaSession"
+      },
+      {
+        "path": "detekt-rules-style/src/test/kotlin/dev/detekt/rules/style/ClassOrderingSpec.kt",
+        "line": 163,
+        "col": 31,
+        "kind": "MemberCall",
+        "name": "lint"
+      },
+      {
+        "path": "detekt-rules-style/src/test/kotlin/dev/detekt/rules/style/ObjectLiteralToLambdaSpec.kt",
+        "line": 181,
+        "col": 16,
+        "kind": "Call",
+        "name": "assertThat"
+      },
+      {
+        "path": "detekt-core/src/test/kotlin/dev/detekt/core/config/validation/InvalidPropertiesConfigValidatorSpec.kt",
+        "line": 255,
+        "col": 26,
+        "kind": "Call",
+        "name": "InvalidPropertiesConfigValidator"
+      },
+      {
+        "path": "detekt-rules-empty-blocks/src/main/kotlin/dev/detekt/rules/emptyblocks/EmptyCatchBlock.kt",
+        "line": 15,
+        "col": 30,
+        "kind": "TypeRef",
+        "name": "Config"
+      },
+      {
+        "path": "detekt-rules-style/src/main/kotlin/dev/detekt/rules/style/UnusedVariable.kt",
+        "line": 147,
+        "col": 52,
+        "kind": "TypeRef",
+        "name": "KtNamedDeclaration"
+      },
+      {
+        "path": "detekt-api/src/test/kotlin/dev/detekt/api/DetektionSpec.kt",
+        "line": 70,
+        "col": 20,
+        "kind": "Call",
+        "name": "listOf"
+      },
+      {
+        "path": "detekt-rules-potential-bugs/src/test/kotlin/dev/detekt/rules/potentialbugs/UnnecessaryNotNullCheckSpec.kt",
+        "line": 23,
+        "col": 35,
+        "kind": "MemberCall",
+        "name": "lintWithContext"
+      },
+      {
+        "path": "detekt-rules-style/src/test/kotlin/dev/detekt/rules/style/UseDataClassSpec.kt",
+        "line": 179,
+        "col": 31,
+        "kind": "MemberCall",
+        "name": "lintWithContext"
+      },
+      {
+        "path": "detekt-core/src/test/kotlin/dev/detekt/core/config/validation/InvalidPropertiesConfigValidatorSpec.kt",
+        "line": 51,
+        "col": 23,
+        "kind": "SimpleRef",
+        "name": "notification"
+      },
+      {
+        "path": "detekt-rules-style/src/test/kotlin/dev/detekt/rules/style/UnusedPrivateClassSpec.kt",
+        "line": 251,
+        "col": 12,
+        "kind": "Call",
+        "name": "assertThat"
+      },
+      {
+        "path": "detekt-psi-utils/src/test/kotlin/dev/detekt/psi/ThrowExtensionsSpec.kt",
+        "line": 34,
+        "col": 16,
+        "kind": "MemberCall",
+        "name": "trimIndent"
+      },
+      {
+        "path": "detekt-rules-empty-blocks/src/test/kotlin/dev/detekt/rules/emptyblocks/EmptyDefaultConstructorSpec.kt",
+        "line": 89,
+        "col": 62,
+        "kind": "SimpleRef",
+        "name": "code"
+      },
+      {
+        "path": "detekt-report-complexity/src/main/kotlin/dev/detekt/report/complexity/LLOC.kt",
+        "line": 11,
+        "col": 32,
+        "kind": "TypeRef",
+        "name": "String"
+      },
+      {
+        "path": "detekt-gradle-plugin/src/main/kotlin/dev/detekt/gradle/plugin/internal/SharedTasks.kt",
+        "line": 36,
+        "col": 8,
+        "kind": "SimpleRef",
+        "name": "detektTask"
+      },
+      {
+        "path": "detekt-rules-style/src/test/kotlin/dev/detekt/rules/style/CollapseAnnotationUseSiteTargetsSpec.kt",
+        "line": 32,
+        "col": 12,
+        "kind": "MemberCall",
+        "name": "trimIndent"
+      },
+      {
+        "path": "build-logic/src/main/kotlin/dev/detekt/buildlogic/Utils.kt",
+        "line": 8,
+        "col": 7,
+        "kind": "MemberCall",
+        "name": "isFamily"
+      },
+      {
+        "path": "detekt-core/src/main/kotlin/dev/detekt/core/config/validation/DeprecatedPropertiesConfigValidator.kt",
+        "line": 13,
+        "col": 22,
+        "kind": "Call",
+        "name": "hasValue"
+      },
+      {
+        "path": "detekt-rules-comments/src/test/kotlin/dev/detekt/rules/comments/UndocumentedPublicFunctionSpec.kt",
+        "line": 154,
+        "col": 39,
+        "kind": "MemberCall",
+        "name": "isEmpty"
+      }
+    ],
+    "correctness_anchors": [
+      {
+        "path": "detekt-rules-potential-bugs/src/main/kotlin/dev/detekt/rules/potentialbugs/MissingPackageDeclaration.kt",
+        "line": 5,
+        "col": 22,
+        "kind": "ImportRef",
+        "name": "Rule"
+      },
+      {
+        "path": "detekt-rules-coroutines/src/main/kotlin/dev/detekt/rules/coroutines/SuspendFunWithFlowReturnType.kt",
+        "line": 5,
+        "col": 22,
+        "kind": "ImportRef",
+        "name": "Finding"
+      },
+      {
+        "path": "detekt-rules-style/src/main/kotlin/dev/detekt/rules/style/UnusedPrivateClass.kt",
+        "line": 39,
+        "col": 17,
+        "kind": "NamedArg",
+        "name": "since"
+      },
+      {
+        "path": "detekt-rules-potential-bugs/src/main/kotlin/dev/detekt/rules/potentialbugs/MissingPackageDeclaration.kt",
+        "line": 11,
+        "col": 50,
+        "kind": "SupertypeRef",
+        "name": "Rule"
+      },
+      {
+        "path": "detekt-rules-style/src/test/kotlin/dev/detekt/rules/style/BracesOnWhenStatementsSpec.kt",
+        "line": 1277,
+        "col": 34,
+        "kind": "Call",
+        "name": "createBraceTests"
+      },
+      {
+        "path": "detekt-report-sarif/src/test/kotlin/dev/detekt/report/sarif/SarifOutputReportSpec.kt",
+        "line": 25,
+        "col": 31,
+        "kind": "Call",
+        "name": "createIssueLocation"
+      },
+      {
+        "path": "detekt-rules-exceptions/src/main/kotlin/dev/detekt/rules/exceptions/ThrowingExceptionsWithoutMessageOrCause.kt",
+        "line": 5,
+        "col": 22,
+        "kind": "ImportRef",
+        "name": "Entity"
+      },
+      {
+        "path": "detekt-rules-libraries/src/test/kotlin/dev/detekt/rules/libraries/LibraryCodeMustSpecifyReturnTypeSpec.kt",
+        "line": 106,
+        "col": 24,
+        "kind": "MemberCall",
+        "name": "lintWithContext"
+      },
+      {
+        "path": "detekt-rules-naming/src/test/kotlin/dev/detekt/rules/naming/MemberNameEqualsClassNameSpec.kt",
+        "line": 7,
+        "col": 29,
+        "kind": "ImportRef",
+        "name": "KotlinEnvironmentContainer"
+      },
+      {
+        "path": "detekt-rules-style/src/test/kotlin/dev/detekt/rules/style/UnusedImportSpec.kt",
+        "line": 167,
+        "col": 27,
+        "kind": "MemberCall",
+        "name": "lintWithContext"
+      },
+      {
+        "path": "detekt-rules-potential-bugs/src/test/kotlin/dev/detekt/rules/potentialbugs/ExitOutsideMainSpec.kt",
+        "line": 85,
+        "col": 27,
+        "kind": "MemberCall",
+        "name": "lintWithContext"
+      },
+      {
+        "path": "detekt-rules-naming/src/main/kotlin/dev/detekt/rules/naming/ObjectPropertyNaming.kt",
+        "line": 23,
+        "col": 4,
+        "kind": "SupertypeRef",
+        "name": "Rule"
+      },
+      {
+        "path": "detekt-rules-style/src/test/kotlin/dev/detekt/rules/style/WildcardImportSpec.kt",
+        "line": 25,
+        "col": 45,
+        "kind": "MemberAccess",
+        "name": "empty"
+      },
+      {
+        "path": "detekt-rules-potential-bugs/src/test/kotlin/dev/detekt/rules/potentialbugs/MissingPackageDeclarationSpec.kt",
+        "line": 3,
+        "col": 31,
+        "kind": "ImportRef",
+        "name": "assertThat"
+      },
+      {
+        "path": "detekt-gradle-plugin/src/main/kotlin/dev/detekt/gradle/extensions/DetektReports.kt",
+        "line": 2,
+        "col": 36,
+        "kind": "ImportRef",
+        "name": "DetektReportType"
+      },
+      {
+        "path": "detekt-rules-style/src/main/kotlin/dev/detekt/rules/style/RedundantExplicitType.kt",
+        "line": 67,
+        "col": 30,
+        "kind": "MemberCall",
+        "name": "atName"
+      },
+      {
+        "path": "detekt-rules-standard-library/src/test/kotlin/dev/detekt/rules/standardlibrary/DoubleMutabilityForCollectionSpec.kt",
+        "line": 695,
+        "col": 29,
+        "kind": "SimpleRef",
+        "name": "subject"
+      },
+      {
+        "path": "detekt-rules-style/src/test/kotlin/dev/detekt/rules/style/BracesOnIfStatementsSpec.kt",
+        "line": 134,
+        "col": 20,
+        "kind": "Call",
+        "name": "flag"
+      },
+      {
+        "path": "detekt-rules-style/src/test/kotlin/dev/detekt/rules/style/movelambdaout/UnnecessaryBracesAroundTrailingLambdaSpec.kt",
+        "line": 98,
+        "col": 31,
+        "kind": "MemberCall",
+        "name": "lintWithContext"
+      },
+      {
+        "path": "detekt-rules-coroutines/src/test/kotlin/dev/detekt/rules/coroutines/CoroutineLaunchedInTestWithoutRunTestSpec.kt",
+        "line": 218,
+        "col": 27,
+        "kind": "MemberCall",
+        "name": "lintWithContext"
+      },
+      {
+        "path": "detekt-gradle-plugin/src/functionalTest/kotlin/dev/detekt/gradle/DetektTaskMultiModuleSpec.kt",
+        "line": 217,
+        "col": 23,
+        "kind": "Call",
+        "name": "projectFile"
+      },
+      {
+        "path": "detekt-rules-complexity/src/main/kotlin/dev/detekt/rules/complexity/ComplexityProvider.kt",
+        "line": 30,
+        "col": 18,
+        "kind": "CallableRef",
+        "name": "LabeledExpression"
+      },
+      {
+        "path": "detekt-core/src/test/kotlin/dev/detekt/core/config/FailurePoliciesKtTest.kt",
+        "line": 43,
+        "col": 31,
+        "kind": "MemberCall",
+        "name": "check"
+      },
+      {
+        "path": "detekt-rules-naming/src/test/kotlin/dev/detekt/rules/naming/ObjectPropertyNamingSpec.kt",
+        "line": 2,
+        "col": 22,
+        "kind": "ImportRef",
+        "name": "Config"
+      },
+      {
+        "path": "detekt-rules-style/src/test/kotlin/dev/detekt/rules/style/UnusedPrivateFunctionSpec.kt",
+        "line": 224,
+        "col": 12,
+        "kind": "Call",
+        "name": "assertThat"
+      },
+      {
+        "path": "detekt-rules-standard-library/src/test/kotlin/dev/detekt/rules/standardlibrary/MissingUseCallSpec.kt",
+        "line": 307,
+        "col": 47,
+        "kind": "SimpleRef",
+        "name": "env"
+      },
+      {
+        "path": "detekt-rules-style/src/main/kotlin/dev/detekt/rules/style/LoopWithTooManyJumpStatements.kt",
+        "line": 50,
+        "col": 27,
+        "kind": "SimpleRef",
+        "name": "Entity"
+      },
+      {
+        "path": "detekt-core/src/main/kotlin/dev/detekt/core/tooling/Lifecycle.kt",
+        "line": 39,
+        "col": 27,
+        "kind": "SimpleRef",
+        "name": "settings"
+      },
+      {
+        "path": "detekt-cli/src/test/kotlin/dev/detekt/cli/CliArgsSpec.kt",
+        "line": 87,
+        "col": 32,
+        "kind": "MemberAccess",
+        "name": "projectSpec"
+      },
+      {
+        "path": "detekt-core/src/main/kotlin/dev/detekt/core/tooling/DefaultDetektProvider.kt",
+        "line": 4,
+        "col": 35,
+        "kind": "ImportRef",
+        "name": "ProcessingSpec"
+      },
+      {
+        "path": "detekt-gradle-plugin/src/functionalTest/kotlin/dev/detekt/gradle/DetektAndroidSpec.kt",
+        "line": 439,
+        "col": 61,
+        "kind": "SimpleRef",
+        "name": "projectLayout"
+      },
+      {
+        "path": "detekt-rules-naming/src/test/kotlin/dev/detekt/rules/naming/ConstructorParameterNamingSpec.kt",
+        "line": 78,
+        "col": 50,
+        "kind": "SimpleRef",
+        "name": "Config"
+      },
+      {
+        "path": "detekt-rules-comments/src/test/kotlin/dev/detekt/rules/comments/OutdatedDocumentationSpec.kt",
+        "line": 629,
+        "col": 23,
+        "kind": "SimpleRef",
+        "name": "subject"
+      },
+      {
+        "path": "detekt-core/src/main/kotlin/dev/detekt/core/config/DisabledAutoCorrectConfig.kt",
+        "line": 14,
+        "col": 41,
+        "kind": "TypeRef",
+        "name": "Config"
+      },
+      {
+        "path": "detekt-rules-potential-bugs/src/test/kotlin/dev/detekt/rules/potentialbugs/UnnamedParameterUseSpec.kt",
+        "line": 26,
+        "col": 8,
+        "kind": "Call",
+        "name": "assertThat"
+      },
+      {
+        "path": "detekt-rules-standard-library/src/main/kotlin/dev/detekt/rules/standardlibrary/UnnecessaryAny.kt",
+        "line": 3,
+        "col": 22,
+        "kind": "ImportRef",
+        "name": "Entity"
+      },
+      {
+        "path": "detekt-rules-style/src/test/kotlin/dev/detekt/rules/style/ReturnCountSpec.kt",
+        "line": 198,
+        "col": 27,
+        "kind": "Call",
+        "name": "ReturnCount"
+      },
+      {
+        "path": "detekt-rules-style/src/test/kotlin/dev/detekt/rules/style/optional/MandatoryBracesLoopsSpec.kt",
+        "line": 365,
+        "col": 35,
+        "kind": "MemberCall",
+        "name": "lint"
+      },
+      {
+        "path": "detekt-rules-style/src/test/kotlin/dev/detekt/rules/style/UseDataClassSpec.kt",
+        "line": 100,
+        "col": 31,
+        "kind": "MemberCall",
+        "name": "lintWithContext"
+      },
+      {
+        "path": "detekt-rules-standard-library/src/test/kotlin/dev/detekt/rules/standardlibrary/DoubleMutabilityForCollectionSpec.kt",
+        "line": 635,
+        "col": 53,
+        "kind": "SimpleRef",
+        "name": "env"
+      },
+      {
+        "path": "detekt-rules-style/src/test/kotlin/dev/detekt/rules/style/MaxLineLengthSpec.kt",
+        "line": 258,
+        "col": 37,
+        "kind": "SimpleRef",
+        "name": "code"
+      },
+      {
+        "path": "detekt-rules-standard-library/src/test/kotlin/dev/detekt/rules/standardlibrary/UnnecessaryFilterSpec.kt",
+        "line": 257,
+        "col": 27,
+        "kind": "SimpleRef",
+        "name": "subject"
+      },
+      {
+        "path": "detekt-core/src/test/kotlin/dev/detekt/core/config/FailurePoliciesKtTest.kt",
+        "line": 51,
+        "col": 76,
+        "kind": "MemberCall",
+        "name": "Fail"
+      },
+      {
+        "path": "detekt-rules-naming/src/test/kotlin/dev/detekt/rules/naming/MatchingDeclarationNameSpec.kt",
+        "line": 77,
+        "col": 27,
+        "kind": "Call",
+        "name": "MatchingDeclarationName"
+      },
+      {
+        "path": "detekt-rules-coroutines/src/test/kotlin/dev/detekt/rules/coroutines/SuspendFunSwallowedCancellationSpec.kt",
+        "line": 249,
+        "col": 61,
+        "kind": "NamedArg",
+        "name": "column"
+      },
+      {
+        "path": "detekt-rules-exceptions/src/main/kotlin/dev/detekt/rules/exceptions/SwallowedException.kt",
+        "line": 77,
+        "col": 52,
+        "kind": "Call",
+        "name": "config"
+      },
+      {
+        "path": "detekt-rules-standard-library/src/test/kotlin/dev/detekt/rules/standardlibrary/UnnecessaryApplySpec.kt",
+        "line": 50,
+        "col": 12,
+        "kind": "Call",
+        "name": "assertThat"
+      },
+      {
+        "path": "detekt-test-utils/src/main/kotlin/dev/detekt/test/utils/KtTestCompiler.kt",
+        "line": 35,
+        "col": 53,
+        "kind": "SimpleRef",
+        "name": "project"
+      },
+      {
+        "path": "detekt-rules-standard-library/src/main/kotlin/dev/detekt/rules/standardlibrary/UselessCallOnNotNull.kt",
+        "line": 6,
+        "col": 22,
+        "kind": "ImportRef",
+        "name": "RequiresAnalysisApi"
+      },
+      {
+        "path": "detekt-rules-style/src/test/kotlin/dev/detekt/rules/style/UnnecessaryCompanionObjectAccessSpec.kt",
+        "line": 166,
+        "col": 31,
+        "kind": "MemberCall",
+        "name": "lintWithContext"
+      },
+      {
+        "path": "detekt-rules-naming/src/main/kotlin/dev/detekt/rules/naming/BooleanPropertyNaming.kt",
+        "line": 2,
+        "col": 22,
+        "kind": "ImportRef",
+        "name": "Config"
+      },
+      {
+        "path": "detekt-rules-ktlint-wrapper/src/main/kotlin/dev/detekt/rules/ktlintwrapper/wrappers/NoBlankLinesInChainedMethodCalls.kt",
+        "line": 15,
+        "col": 4,
+        "kind": "SupertypeRef",
+        "name": "AutoCorrectable"
+      },
+      {
+        "path": "detekt-rules-performance/src/test/kotlin/dev/detekt/rules/performance/UnnecessaryPartOfBinaryExpressionSpec.kt",
+        "line": 107,
+        "col": 57,
+        "kind": "SimpleRef",
+        "name": "Config"
+      },
+      {
+        "path": "detekt-rules-potential-bugs/src/test/kotlin/dev/detekt/rules/potentialbugs/UnconditionalJumpStatementInLoopSpec.kt",
+        "line": 428,
+        "col": 19,
+        "kind": "SimpleRef",
+        "name": "subject"
+      },
+      {
+        "path": "detekt-gradle-plugin/src/functionalTest/kotlin/dev/detekt/gradle/DetektTaskSpec.kt",
+        "line": 24,
+        "col": 31,
+        "kind": "SimpleRef",
+        "name": "projectLayoutWithIssues"
+      },
+      {
+        "path": "detekt-rules-ktlint-wrapper/src/main/kotlin/dev/detekt/rules/ktlintwrapper/wrappers/NoUnitReturn.kt",
+        "line": 13,
+        "col": 4,
+        "kind": "SupertypeRef",
+        "name": "KtlintRule"
+      },
+      {
+        "path": "detekt-gradle-plugin/src/functionalTest/kotlin/dev/detekt/gradle/DetektReportMergeSpec.kt",
+        "line": 22,
+        "col": 26,
+        "kind": "MemberAccess",
+        "name": "gradleSubprojectsApplyPlugins"
+      },
+      {
+        "path": "detekt-rules-potential-bugs/src/test/kotlin/dev/detekt/rules/potentialbugs/UnconditionalJumpStatementInLoopSpec.kt",
+        "line": 154,
+        "col": 27,
+        "kind": "MemberCall",
+        "name": "lint"
+      },
+      {
+        "path": "detekt-core/src/main/kotlin/dev/detekt/core/tooling/Lifecycle.kt",
+        "line": 27,
+        "col": 85,
+        "kind": "SimpleRef",
+        "name": "settings"
+      },
+      {
+        "path": "detekt-rules-complexity/src/main/kotlin/dev/detekt/rules/complexity/LongParameterList.kt",
+        "line": 5,
+        "col": 22,
+        "kind": "ImportRef",
+        "name": "Entity"
+      }
+    ],
+    "completion_anchor_ranks": [
+      2,
+      1,
+      0,
+      2,
+      1,
+      1,
+      1,
+      1,
+      0,
+      2,
+      1,
+      1,
+      1,
+      0,
+      2,
+      0,
+      1,
+      0,
+      11,
+      1,
+      0,
+      1,
+      1,
+      1,
+      0,
+      1,
+      0,
+      1,
+      2,
+      1,
+      1,
+      0,
+      1,
+      2,
+      0,
+      1,
+      1,
+      1,
+      1,
+      3,
+      7,
+      11,
+      0,
+      1,
+      0,
+      1,
+      2,
+      5,
+      0,
+      1,
+      1,
+      11,
+      1,
+      1,
+      1,
+      0,
+      0,
+      0,
+      0,
+      0,
+      1,
+      1,
+      0,
+      11,
+      1,
+      0,
+      1,
+      1,
+      0,
+      1,
+      0,
+      0,
+      0,
+      0,
+      1,
+      11,
+      0,
+      1,
+      0,
+      0,
+      0,
+      1,
+      1,
+      1,
+      0,
+      0,
+      0,
+      1,
+      4,
+      0,
+      1,
+      0,
+      3,
+      0,
+      0,
+      1,
+      1,
+      0,
+      1,
+      1,
+      0,
+      1,
+      0,
+      9,
+      1,
+      1,
+      0,
+      0,
+      0,
+      1,
+      1,
+      0,
+      0,
+      0,
+      0,
+      1,
+      0,
+      1,
+      11,
+      1,
+      4,
+      0,
+      1,
+      0,
+      1,
+      1,
+      0,
+      1,
+      0,
+      0,
+      0,
+      1,
+      1,
+      1,
+      1,
+      0,
+      0,
+      0,
+      1,
+      1,
+      0,
+      1,
+      0,
+      1,
+      0,
+      1,
+      1,
+      2,
+      0,
+      1,
+      0,
+      0,
+      0,
+      1,
+      1,
+      1,
+      1,
+      1,
+      1,
+      1,
+      1,
+      1,
+      0,
+      2,
+      0,
+      0,
+      9,
+      0,
+      0,
+      0,
+      0,
+      2,
+      0,
+      0,
+      1,
+      1,
+      7,
+      0,
+      1,
+      0,
+      1,
+      1,
+      0,
+      0,
+      0,
+      0,
+      1,
+      0,
+      0,
+      1,
+      1,
+      1,
+      0,
+      1,
+      0,
+      1,
+      0,
+      1,
+      1,
+      1,
+      1,
+      1,
+      1,
+      1,
+      11,
+      1,
+      0,
+      0,
+      0,
+      1,
+      2,
+      1,
+      1,
+      0,
+      0,
+      1,
+      2,
+      1,
+      0,
+      1,
+      0,
+      0,
+      1,
+      0,
+      1,
+      1,
+      0,
+      0,
+      0,
+      1,
+      0,
+      0,
+      1,
+      11,
+      5,
+      11,
+      1,
+      0,
+      0,
+      2,
+      1,
+      1,
+      1,
+      11,
+      1,
+      0,
+      0,
+      1,
+      4,
+      1,
+      1,
+      0,
+      0,
+      0,
+      11,
+      0,
+      0,
+      1,
+      1,
+      1,
+      0,
+      0,
+      1,
+      1,
+      1,
+      0,
+      0,
+      1,
+      2,
+      2,
+      1,
+      2,
+      0,
+      1,
+      1,
+      2,
+      2,
+      0,
+      1,
+      1,
+      1,
+      0,
+      1,
+      1,
+      1,
+      1,
+      0,
+      1,
+      0,
+      2,
+      0,
+      1,
+      1,
+      1,
+      1,
+      0,
+      0,
+      0,
+      1,
+      0,
+      0,
+      1,
+      1,
+      2,
+      1,
+      1,
+      0,
+      1,
+      1,
+      1,
+      0,
+      0,
+      2,
+      2,
+      1,
+      0,
+      0,
+      1,
+      1,
+      0,
+      0,
+      1,
+      0,
+      2,
+      1,
+      1,
+      0,
+      1,
+      2,
+      0,
+      0,
+      0,
+      1,
+      2,
+      0,
+      1,
+      0,
+      1,
+      11,
+      0,
+      1,
+      0,
+      10,
+      0,
+      1,
+      1,
+      3,
+      1,
+      0,
+      0,
+      1,
+      0,
+      3,
+      2,
+      1,
+      0,
+      0,
+      0,
+      5,
+      1,
+      0,
+      1,
+      0,
+      1,
+      2,
+      1,
+      1,
+      1,
+      11,
+      1,
+      1,
+      1,
+      3,
+      0,
+      1,
+      0,
+      1,
+      0,
+      1,
+      0,
+      0,
+      1,
+      1,
+      2,
+      1,
+      1,
+      1,
+      1,
+      1,
+      1,
+      0,
+      2,
+      11,
+      1,
+      1,
+      0,
+      11,
+      0,
+      0,
+      0
+    ],
     "machine": "aarch64/macos/Apple M1 Max"
   }
 }

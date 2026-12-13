@@ -3,28 +3,32 @@
   "machine": "aarch64/macos/Apple M1 Max",
   "report": {
     "root": "/Users/adewan/Documents/workspace/knav/.bench/corpus/catchup",
-    "modules": 34,
+    "modules": 35,
     "files": 253,
-    "decls": 2969,
-    "binary_classes": 21326,
+    "decls": 2975,
+    "binary_classes": 21054,
     "android_resources": 199,
-    "cold_index_ms": 492.53,
-    "warm_index_ms": 140.15,
-    "rss_mb": 196.95,
+    "cold_index_ms": 526.66,
+    "warm_index_ms": 148.63,
+    "rss_mb": 226.3,
+    "cold_peak_rss_mb": 185.91,
+    "warm_rss_mb": 226.3,
+    "post_churn_rss_mb": 234.38,
+    "rss_delta_mb": 8.08,
     "resolution": {
       "total_occurrences": 24620,
-      "resolved_total": 21766,
-      "resolution_pct": 88.41,
-      "workspace_hits": 6055,
+      "resolved_total": 21734,
+      "resolution_pct": 88.28,
+      "workspace_hits": 6007,
       "local_hits": 3817,
-      "binary_hits": 11552,
+      "binary_hits": 11568,
       "android_res_hits": 342,
-      "type_refs_total": 4570,
-      "type_refs_resolved": 4017,
+      "type_refs_total": 4580,
+      "type_refs_resolved": 4026,
       "calls_total": 2422,
       "calls_resolved": 2203,
       "member_refs_total": 5319,
-      "member_refs_resolved": 4465,
+      "member_refs_resolved": 4430,
       "top_unresolved": [
         [
           "Timber",
@@ -32,7 +36,7 @@
         ],
         [
           "name",
-          71
+          73
         ],
         [
           "Json",
@@ -79,6 +83,10 @@
           24
         ],
         [
+          "id",
+          22
+        ],
+        [
           "Preferences",
           21
         ],
@@ -101,17 +109,13 @@
         [
           "LoadState",
           17
-        ],
-        [
-          "id",
-          17
         ]
       ],
       "buckets": {
         "types": {
-          "total": 4451,
-          "resolved": 3900,
-          "pct": 87.62
+          "total": 4461,
+          "resolved": 3909,
+          "pct": 87.63
         },
         "calls": {
           "total": 2357,
@@ -120,8 +124,8 @@
         },
         "members": {
           "total": 5319,
-          "resolved": 4465,
-          "pct": 83.94
+          "resolved": 4430,
+          "pct": 83.29
         },
         "named_args": {
           "total": 1928,
@@ -129,9 +133,9 @@
           "pct": 84.85
         },
         "refs": {
-          "total": 3319,
-          "resolved": 2917,
-          "pct": 87.89
+          "total": 3309,
+          "resolved": 2911,
+          "pct": 87.97
         },
         "imports": {
           "total": 3426,
@@ -141,8 +145,8 @@
       },
       "score": {
         "score_version": 1,
-        "knav_score": 86.78,
-        "bottleneck": 83.94,
+        "knav_score": 86.62,
+        "bottleneck": 83.29,
         "bottleneck_bucket": "members",
         "contributing_buckets": [
           "types",
@@ -151,13 +155,50 @@
           "named_args"
         ]
       },
+      "strict_buckets": {
+        "types": {
+          "total": 4461,
+          "resolved": 3886,
+          "pct": 87.11
+        },
+        "calls": {
+          "total": 2357,
+          "resolved": 2136,
+          "pct": 90.62
+        },
+        "members": {
+          "total": 5319,
+          "resolved": 3993,
+          "pct": 75.07
+        },
+        "named_args": {
+          "total": 1928,
+          "resolved": 1632,
+          "pct": 84.65
+        },
+        "refs": {
+          "total": 3309,
+          "resolved": 2904,
+          "pct": 87.76
+        },
+        "imports": {
+          "total": 3426,
+          "resolved": 2892,
+          "pct": 84.41
+        }
+      },
+      "strict_knav_score": 84.36,
+      "strict_bottleneck": 75.07,
+      "strict_bottleneck_bucket": "members",
+      "lenient_only_count": 476,
+      "lenient_strict_target_mismatch": 25,
       "dependency_unavailable": {
         "by_bucket": {
           "calls": 143,
           "imports": 496,
           "members": 45,
-          "refs": 194,
-          "types": 493
+          "refs": 193,
+          "types": 494
         },
         "top_missing_packages": [
           [
@@ -479,118 +520,190 @@
     },
     "completion": {
       "queries": 400,
-      "top1_hits": 345,
-      "top5_hits": 351,
-      "any_hits": 351,
-      "top1_pct": 86.25,
-      "top5_pct": 87.75,
-      "any_pct": 87.75,
-      "mrr": 0.87,
+      "top1_hits": 173,
+      "top5_hits": 244,
+      "any_hits": 263,
+      "top1_pct": 43.25,
+      "top5_pct": 61.0,
+      "any_pct": 65.75,
+      "mrr": 0.505,
       "latency": {
         "count": 400,
-        "p50_ms": 0.228,
-        "p95_ms": 0.948,
-        "p99_ms": 1.44,
-        "max_ms": 2.375
+        "p50_ms": 0.187,
+        "p95_ms": 0.44,
+        "p99_ms": 0.596,
+        "max_ms": 0.799
       },
       "sample_misses": [
-        "MemberCall:asRequestBody (prefix=asR)",
-        "MemberAccess:title (prefix=ti)",
-        "SimpleRef:typedElement (prefix=typ)",
-        "NamedArg:cacheResolver = (prefix=cac)",
-        "MemberCall:or (prefix=o)",
-        "MemberAccess:height (prefix=hei)",
-        "MemberCall:first (prefix=fi)",
-        "MemberCall:orEmpty (prefix=orE)",
-        "TypeRef:MediatorResult (prefix=Med)",
-        "MemberCall:toDp (prefix=to)",
-        "MemberCall:let (prefix=l)",
-        "MemberAccess:dp (prefix=d)",
-        "MemberCall:collectAsLazyPagingItems (prefix=col)",
-        "Call:verticalLineToRelative (prefix=ver)",
-        "MemberCall:showFullScreenOverlay (prefix=sho)"
+        "SimpleRef:index (prefix=in)",
+        "MemberCall:toMediaTypeOrNull (prefix=toM)",
+        "SimpleRef:context (prefix=con)",
+        "SimpleRef:index (prefix=in)",
+        "Call:item (prefix=it)",
+        "MemberAccess:animationSpeed (prefix=ani)",
+        "Call:rememberBooleanSettingState (prefix=rem)",
+        "SimpleRef:dataMode (prefix=dat)",
+        "SimpleRef:imageLoader (prefix=ima)",
+        "MemberCall:edit (prefix=ed)",
+        "MemberAccess:ADAPTER_FACTORY (prefix=ADA)",
+        "SimpleRef:networkTransport (prefix=net)",
+        "MemberAccess:Compact (prefix=Com)",
+        "SimpleRef:activity (prefix=act)",
+        "MemberAccess:host (prefix=ho)"
       ],
       "rank_histogram": [
-        345,
-        5,
-        1,
-        0,
-        0
+        173,
+        39,
+        11,
+        7,
+        14
       ],
       "sample_rank_misses": [
-        "SimpleRef:Intent (prefix=Int, rank=2)",
-        "Call:Intent (prefix=Int, rank=2)",
-        "SimpleRef:Intent (prefix=Int, rank=2)",
-        "Call:item (prefix=it, rank=2)",
-        "SimpleRef:Intent (prefix=Int, rank=2)",
-        "Call:logError (prefix=log, rank=3)"
-      ]
+        "TypeRef:LicensesRepositoryImpl (prefix=Lic, rank=2)",
+        "TypeRef:DialogInterface (prefix=Dia, rank=2)",
+        "Call:withContext (prefix=wit, rank=3)",
+        "Call:withContext (prefix=wit, rank=3)",
+        "TypeRef:SettingValueState (prefix=Set, rank=3)",
+        "SimpleRef:Modifier (prefix=Mod, rank=2)",
+        "SimpleRef:DataMode (prefix=Dat, rank=2)",
+        "NamedArg:style = (prefix=st, rank=4)",
+        "SimpleRef:FileSystem (prefix=Fil, rank=4)",
+        "SimpleRef:logChannel (prefix=log, rank=4)",
+        "Call:Icon (prefix=Ic, rank=2)",
+        "Call:remember (prefix=rem, rank=2)",
+        "SimpleRef:LocalDisplayFeatures (prefix=Loc, rank=5)",
+        "TypeRef:Set (prefix=S, rank=2)",
+        "NamedArg:themeColor = (prefix=the, rank=2)"
+      ],
+      "zero_prefix_member": 2,
+      "zero_prefix_member_queries": 84,
+      "zero_prefix_member_pct": 2.38
     },
     "definition": {
       "count": 250,
-      "p50_ms": 0.109,
-      "p95_ms": 2.076,
-      "p99_ms": 2.827,
-      "max_ms": 3.77
+      "p50_ms": 0.096,
+      "p95_ms": 2.415,
+      "p99_ms": 3.616,
+      "max_ms": 4.537
     },
     "references": {
       "count": 200,
-      "p50_ms": 0.157,
-      "p95_ms": 1.066,
-      "p99_ms": 2.654,
-      "max_ms": 3.105
+      "p50_ms": 0.195,
+      "p95_ms": 1.604,
+      "p99_ms": 2.079,
+      "max_ms": 2.454
     },
     "hover": {
       "count": 250,
-      "p50_ms": 0.023,
-      "p95_ms": 0.474,
-      "p99_ms": 1.194,
-      "max_ms": 1.924
+      "p50_ms": 0.024,
+      "p95_ms": 0.481,
+      "p99_ms": 1.187,
+      "max_ms": 1.959
     },
     "workspace_symbol": {
       "count": 100,
-      "p50_ms": 0.109,
-      "p95_ms": 0.253,
-      "p99_ms": 0.327,
-      "max_ms": 0.342
+      "p50_ms": 0.094,
+      "p95_ms": 0.242,
+      "p99_ms": 0.323,
+      "max_ms": 0.325
     },
     "document_symbol": {
       "count": 100,
-      "p50_ms": 0.015,
-      "p95_ms": 0.132,
-      "p99_ms": 0.143,
-      "max_ms": 0.164
+      "p50_ms": 0.02,
+      "p95_ms": 0.138,
+      "p99_ms": 0.15,
+      "max_ms": 0.192
     },
     "incremental_edit": {
-      "count": 100,
-      "p50_ms": 0.509,
-      "p95_ms": 2.895,
-      "p99_ms": 4.332,
-      "max_ms": 4.749
+      "count": 9,
+      "p50_ms": 0.538,
+      "p95_ms": 4.504,
+      "p99_ms": 4.504,
+      "max_ms": 4.504
+    },
+    "incremental_decl_edit": {
+      "count": 12,
+      "p50_ms": 0.484,
+      "p95_ms": 4.238,
+      "p99_ms": 4.836,
+      "max_ms": 4.836
+    },
+    "semantic_tokens": {
+      "count": 20,
+      "p50_ms": 1.962,
+      "p95_ms": 77.627,
+      "p99_ms": 122.514,
+      "max_ms": 122.514
+    },
+    "inlay_hint": {
+      "count": 20,
+      "p50_ms": 1.1,
+      "p95_ms": 58.445,
+      "p99_ms": 66.079,
+      "max_ms": 66.079
+    },
+    "code_action": {
+      "count": 40,
+      "p50_ms": 4.705,
+      "p95_ms": 5.957,
+      "p99_ms": 29.576,
+      "max_ms": 29.576
+    },
+    "signature_help": {
+      "count": 28,
+      "p50_ms": 0.059,
+      "p95_ms": 0.083,
+      "p99_ms": 0.086,
+      "max_ms": 0.086
+    },
+    "rename": {
+      "count": 29,
+      "p50_ms": 0.639,
+      "p95_ms": 2.382,
+      "p99_ms": 2.864,
+      "max_ms": 2.864
     },
     "invariants": {
       "invariants": [
         {
           "id": "I1_strict_definition_roundtrip",
-          "passed": 60,
-          "total": 60,
-          "covered": 60,
-          "failures": [],
-          "notes": []
+          "passed": 118,
+          "total": 120,
+          "covered": 120,
+          "failures": [
+            "app-scaffold/src/debug/kotlin/catchup/app/ui/bugreport/BugReportLens.kt:242:58 `it` local binding=44 binding_ok=true text_ok=false def_ok=true",
+            "app-scaffold/src/debug/kotlin/catchup/app/DebugApplicationModule.kt:128:67 `it` local binding=17 binding_ok=true text_ok=false def_ok=true"
+          ],
+          "notes": [
+            "I1: skipped AndroidNamespace targets: no hermetic oracle wired for that kind yet",
+            "I1: skipped NamedParam targets: no hermetic oracle wired for that kind yet",
+            "I1: skipped TypeParam targets: no hermetic oracle wired for that kind yet"
+          ]
         },
         {
           "id": "I2_reference_completeness",
-          "passed": 60,
+          "passed": 50,
           "total": 60,
           "covered": 60,
-          "failures": [],
+          "failures": [
+            "app-scaffold/src/main/kotlin/catchup/app/ui/activity/ImageViewerScreen.kt: `Event` missing=0 strict_false_negative=2 checked=108 first= first_fn=app-scaffold/src/release/kotlin/catchup/app/BugsnagTree.kt:19:27 `Event`",
+            "services/reddit/src/main/kotlin/catchup/service/reddit/RedditService.kt: `id` missing=0 strict_false_negative=2 checked=164 first= first_fn=service-api/src/commonMain/kotlin/catchup/service/api/DbMapping.kt:21:4 `id`",
+            "libraries/unfurler/src/jvmMain/kotlin/catchup/unfurler/UnfurlerRepository.kt: `UnfurlResult` missing=0 strict_false_negative=1 checked=15 first= first_fn=libraries/unfurler/src/jvmMain/kotlin/catchup/unfurler/UnfurlerRepository.kt:84:57 `UnfurlResult`",
+            "libraries/unfurler/src/jvmMain/kotlin/catchup/unfurler/UnfurlerRepository.kt: `UnfurlResult` missing=0 strict_false_negative=1 checked=15 first= first_fn=libraries/unfurler/src/jvmMain/kotlin/catchup/unfurler/UnfurlerRepository.kt:84:57 `UnfurlResult`",
+            "service-api/src/commonMain/kotlin/catchup/service/api/CatchUpItem.kt: `source` missing=0 strict_false_negative=2 checked=41 first= first_fn=service-api/src/commonMain/kotlin/catchup/service/api/DbMapping.kt:30:4 `source`",
+            "app-scaffold/src/main/kotlin/catchup/app/service/detail/ServiceDetailScreen.kt: `Event` missing=0 strict_false_negative=2 checked=108 first= first_fn=app-scaffold/src/release/kotlin/catchup/app/BugsnagTree.kt:19:27 `Event`",
+            "services/uplabs/src/main/kotlin/catchup/service/uplabs/UplabsService.kt: `serviceId` missing=0 strict_false_negative=2 checked=40 first= first_fn=service-api/src/commonMain/kotlin/catchup/service/api/DbMapping.kt:33:4 `serviceId`",
+            "services/uplabs/src/main/kotlin/catchup/service/uplabs/UplabsService.kt: `id` missing=0 strict_false_negative=2 checked=164 first= first_fn=service-api/src/commonMain/kotlin/catchup/service/api/DbMapping.kt:21:4 `id`",
+            "app-scaffold/src/main/kotlin/catchup/app/service/detail/ServiceDetailScreen.kt: `favicon` missing=0 strict_false_negative=2 checked=6 first= first_fn=libraries/unfurler/src/jvmMain/kotlin/catchup/unfurler/UnfurlerRepository.kt:63:10 `favicon`",
+            "app-scaffold/src/main/kotlin/catchup/app/service/bookmarks/BookmarksScreen.kt: `Event` missing=0 strict_false_negative=2 checked=108 first= first_fn=app-scaffold/src/release/kotlin/catchup/app/BugsnagTree.kt:19:27 `Event`"
+          ],
           "notes": []
         },
         {
           "id": "I3_rename_contract",
-          "passed": 19,
-          "total": 19,
-          "covered": 19,
+          "passed": 20,
+          "total": 20,
+          "covered": 20,
           "failures": [],
           "notes": []
         },
@@ -604,19 +717,3661 @@
         },
         {
           "id": "I5_utf16_position_roundtrip",
-          "passed": 38,
-          "total": 38,
-          "covered": 38,
+          "passed": 72,
+          "total": 72,
+          "covered": 72,
           "failures": [],
-          "notes": []
+          "notes": [
+            "app-scaffold/src/debug/kotlin/catchup/app/ui/bugreport/BugReportLens.kt:255:60 not renameable, handler round-trip skipped",
+            "app-scaffold/src/main/kotlin/catchup/app/service/TextServiceUi.kt:222:6 not renameable, handler round-trip skipped",
+            "app-scaffold/src/main/kotlin/catchup/app/service/TextServiceUi.kt:295:69 not renameable, handler round-trip skipped",
+            "app-scaffold/src/main/kotlin/catchup/app/service/TextServiceUi.kt:390:8 not renameable, handler round-trip skipped",
+            "app-scaffold/src/main/kotlin/catchup/app/service/detail/ServiceDetailScreen.kt:131:13 not renameable, handler round-trip skipped",
+            "app-scaffold/src/main/kotlin/catchup/app/service/detail/ServiceDetailScreen.kt:138:14 not renameable, handler round-trip skipped",
+            "app-scaffold/src/main/kotlin/catchup/app/service/detail/ServiceDetailScreen.kt:162:3 not renameable, handler round-trip skipped",
+            "app-scaffold/src/main/kotlin/catchup/app/service/detail/ServiceDetailScreen.kt:276:43 not renameable, handler round-trip skipped",
+            "app-scaffold/src/main/kotlin/catchup/app/service/detail/ServiceDetailScreen.kt:420:12 not renameable, handler round-trip skipped",
+            "app-scaffold/src/main/kotlin/catchup/app/service/detail/ServiceDetailScreen.kt:436:40 not renameable, handler round-trip skipped",
+            "app-scaffold/src/main/kotlin/catchup/app/service/detail/ServiceDetailScreen.kt:457:50 not renameable, handler round-trip skipped",
+            "app-scaffold/src/main/kotlin/catchup/app/service/detail/ServiceDetailScreen.kt:507:30 not renameable, handler round-trip skipped",
+            "app-scaffold/src/main/kotlin/catchup/app/service/detail/ServiceDetailScreen.kt:530:12 not renameable, handler round-trip skipped",
+            "app-scaffold/src/main/kotlin/catchup/app/ui/about/CollapsingAboutHeader.kt:20:42 not renameable, handler round-trip skipped",
+            "app-scaffold/src/main/kotlin/catchup/app/ui/about/CollapsingAboutHeader.kt:47:43 not renameable, handler round-trip skipped"
+          ]
         }
       ],
-      "lenient_strict_divergence": 0
+      "lenient_strict_divergence": 25
     },
     "seed": 0,
     "sample_fingerprint": "97221e02057e0229",
-    "completion_fingerprint": "b7378d8bd0334cfa",
-    "correctness_fingerprint": "5768376e9b0de596",
+    "completion_fingerprint": "cb129e2e8c404ba7",
+    "correctness_fingerprint": "22a2cdefbc4e63d7",
+    "completion_anchors": [
+      {
+        "path": "app-scaffold/src/main/kotlin/catchup/app/service/TextServiceUi.kt",
+        "line": 351,
+        "col": 12,
+        "kind": "NamedArg",
+        "name": "style"
+      },
+      {
+        "path": "libraries/unfurler/src/jvmMain/kotlin/catchup/unfurler/UnfurlerRepository.kt",
+        "line": 58,
+        "col": 30,
+        "kind": "SimpleRef",
+        "name": "unfurlerResult"
+      },
+      {
+        "path": "app-scaffold/src/main/kotlin/catchup/app/service/VisualServiceUi.kt",
+        "line": 91,
+        "col": 1,
+        "kind": "AnnotationRef",
+        "name": "Composable"
+      },
+      {
+        "path": "app-scaffold/src/main/kotlin/catchup/app/util/customtabs/CustomTabsHelper.kt",
+        "line": 66,
+        "col": 20,
+        "kind": "MemberAccess",
+        "name": "action"
+      },
+      {
+        "path": "app-scaffold/src/main/kotlin/catchup/app/ui/activity/FlickToDismiss.kt",
+        "line": 144,
+        "col": 6,
+        "kind": "SimpleRef",
+        "name": "isResettingOnRelease"
+      },
+      {
+        "path": "libraries/compose-extensions/src/main/kotlin/catchup/compose/Theme.kt",
+        "line": 178,
+        "col": 23,
+        "kind": "SimpleRef",
+        "name": "inverseOnSurfaceLightHighContrast"
+      },
+      {
+        "path": "app-scaffold/src/main/kotlin/catchup/app/ui/activity/FlickToDismiss.kt",
+        "line": 121,
+        "col": 39,
+        "kind": "Call",
+        "name": "derivedStateOf"
+      },
+      {
+        "path": "app-scaffold/src/main/kotlin/catchup/app/ui/activity/FlickToDismiss.kt",
+        "line": 143,
+        "col": 4,
+        "kind": "SimpleRef",
+        "name": "draggableState"
+      },
+      {
+        "path": "libraries/compose-extensions/src/main/kotlin/catchup/compose/Color.kt",
+        "line": 73,
+        "col": 35,
+        "kind": "Call",
+        "name": "Color"
+      },
+      {
+        "path": "app-scaffold/src/main/kotlin/catchup/app/service/VisualServiceUi.kt",
+        "line": 325,
+        "col": 3,
+        "kind": "AnnotationRef",
+        "name": "Composable"
+      },
+      {
+        "path": "libraries/summarizer/src/main/kotlin/catchup/summarizer/SummarizerRepository.kt",
+        "line": 63,
+        "col": 27,
+        "kind": "Call",
+        "name": "Success"
+      },
+      {
+        "path": "services/hackernews/src/main/kotlin/catchup/service/hackernews/HackerNewsService.kt",
+        "line": 143,
+        "col": 34,
+        "kind": "NamedArg",
+        "name": "nullIfStory"
+      },
+      {
+        "path": "libraries/util/src/androidMain/kotlin/catchup/util/TimberExt.kt",
+        "line": 43,
+        "col": 32,
+        "kind": "Call",
+        "name": "message"
+      },
+      {
+        "path": "app-scaffold/src/main/kotlin/catchup/app/util/customtabs/CustomTabsHelper.kt",
+        "line": 99,
+        "col": 7,
+        "kind": "AnnotationRef",
+        "name": "Suppress"
+      },
+      {
+        "path": "services/producthunt/src/main/kotlin/catchup/service/producthunt/ProductHuntService.kt",
+        "line": 111,
+        "col": 71,
+        "kind": "SimpleRef",
+        "name": "url"
+      },
+      {
+        "path": "app-scaffold/src/debug/kotlin/catchup/app/ui/debug/LogsList.kt",
+        "line": 105,
+        "col": 16,
+        "kind": "Call",
+        "name": "Color"
+      },
+      {
+        "path": "services/dribbble/src/main/kotlin/catchup/service/dribbble/model/User.kt",
+        "line": 20,
+        "col": 10,
+        "kind": "TypeRef",
+        "name": "Long"
+      },
+      {
+        "path": "app-scaffold/src/main/kotlin/catchup/app/service/TextServiceUi.kt",
+        "line": 244,
+        "col": 82,
+        "kind": "SimpleRef",
+        "name": "Modifier"
+      },
+      {
+        "path": "app-scaffold/src/main/kotlin/catchup/app/service/ServiceScreen.kt",
+        "line": 269,
+        "col": 41,
+        "kind": "NamedArg",
+        "name": "themeColor"
+      },
+      {
+        "path": "benchmark/src/main/java/catchup/benchmark/BaselineProfileGenerator.kt",
+        "line": 31,
+        "col": 23,
+        "kind": "Call",
+        "name": "startActivityAndWait"
+      },
+      {
+        "path": "app-scaffold/src/debug/kotlin/catchup/app/ui/debug/DebugSettingsScreen.kt",
+        "line": 594,
+        "col": 15,
+        "kind": "TypeRef",
+        "name": "SettingValueState"
+      },
+      {
+        "path": "libraries/compose-extensions/src/main/kotlin/catchup/compose/Theme.kt",
+        "line": 123,
+        "col": 4,
+        "kind": "NamedArg",
+        "name": "tertiaryContainer"
+      },
+      {
+        "path": "app-scaffold/src/main/kotlin/catchup/app/ui/activity/BaseSettingsUi.kt",
+        "line": 74,
+        "col": 11,
+        "kind": "Call",
+        "name": "remember"
+      },
+      {
+        "path": "app-scaffold/src/main/kotlin/catchup/app/home/HomeList.kt",
+        "line": 74,
+        "col": 12,
+        "kind": "NamedArg",
+        "name": "serviceTint"
+      },
+      {
+        "path": "app-scaffold/src/main/kotlin/catchup/app/home/HomeScreen.kt",
+        "line": 558,
+        "col": 29,
+        "kind": "MemberCall",
+        "name": "getColor"
+      },
+      {
+        "path": "app-scaffold/src/main/kotlin/catchup/app/service/ServiceScreen.kt",
+        "line": 329,
+        "col": 8,
+        "kind": "NamedArg",
+        "name": "state"
+      },
+      {
+        "path": "app-scaffold/src/main/kotlin/catchup/app/ui/about/AboutScreen.kt",
+        "line": 114,
+        "col": 44,
+        "kind": "NamedArg",
+        "name": "initialPage"
+      },
+      {
+        "path": "app-scaffold/src/main/kotlin/catchup/app/service/detail/ServiceDetailScreen.kt",
+        "line": 519,
+        "col": 12,
+        "kind": "TypeRef",
+        "name": "Modifier"
+      },
+      {
+        "path": "services/reddit/src/main/kotlin/catchup/service/reddit/model/RedditObject.kt",
+        "line": 79,
+        "col": 50,
+        "kind": "TypeRef",
+        "name": "Int"
+      },
+      {
+        "path": "services/hackernews/src/main/kotlin/catchup/service/hackernews/model/HackerNewsStory.kt",
+        "line": 111,
+        "col": 60,
+        "kind": "MemberAccess",
+        "name": "java"
+      },
+      {
+        "path": "libraries/compose-extensions/src/main/kotlin/catchup/compose/Color.kt",
+        "line": 111,
+        "col": 40,
+        "kind": "Call",
+        "name": "Color"
+      },
+      {
+        "path": "services/reddit/src/main/kotlin/catchup/service/reddit/model/RedditObject.kt",
+        "line": 29,
+        "col": 3,
+        "kind": "AnnotationRef",
+        "name": "Json"
+      },
+      {
+        "path": "services/dribbble/src/main/kotlin/catchup/service/dribbble/DribbbleParser.kt",
+        "line": 78,
+        "col": 6,
+        "kind": "NamedArg",
+        "name": "commentsCount"
+      },
+      {
+        "path": "app-scaffold/src/main/kotlin/catchup/app/home/HomeScreen.kt",
+        "line": 455,
+        "col": 40,
+        "kind": "MemberAccess",
+        "name": "settledPage"
+      },
+      {
+        "path": "services/producthunt/src/main/kotlin/catchup/service/producthunt/ProductHuntService.kt",
+        "line": 138,
+        "col": 6,
+        "kind": "NamedArg",
+        "name": "id"
+      },
+      {
+        "path": "libraries/compose-extensions/src/main/kotlin/catchup/compose/Theme.kt",
+        "line": 264,
+        "col": 4,
+        "kind": "NamedArg",
+        "name": "surfaceContainerHighest"
+      },
+      {
+        "path": "libraries/util/src/jvmTest/kotlin/catchup/util/io/ParameterizedOkioAtomicFileTests.kt",
+        "line": 196,
+        "col": 8,
+        "kind": "Call",
+        "name": "arrayOf"
+      },
+      {
+        "path": "libraries/compose-extensions/src/main/kotlin/catchup/compose/ScrollToTop.kt",
+        "line": 72,
+        "col": 30,
+        "kind": "TypeRef",
+        "name": "LazyStaggeredGridState"
+      },
+      {
+        "path": "libraries/appconfig/src/commonMain/kotlin/catchup/appconfig/AppConfig.kt",
+        "line": 71,
+        "col": 21,
+        "kind": "NamedArg",
+        "name": "parameter"
+      },
+      {
+        "path": "services/hackernews/src/main/kotlin/catchup/service/hackernews/HackerNewsService.kt",
+        "line": 93,
+        "col": 33,
+        "kind": "MemberCall",
+        "name": "getReference"
+      },
+      {
+        "path": "libraries/unfurler/src/jvmMain/kotlin/catchup/unfurler/UnfurlerRepository.kt",
+        "line": 44,
+        "col": 22,
+        "kind": "Call",
+        "name": "NullableLruCache"
+      },
+      {
+        "path": "app-scaffold/src/main/kotlin/catchup/app/service/ServiceScreen.kt",
+        "line": 223,
+        "col": 22,
+        "kind": "NamedArg",
+        "name": "alias"
+      },
+      {
+        "path": "service-api/src/commonMain/kotlin/catchup/service/api/DataRequest.kt",
+        "line": 19,
+        "col": 13,
+        "kind": "TypeRef",
+        "name": "Int"
+      },
+      {
+        "path": "libraries/summarizer/src/main/kotlin/catchup/summarizer/ChatGptApi.kt",
+        "line": 57,
+        "col": 60,
+        "kind": "TypeRef",
+        "name": "Int"
+      },
+      {
+        "path": "libraries/util/src/androidMain/kotlin/catchup/util/AndroidFrameworkExt.kt",
+        "line": 29,
+        "col": 55,
+        "kind": "MemberAccess",
+        "name": "filesDir"
+      },
+      {
+        "path": "app-scaffold/src/debug/kotlin/catchup/app/ui/debug/DebugSettingsScreen.kt",
+        "line": 263,
+        "col": 13,
+        "kind": "SimpleRef",
+        "name": "index"
+      },
+      {
+        "path": "app-scaffold/src/main/kotlin/catchup/app/data/GithubApolloModule.kt",
+        "line": 136,
+        "col": 24,
+        "kind": "SimpleRef",
+        "name": "networkTransport"
+      },
+      {
+        "path": "app-scaffold/src/main/kotlin/catchup/app/ui/about/ChangelogScreen.kt",
+        "line": 77,
+        "col": 39,
+        "kind": "SimpleRef",
+        "name": "AppScope"
+      },
+      {
+        "path": "libraries/util/src/jvmTest/kotlin/catchup/util/io/BasicOkioAtomicFileTest.kt",
+        "line": 119,
+        "col": 9,
+        "kind": "MemberCall",
+        "name": "tryWrite"
+      },
+      {
+        "path": "libraries/base-ui/src/main/kotlin/catchup/base/ui/BlurHashDecoder.kt",
+        "line": 78,
+        "col": 50,
+        "kind": "SimpleRef",
+        "name": "from"
+      },
+      {
+        "path": "libraries/flowbinding/src/main/kotlin/catchup/flowbinding/ViewCoroutineScope.kt",
+        "line": 50,
+        "col": 9,
+        "kind": "SimpleRef",
+        "name": "VIEW_KEY"
+      },
+      {
+        "path": "libraries/base-ui/src/main/kotlin/catchup/base/ui/SystemBarColorController.kt",
+        "line": 95,
+        "col": 54,
+        "kind": "SimpleRef",
+        "name": "BlackScrimmed"
+      },
+      {
+        "path": "app-scaffold/src/debug/kotlin/catchup/app/ui/debug/DebugSettingsScreen.kt",
+        "line": 377,
+        "col": 10,
+        "kind": "Call",
+        "name": "item"
+      },
+      {
+        "path": "services/reddit/src/main/kotlin/catchup/service/reddit/RedditService.kt",
+        "line": 80,
+        "col": 24,
+        "kind": "SimpleRef",
+        "name": "link"
+      },
+      {
+        "path": "app-scaffold/src/main/kotlin/catchup/app/service/ServiceMediator.kt",
+        "line": 170,
+        "col": 24,
+        "kind": "MemberCall",
+        "name": "transaction"
+      },
+      {
+        "path": "libraries/base-ui/src/main/kotlin/catchup/base/ui/BackPressNavButton.kt",
+        "line": 33,
+        "col": 35,
+        "kind": "TypeRef",
+        "name": "ImageVector"
+      },
+      {
+        "path": "libraries/compose-extensions/src/main/kotlin/catchup/compose/WidthAwareContent.kt",
+        "line": 43,
+        "col": 42,
+        "kind": "MemberCall",
+        "name": "toSize"
+      },
+      {
+        "path": "app-scaffold/src/main/kotlin/catchup/app/service/bookmarks/BookmarkIconScreen.kt",
+        "line": 53,
+        "col": 24,
+        "kind": "SimpleRef",
+        "name": "bookmarkRepository"
+      },
+      {
+        "path": "app-scaffold/src/main/kotlin/catchup/app/service/ServiceScreen.kt",
+        "line": 348,
+        "col": 4,
+        "kind": "NamedArg",
+        "name": "modifier"
+      },
+      {
+        "path": "app-scaffold/src/debug/kotlin/catchup/app/data/StubLicensesRepository.kt",
+        "line": 41,
+        "col": 23,
+        "kind": "SimpleRef",
+        "name": "index"
+      },
+      {
+        "path": "app-scaffold/src/main/kotlin/catchup/app/service/VisualServiceUi.kt",
+        "line": 277,
+        "col": 15,
+        "kind": "SimpleRef",
+        "name": "modifier"
+      },
+      {
+        "path": "libraries/gemoji/src/main/kotlin/catchup/gemoji/SQLiteCopyOpenHelper.kt",
+        "line": 46,
+        "col": 4,
+        "kind": "SimpleRef",
+        "name": "delegate"
+      },
+      {
+        "path": "libraries/compose-extensions/src/main/kotlin/catchup/compose/Theme.kt",
+        "line": 301,
+        "col": 7,
+        "kind": "AnnotationRef",
+        "name": "Suppress"
+      },
+      {
+        "path": "app-scaffold/src/debug/kotlin/catchup/app/ui/debug/DebugSettingsScreen.kt",
+        "line": 592,
+        "col": 7,
+        "kind": "AnnotationRef",
+        "name": "Composable"
+      },
+      {
+        "path": "app-scaffold/src/main/kotlin/catchup/app/service/TextServiceUi.kt",
+        "line": 352,
+        "col": 12,
+        "kind": "NamedArg",
+        "name": "color"
+      },
+      {
+        "path": "libraries/compose-extensions/src/main/kotlin/catchup/compose/RecomposeHighligher.kt",
+        "line": 89,
+        "col": 22,
+        "kind": "MemberAccess",
+        "name": "Yellow"
+      },
+      {
+        "path": "libraries/compose-extensions/src/main/kotlin/catchup/compose/DragAndDrop.kt",
+        "line": 153,
+        "col": 13,
+        "kind": "SimpleRef",
+        "name": "endOffset"
+      },
+      {
+        "path": "libraries/base-ui/src/main/kotlin/catchup/base/ui/ContextExt.kt",
+        "line": 32,
+        "col": 20,
+        "kind": "SimpleRef",
+        "name": "timestamp"
+      },
+      {
+        "path": "app-scaffold/src/main/kotlin/catchup/app/service/TimberEventListener.kt",
+        "line": 88,
+        "col": 6,
+        "kind": "SimpleRef",
+        "name": "tree"
+      },
+      {
+        "path": "libraries/tooling/spi-visualizer/src/main/java/catchup/spi/visualizer/BindingGraphVisualizer.java",
+        "line": 261,
+        "col": 16,
+        "kind": "MemberCall",
+        "name": "addAttribute"
+      },
+      {
+        "path": "libraries/util/src/commonMain/kotlin/catchup/util/io/OkioAtomicFile.kt",
+        "line": 55,
+        "col": 14,
+        "kind": "SimpleRef",
+        "name": "fs"
+      },
+      {
+        "path": "app-scaffold/src/main/kotlin/catchup/app/ui/about/AboutScreen.kt",
+        "line": 110,
+        "col": 34,
+        "kind": "SimpleRef",
+        "name": "paddingValues"
+      },
+      {
+        "path": "app-scaffold/src/main/kotlin/catchup/app/ui/about/AboutScreen.kt",
+        "line": 123,
+        "col": 37,
+        "kind": "MemberAccess",
+        "name": "titleRes"
+      },
+      {
+        "path": "app-scaffold/src/main/kotlin/catchup/app/data/LumberYard.kt",
+        "line": 181,
+        "col": 31,
+        "kind": "SimpleRef",
+        "name": "FileSystem"
+      },
+      {
+        "path": "services/unsplash/src/main/kotlin/catchup/service/unsplash/UnsplashService.kt",
+        "line": 50,
+        "col": 37,
+        "kind": "NamedArg",
+        "name": "binding"
+      },
+      {
+        "path": "app-scaffold/src/main/kotlin/catchup/app/service/detail/ServiceDetailScreen.kt",
+        "line": 203,
+        "col": 22,
+        "kind": "SimpleRef",
+        "name": "LocalOverlayHost"
+      },
+      {
+        "path": "libraries/compose-extensions/src/main/kotlin/catchup/compose/DragAndDrop.kt",
+        "line": 96,
+        "col": 36,
+        "kind": "SimpleRef",
+        "name": "it"
+      },
+      {
+        "path": "app-scaffold/src/main/kotlin/catchup/app/service/ServiceScreen.kt",
+        "line": 375,
+        "col": 1,
+        "kind": "AnnotationRef",
+        "name": "Composable"
+      },
+      {
+        "path": "libraries/base-ui/src/main/kotlin/catchup/base/ui/BlurHashDecoder.kt",
+        "line": 100,
+        "col": 41,
+        "kind": "Call",
+        "name": "srgbToLinear"
+      },
+      {
+        "path": "app-scaffold/src/main/kotlin/catchup/app/ui/about/AboutScreen.kt",
+        "line": 83,
+        "col": 12,
+        "kind": "SimpleRef",
+        "name": "DEFAULT"
+      },
+      {
+        "path": "libraries/compose-extensions/src/main/kotlin/catchup/compose/Theme.kt",
+        "line": 47,
+        "col": 4,
+        "kind": "NamedArg",
+        "name": "error"
+      },
+      {
+        "path": "app-scaffold/src/debug/kotlin/catchup/app/ui/debug/DebugSettingsScreen.kt",
+        "line": 545,
+        "col": 31,
+        "kind": "SimpleRef",
+        "name": "ExposedDropdownMenuDefaults"
+      },
+      {
+        "path": "app-scaffold/src/main/kotlin/catchup/app/changes/ChangelogHelper.kt",
+        "line": 104,
+        "col": 8,
+        "kind": "NamedArg",
+        "name": "style"
+      },
+      {
+        "path": "app-scaffold/src/main/kotlin/catchup/app/ui/activity/SettingsScreen.kt",
+        "line": 152,
+        "col": 16,
+        "kind": "Call",
+        "name": "rememberStableCoroutineScope"
+      },
+      {
+        "path": "app-scaffold/src/main/kotlin/catchup/app/ui/activity/SettingsScreen.kt",
+        "line": 348,
+        "col": 51,
+        "kind": "MemberAccess",
+        "name": "string"
+      },
+      {
+        "path": "app-scaffold/src/main/kotlin/catchup/app/home/HomeScreen.kt",
+        "line": 571,
+        "col": 4,
+        "kind": "Call",
+        "name": "Icon"
+      },
+      {
+        "path": "service-api/src/commonMain/kotlin/catchup/service/api/DbMapping.kt",
+        "line": 69,
+        "col": 22,
+        "kind": "SimpleRef",
+        "name": "indexInResponse"
+      },
+      {
+        "path": "services/uplabs/src/main/kotlin/catchup/service/uplabs/UplabsService.kt",
+        "line": 104,
+        "col": 6,
+        "kind": "NamedArg",
+        "name": "commentsCount"
+      },
+      {
+        "path": "app-scaffold/src/main/kotlin/catchup/app/service/bookmarks/OutlinedBookmark.kt",
+        "line": 37,
+        "col": 10,
+        "kind": "Call",
+        "name": "curveToRelative"
+      },
+      {
+        "path": "libraries/util/src/commonMain/kotlin/catchup/util/StringExt.kt",
+        "line": 19,
+        "col": 41,
+        "kind": "SimpleRef",
+        "name": "length"
+      },
+      {
+        "path": "app-scaffold/src/main/kotlin/catchup/app/util/MarkdownDSL.kt",
+        "line": 64,
+        "col": 33,
+        "kind": "TypeRef",
+        "name": "String"
+      },
+      {
+        "path": "libraries/gemoji/src/main/kotlin/catchup/gemoji/SQLiteCopyOpenHelper.kt",
+        "line": 188,
+        "col": 11,
+        "kind": "MemberCall",
+        "name": "transferFrom"
+      },
+      {
+        "path": "app-scaffold/src/main/kotlin/catchup/app/service/TextServiceUi.kt",
+        "line": 382,
+        "col": 37,
+        "kind": "TypeRef",
+        "name": "Loading"
+      },
+      {
+        "path": "app-scaffold/src/main/kotlin/catchup/app/ui/activity/FlickToDismiss.kt",
+        "line": 111,
+        "col": 6,
+        "kind": "SimpleRef",
+        "name": "offset"
+      },
+      {
+        "path": "libraries/compose-extensions/src/main/kotlin/catchup/compose/Color.kt",
+        "line": 184,
+        "col": 32,
+        "kind": "Call",
+        "name": "Color"
+      },
+      {
+        "path": "app-scaffold/src/main/kotlin/catchup/app/service/detail/ServiceDetailScreen.kt",
+        "line": 591,
+        "col": 1,
+        "kind": "AnnotationRef",
+        "name": "Composable"
+      },
+      {
+        "path": "app-scaffold/src/debug/kotlin/catchup/app/ui/bugreport/BugReportView.kt",
+        "line": 33,
+        "col": 12,
+        "kind": "SimpleRef",
+        "name": "binding"
+      },
+      {
+        "path": "libraries/summarizer/src/main/kotlin/catchup/summarizer/SummarizerRepository.kt",
+        "line": 63,
+        "col": 35,
+        "kind": "SimpleRef",
+        "name": "summary"
+      },
+      {
+        "path": "app-scaffold/src/main/kotlin/catchup/app/service/ServiceScreen.kt",
+        "line": 316,
+        "col": 1,
+        "kind": "AnnotationRef",
+        "name": "OptIn"
+      },
+      {
+        "path": "services/producthunt/src/main/kotlin/catchup/service/producthunt/ProductHuntService.kt",
+        "line": 72,
+        "col": 41,
+        "kind": "TypeRef",
+        "name": "Lazy"
+      },
+      {
+        "path": "libraries/base-ui/src/main/kotlin/catchup/base/ui/NestedScaffold.kt",
+        "line": 53,
+        "col": 25,
+        "kind": "AnnotationRef",
+        "name": "Composable"
+      },
+      {
+        "path": "libraries/base-ui/src/main/kotlin/catchup/base/ui/BlurHashDecoder.kt",
+        "line": 146,
+        "col": 32,
+        "kind": "MemberCall",
+        "name": "getCos"
+      },
+      {
+        "path": "services/reddit/src/main/kotlin/catchup/service/reddit/model/RedditObjectFactory.kt",
+        "line": 37,
+        "col": 64,
+        "kind": "MemberAccess",
+        "name": "java"
+      },
+      {
+        "path": "app-scaffold/src/main/kotlin/catchup/app/service/VisualServiceUi.kt",
+        "line": 307,
+        "col": 8,
+        "kind": "NamedArg",
+        "name": "focusedAlpha"
+      },
+      {
+        "path": "libraries/tooling/spi-visualizer/src/main/java/catchup/spi/visualizer/BindingGraphVisualizer.java",
+        "line": 251,
+        "col": 30,
+        "kind": "TypeRef",
+        "name": "Edge"
+      },
+      {
+        "path": "libraries/compose-extensions/src/main/kotlin/catchup/compose/Color.kt",
+        "line": 102,
+        "col": 29,
+        "kind": "Call",
+        "name": "Color"
+      },
+      {
+        "path": "app-scaffold/src/main/kotlin/catchup/app/service/ServiceScreen.kt",
+        "line": 297,
+        "col": 41,
+        "kind": "MemberCall",
+        "name": "countItems"
+      },
+      {
+        "path": "libraries/util/src/jvmTest/kotlin/catchup/util/io/ParameterizedOkioAtomicFileTests.kt",
+        "line": 110,
+        "col": 46,
+        "kind": "MemberCall",
+        "name": "write"
+      },
+      {
+        "path": "libraries/base-ui/src/main/kotlin/catchup/base/ui/BackPressNavButton.kt",
+        "line": 33,
+        "col": 83,
+        "kind": "TypeRef",
+        "name": "Int"
+      },
+      {
+        "path": "libraries/base-ui/src/main/kotlin/catchup/base/ui/BlurHashDecoder.kt",
+        "line": 167,
+        "col": 8,
+        "kind": "SimpleRef",
+        "name": "cacheCosinesY"
+      },
+      {
+        "path": "libraries/gemoji/src/test/java/catchup/gemoji/EmojiMarkdownConverterTest.kt",
+        "line": 44,
+        "col": 3,
+        "kind": "AnnotationRef",
+        "name": "Test"
+      },
+      {
+        "path": "services/uplabs/src/main/kotlin/catchup/service/uplabs/UplabsService.kt",
+        "line": 141,
+        "col": 8,
+        "kind": "SimpleRef",
+        "name": "SERVICE_KEY"
+      },
+      {
+        "path": "libraries/base-ui/src/main/kotlin/catchup/base/ui/NestedScaffold.kt",
+        "line": 116,
+        "col": 19,
+        "kind": "SimpleRef",
+        "name": "ScaffoldLayoutContent"
+      },
+      {
+        "path": "app-scaffold/src/debug/kotlin/catchup/app/ui/bugreport/BugReportLens.kt",
+        "line": 258,
+        "col": 6,
+        "kind": "Call",
+        "name": "withContext"
+      },
+      {
+        "path": "app-scaffold/src/main/kotlin/catchup/app/ui/activity/ImageViewerScreen.kt",
+        "line": 252,
+        "col": 30,
+        "kind": "MemberAccess",
+        "name": "dp"
+      },
+      {
+        "path": "libraries/compose-extensions/src/main/kotlin/catchup/compose/Color.kt",
+        "line": 85,
+        "col": 45,
+        "kind": "Call",
+        "name": "Color"
+      },
+      {
+        "path": "libraries/util/src/androidMain/kotlin/catchup/util/share/FileSharing.kt",
+        "line": 22,
+        "col": 91,
+        "kind": "SimpleRef",
+        "name": "file"
+      },
+      {
+        "path": "app-scaffold/src/main/kotlin/catchup/app/ui/about/CollapsingAboutHeader.kt",
+        "line": 150,
+        "col": 12,
+        "kind": "NamedArg",
+        "name": "modifier"
+      },
+      {
+        "path": "app-scaffold/src/main/kotlin/catchup/app/service/bookmarks/BookmarksScreen.kt",
+        "line": 286,
+        "col": 40,
+        "kind": "MemberAccess",
+        "name": "Default"
+      },
+      {
+        "path": "app-scaffold/src/main/kotlin/catchup/app/data/LinkManager.kt",
+        "line": 190,
+        "col": 59,
+        "kind": "MemberAccess",
+        "name": "Compact"
+      },
+      {
+        "path": "libraries/summarizer/src/main/kotlin/catchup/summarizer/ChatGptApi.kt",
+        "line": 34,
+        "col": 11,
+        "kind": "NamedArg",
+        "name": "generateAdapter"
+      },
+      {
+        "path": "libraries/compose-extensions/src/main/kotlin/catchup/compose/Theme.kt",
+        "line": 209,
+        "col": 14,
+        "kind": "SimpleRef",
+        "name": "surfaceDarkMediumContrast"
+      },
+      {
+        "path": "libraries/compose-extensions/src/main/kotlin/catchup/compose/Wigglable.kt",
+        "line": 34,
+        "col": 25,
+        "kind": "SimpleRef",
+        "name": "new"
+      },
+      {
+        "path": "service-api/src/commonMain/kotlin/catchup/service/api/CatchUpItem.kt",
+        "line": 25,
+        "col": 1,
+        "kind": "AnnotationRef",
+        "name": "Immutable"
+      },
+      {
+        "path": "services/reddit/src/main/kotlin/catchup/service/reddit/RedditService.kt",
+        "line": 109,
+        "col": 9,
+        "kind": "MemberCall",
+        "name": "flatMap"
+      },
+      {
+        "path": "app-scaffold/src/main/kotlin/catchup/app/service/VisualServiceUi.kt",
+        "line": 248,
+        "col": 25,
+        "kind": "MemberCall",
+        "name": "createBitmap"
+      },
+      {
+        "path": "libraries/base-ui/src/main/kotlin/catchup/base/ui/SystemBarColorController.kt",
+        "line": 194,
+        "col": 35,
+        "kind": "TypeRef",
+        "name": "Boolean"
+      },
+      {
+        "path": "app-scaffold/src/main/kotlin/catchup/app/ui/activity/SettingsScreen.kt",
+        "line": 312,
+        "col": 13,
+        "kind": "NamedArg",
+        "name": "key"
+      },
+      {
+        "path": "app-scaffold/src/main/kotlin/catchup/app/ui/activity/OrderServicesScreen.kt",
+        "line": 319,
+        "col": 47,
+        "kind": "MemberAccess",
+        "name": "dp"
+      },
+      {
+        "path": "app-scaffold/src/main/kotlin/catchup/app/ApplicationModule.kt",
+        "line": 198,
+        "col": 5,
+        "kind": "AnnotationRef",
+        "name": "Provides"
+      },
+      {
+        "path": "libraries/gemoji/src/main/kotlin/catchup/gemoji/ProcessLock.kt",
+        "line": 50,
+        "col": 33,
+        "kind": "Call",
+        "name": "getThreadLock"
+      },
+      {
+        "path": "app-scaffold/src/main/kotlin/catchup/app/service/TextServiceUi.kt",
+        "line": 216,
+        "col": 20,
+        "kind": "SimpleRef",
+        "name": "modifier"
+      },
+      {
+        "path": "libraries/tooling/spi-visualizer/src/main/java/catchup/spi/visualizer/BindingGraphVisualizer.java",
+        "line": 282,
+        "col": 10,
+        "kind": "SimpleRef",
+        "name": "dotNode"
+      },
+      {
+        "path": "app-scaffold/src/main/kotlin/catchup/app/data/LumberYard.kt",
+        "line": 311,
+        "col": 4,
+        "kind": "SimpleRef",
+        "name": "logChannel"
+      },
+      {
+        "path": "app-scaffold/src/main/kotlin/catchup/app/ui/about/LicensesScreen.kt",
+        "line": 183,
+        "col": 27,
+        "kind": "SimpleRef",
+        "name": "Modifier"
+      },
+      {
+        "path": "service-api/src/commonMain/kotlin/catchup/service/api/Detail.kt",
+        "line": 47,
+        "col": 26,
+        "kind": "TypeRef",
+        "name": "String"
+      },
+      {
+        "path": "app-scaffold/src/main/kotlin/catchup/app/service/detail/ServiceDetailScreen.kt",
+        "line": 167,
+        "col": 34,
+        "kind": "TypeRef",
+        "name": "State"
+      },
+      {
+        "path": "services/uplabs/src/main/kotlin/catchup/service/uplabs/UplabsService.kt",
+        "line": 168,
+        "col": 7,
+        "kind": "MemberCall",
+        "name": "delegatingCallFactory"
+      },
+      {
+        "path": "app-scaffold/src/debug/kotlin/catchup/app/ui/debug/DebugSettingsScreen.kt",
+        "line": 573,
+        "col": 36,
+        "kind": "TypeRef",
+        "name": "Boolean"
+      },
+      {
+        "path": "services/reddit/src/main/kotlin/catchup/service/reddit/RedditService.kt",
+        "line": 195,
+        "col": 17,
+        "kind": "MemberCall",
+        "name": "newBuilder"
+      },
+      {
+        "path": "app-scaffold/src/main/kotlin/catchup/app/ApplicationModule.kt",
+        "line": 77,
+        "col": 58,
+        "kind": "TypeRef",
+        "name": "Set"
+      },
+      {
+        "path": "libraries/compose-extensions/src/main/kotlin/catchup/compose/DragAndDrop.kt",
+        "line": 176,
+        "col": 29,
+        "kind": "NamedArg",
+        "name": "offset"
+      },
+      {
+        "path": "app-scaffold/src/main/kotlin/catchup/app/home/HomeScreen.kt",
+        "line": 345,
+        "col": 25,
+        "kind": "MemberCall",
+        "name": "isEmpty"
+      },
+      {
+        "path": "app-scaffold/src/debug/kotlin/catchup/app/ui/bugreport/BugReportLens.kt",
+        "line": 186,
+        "col": 54,
+        "kind": "MemberCall",
+        "name": "toMediaTypeOrNull"
+      },
+      {
+        "path": "app-scaffold/src/debug/kotlin/catchup/app/ui/debug/DebugSettingsScreen.kt",
+        "line": 560,
+        "col": 20,
+        "kind": "Call",
+        "name": "update"
+      },
+      {
+        "path": "libraries/compose-extensions/src/main/kotlin/catchup/compose/Type.kt",
+        "line": 54,
+        "col": 4,
+        "kind": "NamedArg",
+        "name": "labelSmall"
+      },
+      {
+        "path": "app-scaffold/src/main/kotlin/catchup/app/ui/activity/BaseSettingsUi.kt",
+        "line": 61,
+        "col": 56,
+        "kind": "TypeRef",
+        "name": "Key"
+      },
+      {
+        "path": "app-scaffold/src/debug/kotlin/catchup/app/ui/bugreport/BugReportLens.kt",
+        "line": 150,
+        "col": 12,
+        "kind": "TypeRef",
+        "name": "Report"
+      },
+      {
+        "path": "app-scaffold/src/main/kotlin/catchup/app/home/HomeScreen.kt",
+        "line": 373,
+        "col": 64,
+        "kind": "SimpleRef",
+        "name": "fraction"
+      },
+      {
+        "path": "libraries/base-ui/src/main/kotlin/catchup/base/ui/ColorUtils.kt",
+        "line": 69,
+        "col": 77,
+        "kind": "TypeRef",
+        "name": "Int"
+      },
+      {
+        "path": "libraries/compose-extensions/src/main/kotlin/catchup/compose/Theme.kt",
+        "line": 281,
+        "col": 18,
+        "kind": "TypeRef",
+        "name": "Boolean"
+      },
+      {
+        "path": "app-scaffold/src/main/kotlin/catchup/app/ui/activity/OrderServicesScreen.kt",
+        "line": 320,
+        "col": 54,
+        "kind": "SimpleRef",
+        "name": "elevation"
+      },
+      {
+        "path": "libraries/gemoji/src/main/kotlin/catchup/gemoji/SQLiteCopyOpenHelper.kt",
+        "line": 172,
+        "col": 45,
+        "kind": "TypeRef",
+        "name": "Int"
+      },
+      {
+        "path": "app-scaffold/src/main/kotlin/catchup/app/ui/activity/OrderServicesScreen.kt",
+        "line": 127,
+        "col": 40,
+        "kind": "TypeRef",
+        "name": "ServiceMeta"
+      },
+      {
+        "path": "services/producthunt/src/main/kotlin/catchup/service/producthunt/ProductHuntService.kt",
+        "line": 119,
+        "col": 58,
+        "kind": "MemberAccess",
+        "name": "node"
+      },
+      {
+        "path": "libraries/compose-extensions/src/main/kotlin/catchup/compose/ConditionalSystemUiColors.kt",
+        "line": 32,
+        "col": 4,
+        "kind": "SimpleRef",
+        "name": "storedStatusBarDarkContent"
+      },
+      {
+        "path": "app-scaffold/src/main/kotlin/catchup/app/service/VisualServiceUi.kt",
+        "line": 238,
+        "col": 39,
+        "kind": "MemberCall",
+        "name": "clearFilters"
+      },
+      {
+        "path": "app-scaffold/src/main/kotlin/catchup/app/data/LinkManager.kt",
+        "line": 73,
+        "col": 22,
+        "kind": "SimpleRef",
+        "name": "activity"
+      },
+      {
+        "path": "services/reddit/src/main/kotlin/catchup/service/reddit/RedditService.kt",
+        "line": 113,
+        "col": 31,
+        "kind": "MemberCall",
+        "name": "let"
+      },
+      {
+        "path": "app-scaffold/src/main/kotlin/catchup/app/home/HomeScreen.kt",
+        "line": 199,
+        "col": 37,
+        "kind": "MemberCall",
+        "name": "orEmpty"
+      },
+      {
+        "path": "services/github/src/main/kotlin/catchup/service/github/GitHubService.kt",
+        "line": 72,
+        "col": 6,
+        "kind": "Call",
+        "name": "fetchByScraping"
+      },
+      {
+        "path": "app-scaffold/src/main/kotlin/catchup/app/ui/activity/OrderServicesScreen.kt",
+        "line": 208,
+        "col": 42,
+        "kind": "TypeRef",
+        "name": "ServiceMeta"
+      },
+      {
+        "path": "service-api/src/commonMain/kotlin/catchup/service/api/DbMapping.kt",
+        "line": 70,
+        "col": 4,
+        "kind": "NamedArg",
+        "name": "contentType"
+      },
+      {
+        "path": "app-scaffold/src/debug/kotlin/catchup/app/ui/debug/DebugSettingsScreen.kt",
+        "line": 643,
+        "col": 11,
+        "kind": "SimpleRef",
+        "name": "Modifier"
+      },
+      {
+        "path": "libraries/gemoji/src/main/kotlin/catchup/gemoji/SQLiteCopyOpenHelper.kt",
+        "line": 130,
+        "col": 34,
+        "kind": "SimpleRef",
+        "name": "intermediateFile"
+      },
+      {
+        "path": "libraries/compose-extensions/src/main/kotlin/catchup/compose/DragAndDrop.kt",
+        "line": 67,
+        "col": 36,
+        "kind": "TypeRef",
+        "name": "Unit"
+      },
+      {
+        "path": "app-scaffold/src/main/kotlin/catchup/app/service/detail/ServiceDetailScreen.kt",
+        "line": 476,
+        "col": 38,
+        "kind": "MemberAccess",
+        "name": "typography"
+      },
+      {
+        "path": "service-api/src/commonMain/kotlin/catchup/service/api/DbMapping.kt",
+        "line": 87,
+        "col": 8,
+        "kind": "Call",
+        "name": "Mark"
+      },
+      {
+        "path": "libraries/util/src/androidMain/kotlin/catchup/util/TimberExt.kt",
+        "line": 62,
+        "col": 33,
+        "kind": "TypeRef",
+        "name": "Throwable"
+      },
+      {
+        "path": "app-scaffold/src/main/kotlin/catchup/app/ApplicationModule.kt",
+        "line": 64,
+        "col": 14,
+        "kind": "AnnotationRef",
+        "name": "Retention"
+      },
+      {
+        "path": "app-scaffold/src/main/kotlin/catchup/app/ui/activity/OrderServicesScreen.kt",
+        "line": 228,
+        "col": 54,
+        "kind": "SimpleRef",
+        "name": "AppScaffoldR"
+      },
+      {
+        "path": "libraries/auth/src/commonMain/kotlin/catchup/auth/TokenStorage.kt",
+        "line": 57,
+        "col": 30,
+        "kind": "MemberAccess",
+        "name": "data"
+      },
+      {
+        "path": "app-scaffold/src/main/kotlin/catchup/app/data/LumberYard.kt",
+        "line": 108,
+        "col": 18,
+        "kind": "MemberCall",
+        "name": "replace"
+      },
+      {
+        "path": "app-scaffold/src/main/kotlin/catchup/app/data/DribbbleResizingInterceptor.kt",
+        "line": 31,
+        "col": 8,
+        "kind": "SimpleRef",
+        "name": "data"
+      },
+      {
+        "path": "app-scaffold/src/main/kotlin/catchup/app/service/bookmarks/BookmarksScreen.kt",
+        "line": 209,
+        "col": 35,
+        "kind": "MemberCall",
+        "name": "topAppBarColors"
+      },
+      {
+        "path": "app-scaffold/src/main/kotlin/catchup/app/home/HomeScreen.kt",
+        "line": 503,
+        "col": 29,
+        "kind": "Call",
+        "name": "remember"
+      },
+      {
+        "path": "app-scaffold/src/main/kotlin/catchup/app/data/DribbbleResizingInterceptor.kt",
+        "line": 32,
+        "col": 8,
+        "kind": "SimpleRef",
+        "name": "data"
+      },
+      {
+        "path": "app-scaffold/src/main/kotlin/catchup/app/service/bookmarks/BookmarksScreen.kt",
+        "line": 150,
+        "col": 30,
+        "kind": "MemberCall",
+        "name": "collectAsLazyPagingItems"
+      },
+      {
+        "path": "app-scaffold/src/main/kotlin/catchup/app/ui/activity/OrderServicesScreen.kt",
+        "line": 307,
+        "col": 57,
+        "kind": "NamedArg",
+        "name": "onMove"
+      },
+      {
+        "path": "app-scaffold/src/debug/kotlin/catchup/app/ui/bugreport/BugReportView.kt",
+        "line": 87,
+        "col": 8,
+        "kind": "SimpleRef",
+        "name": "usernameView"
+      },
+      {
+        "path": "app-scaffold/src/main/kotlin/catchup/app/service/TextServiceUi.kt",
+        "line": 343,
+        "col": 6,
+        "kind": "NamedArg",
+        "name": "horizontalArrangement"
+      },
+      {
+        "path": "services/unsplash/src/main/kotlin/catchup/service/unsplash/UnsplashService.kt",
+        "line": 140,
+        "col": 7,
+        "kind": "MemberCall",
+        "name": "build"
+      },
+      {
+        "path": "services/reddit/src/main/kotlin/catchup/service/reddit/model/RedditObjectFactory.kt",
+        "line": 43,
+        "col": 12,
+        "kind": "SimpleRef",
+        "name": "reader"
+      },
+      {
+        "path": "app-scaffold/src/main/kotlin/catchup/app/ui/activity/OrderServicesScreen.kt",
+        "line": 171,
+        "col": 25,
+        "kind": "SimpleRef",
+        "name": "showConfirmation"
+      },
+      {
+        "path": "app-scaffold/src/main/kotlin/catchup/app/ui/activity/SettingsScreen.kt",
+        "line": 382,
+        "col": 26,
+        "kind": "SimpleRef",
+        "name": "subtitle"
+      },
+      {
+        "path": "app-scaffold/src/main/kotlin/catchup/app/ui/about/ChangelogScreen.kt",
+        "line": 136,
+        "col": 50,
+        "kind": "SimpleRef",
+        "name": "expandedItemIndex"
+      },
+      {
+        "path": "libraries/util/src/androidMain/kotlin/catchup/util/AndroidFrameworkExt.kt",
+        "line": 31,
+        "col": 36,
+        "kind": "SimpleRef",
+        "name": "applicationContext"
+      },
+      {
+        "path": "app-scaffold/src/debug/kotlin/catchup/app/ui/bugreport/BugReportLens.kt",
+        "line": 244,
+        "col": 6,
+        "kind": "Call",
+        "name": "withContext"
+      },
+      {
+        "path": "services/reddit/src/main/kotlin/catchup/service/reddit/RedditService.kt",
+        "line": 66,
+        "col": 7,
+        "kind": "AnnotationRef",
+        "name": "Suppress"
+      },
+      {
+        "path": "libraries/util/src/androidMain/kotlin/catchup/util/ViewExt.kt",
+        "line": 19,
+        "col": 28,
+        "kind": "TypeRef",
+        "name": "Context"
+      },
+      {
+        "path": "app-scaffold/src/debug/kotlin/catchup/app/ui/debug/DebugSettingsScreen.kt",
+        "line": 210,
+        "col": 23,
+        "kind": "MemberCall",
+        "name": "putExtra"
+      },
+      {
+        "path": "libraries/util/src/androidMain/kotlin/catchup/util/TimberExt.kt",
+        "line": 26,
+        "col": 6,
+        "kind": "SimpleRef",
+        "name": "Timber"
+      },
+      {
+        "path": "app-scaffold/src/main/kotlin/catchup/app/service/TextServiceUi.kt",
+        "line": 295,
+        "col": 39,
+        "kind": "MemberCall",
+        "name": "titlecase"
+      },
+      {
+        "path": "app-scaffold/src/main/kotlin/catchup/app/service/VisualServiceUi.kt",
+        "line": 350,
+        "col": 37,
+        "kind": "TypeRef",
+        "name": "LoadState"
+      },
+      {
+        "path": "app-scaffold/src/main/kotlin/catchup/app/changes/ChangelogHelper.kt",
+        "line": 65,
+        "col": 27,
+        "kind": "MemberCall",
+        "name": "edit"
+      },
+      {
+        "path": "service-api/src/commonMain/kotlin/catchup/service/api/Detail.kt",
+        "line": 46,
+        "col": 32,
+        "kind": "TypeRef",
+        "name": "Int"
+      },
+      {
+        "path": "libraries/gemoji/src/main/kotlin/catchup/gemoji/EmojiMarkdownConverter.kt",
+        "line": 58,
+        "col": 12,
+        "kind": "TypeRef",
+        "name": "EmojiMarkdownConverter"
+      },
+      {
+        "path": "libraries/auth/src/commonMain/kotlin/catchup/auth/TokenManager.kt",
+        "line": 87,
+        "col": 19,
+        "kind": "TypeRef",
+        "name": "AuthApi"
+      },
+      {
+        "path": "services/unsplash/src/main/kotlin/catchup/service/unsplash/UnsplashService.kt",
+        "line": 154,
+        "col": 7,
+        "kind": "MemberCall",
+        "name": "build"
+      },
+      {
+        "path": "app-scaffold/src/main/kotlin/catchup/app/service/ActionRow.kt",
+        "line": 38,
+        "col": 26,
+        "kind": "TypeRef",
+        "name": "Unit"
+      },
+      {
+        "path": "services/dribbble/src/main/kotlin/catchup/service/dribbble/DribbbleParser.kt",
+        "line": 69,
+        "col": 18,
+        "kind": "SimpleRef",
+        "name": "ENDPOINT"
+      },
+      {
+        "path": "app-scaffold/src/main/kotlin/catchup/app/ui/about/LicensesScreen.kt",
+        "line": 283,
+        "col": 38,
+        "kind": "MemberCall",
+        "name": "query"
+      },
+      {
+        "path": "libraries/compose-extensions/src/main/kotlin/catchup/compose/Theme.kt",
+        "line": 147,
+        "col": 30,
+        "kind": "SimpleRef",
+        "name": "surfaceContainerHighestLightMediumContrast"
+      },
+      {
+        "path": "libraries/retrofitconverters/src/jvmMain/kotlin/catchup/libraries/retrofitconverters/DecodingConverter.kt",
+        "line": 35,
+        "col": 58,
+        "kind": "SimpleRef",
+        "name": "decoder"
+      },
+      {
+        "path": "bookmarks/src/commonMain/kotlin/catchup/bookmarks/BookmarkRepository.kt",
+        "line": 70,
+        "col": 10,
+        "kind": "MemberCall",
+        "name": "launch"
+      },
+      {
+        "path": "app-scaffold/src/main/kotlin/catchup/app/data/LumberYard.kt",
+        "line": 290,
+        "col": 7,
+        "kind": "MemberCall",
+        "name": "list"
+      },
+      {
+        "path": "libraries/compose-extensions/src/main/kotlin/catchup/compose/DragAndDrop.kt",
+        "line": 67,
+        "col": 28,
+        "kind": "TypeRef",
+        "name": "Int"
+      },
+      {
+        "path": "service-api/src/commonMain/kotlin/catchup/service/api/DbMapping.kt",
+        "line": 51,
+        "col": 34,
+        "kind": "MemberAccess",
+        "name": "formatTextAsCount"
+      },
+      {
+        "path": "service-api/src/commonMain/kotlin/catchup/service/api/DbMapping.kt",
+        "line": 86,
+        "col": 6,
+        "kind": "SimpleRef",
+        "name": "markType"
+      },
+      {
+        "path": "libraries/base-ui/src/main/kotlin/catchup/base/ui/BackPressNavButton.kt",
+        "line": 48,
+        "col": 11,
+        "kind": "MemberAccess",
+        "name": "icon"
+      },
+      {
+        "path": "app-scaffold/src/debug/kotlin/catchup/app/ui/bugreport/BugReportDialog.kt",
+        "line": 37,
+        "col": 14,
+        "kind": "MemberCall",
+        "name": "setBugReportListener"
+      },
+      {
+        "path": "app-scaffold/src/debug/kotlin/catchup/app/ui/debug/LogsList.kt",
+        "line": 117,
+        "col": 6,
+        "kind": "NamedArg",
+        "name": "level"
+      },
+      {
+        "path": "app-scaffold/src/main/kotlin/catchup/app/data/LumberYard.kt",
+        "line": 179,
+        "col": 36,
+        "kind": "MemberAccess",
+        "name": "System"
+      },
+      {
+        "path": "app-scaffold/src/debug/kotlin/catchup/app/ui/bugreport/BugReportLens.kt",
+        "line": 165,
+        "col": 25,
+        "kind": "SimpleRef",
+        "name": "context"
+      },
+      {
+        "path": "app-scaffold/src/main/kotlin/catchup/app/service/ServiceScreen.kt",
+        "line": 179,
+        "col": 32,
+        "kind": "MemberAccess",
+        "name": "detailKey"
+      },
+      {
+        "path": "libraries/compose-extensions/src/main/kotlin/catchup/compose/DisableableContent.kt",
+        "line": 29,
+        "col": 22,
+        "kind": "MemberCall",
+        "name": "provides"
+      },
+      {
+        "path": "app-scaffold/src/main/kotlin/catchup/app/service/detail/DetailRepository.kt",
+        "line": 39,
+        "col": 30,
+        "kind": "TypeRef",
+        "name": "Service"
+      },
+      {
+        "path": "app-scaffold/src/main/kotlin/catchup/app/util/UiUtil.kt",
+        "line": 29,
+        "col": 16,
+        "kind": "NamedArg",
+        "name": "from"
+      },
+      {
+        "path": "libraries/deeplinking/src/main/kotlin/catchup/deeplink/DeepLinkHandler.kt",
+        "line": 86,
+        "col": 71,
+        "kind": "SimpleRef",
+        "name": "it"
+      },
+      {
+        "path": "libraries/util/src/androidMain/kotlin/catchup/util/share/FileSharing.kt",
+        "line": 21,
+        "col": 68,
+        "kind": "TypeRef",
+        "name": "String"
+      },
+      {
+        "path": "libraries/base-ui/src/main/kotlin/catchup/base/ui/NestedScaffold.kt",
+        "line": 53,
+        "col": 42,
+        "kind": "TypeRef",
+        "name": "Unit"
+      },
+      {
+        "path": "libraries/tooling/spi-visualizer/src/main/java/catchup/spi/visualizer/BindingGraphVisualizer.java",
+        "line": 219,
+        "col": 50,
+        "kind": "SimpleRef",
+        "name": "COMPONENT_COLORS"
+      },
+      {
+        "path": "app-scaffold/src/main/kotlin/catchup/app/ui/about/ChangelogScreen.kt",
+        "line": 179,
+        "col": 10,
+        "kind": "Call",
+        "name": "CatchUpItem"
+      },
+      {
+        "path": "app-scaffold/src/main/kotlin/catchup/app/service/bookmarks/BookmarkIconScreen.kt",
+        "line": 38,
+        "col": 1,
+        "kind": "AnnotationRef",
+        "name": "CircuitSerializable"
+      },
+      {
+        "path": "libraries/base-ui/src/main/kotlin/catchup/base/ui/BlurHashDecoder.kt",
+        "line": 155,
+        "col": 63,
+        "kind": "Call",
+        "name": "linearToSrgb"
+      },
+      {
+        "path": "app-scaffold/src/main/kotlin/catchup/app/ui/activity/OrderServicesScreen.kt",
+        "line": 331,
+        "col": 69,
+        "kind": "MemberCall",
+        "name": "padding"
+      },
+      {
+        "path": "app-scaffold/src/debug/kotlin/catchup/app/ui/debug/DebugSettingsScreen.kt",
+        "line": 325,
+        "col": 10,
+        "kind": "Call",
+        "name": "Header"
+      },
+      {
+        "path": "app-scaffold/src/main/kotlin/catchup/app/service/TextServiceUi.kt",
+        "line": 184,
+        "col": 37,
+        "kind": "SimpleRef",
+        "name": "ImageVector"
+      },
+      {
+        "path": "app-scaffold/src/main/kotlin/catchup/app/ui/about/CollapsingAboutHeader.kt",
+        "line": 152,
+        "col": 40,
+        "kind": "SimpleRef",
+        "name": "titleCoordinates"
+      },
+      {
+        "path": "app-scaffold/src/main/kotlin/catchup/app/data/LumberYard.kt",
+        "line": 132,
+        "col": 23,
+        "kind": "SimpleRef",
+        "name": "ChronoField"
+      },
+      {
+        "path": "libraries/gemoji/src/main/kotlin/catchup/gemoji/SQLiteCopyOpenHelper.kt",
+        "line": 141,
+        "col": 12,
+        "kind": "Call",
+        "name": "IOException"
+      },
+      {
+        "path": "app-scaffold/src/main/kotlin/catchup/app/ui/about/CollapsingAboutHeader.kt",
+        "line": 128,
+        "col": 46,
+        "kind": "MemberAccess",
+        "name": "current"
+      },
+      {
+        "path": "benchmark/src/main/java/catchup/benchmark/StartupBenchmark.kt",
+        "line": 30,
+        "col": 18,
+        "kind": "MemberCall",
+        "name": "measureRepeated"
+      },
+      {
+        "path": "libraries/base-ui/src/main/kotlin/catchup/base/ui/BlurHashDecoder.kt",
+        "line": 179,
+        "col": 14,
+        "kind": "TypeRef",
+        "name": "DoubleArray"
+      },
+      {
+        "path": "app-scaffold/src/debug/kotlin/catchup/app/ui/debug/DebugRootContent.kt",
+        "line": 55,
+        "col": 8,
+        "kind": "SimpleRef",
+        "name": "LayoutDirection"
+      },
+      {
+        "path": "app-scaffold/src/debug/kotlin/catchup/app/DebugApplicationModule.kt",
+        "line": 128,
+        "col": 58,
+        "kind": "SimpleRef",
+        "name": "Timber"
+      },
+      {
+        "path": "app-scaffold/src/main/kotlin/catchup/app/data/LumberYard.kt",
+        "line": 180,
+        "col": 45,
+        "kind": "MemberCall",
+        "name": "currentSystemDefault"
+      },
+      {
+        "path": "app-scaffold/src/main/kotlin/catchup/app/service/TextServiceUi.kt",
+        "line": 283,
+        "col": 10,
+        "kind": "Call",
+        "name": "Text"
+      },
+      {
+        "path": "libraries/auth/src/commonMain/kotlin/catchup/auth/TokenManager.kt",
+        "line": 34,
+        "col": 21,
+        "kind": "TypeRef",
+        "name": "TokenStorage"
+      },
+      {
+        "path": "app-scaffold/src/main/kotlin/catchup/app/service/ServiceScreen.kt",
+        "line": 198,
+        "col": 38,
+        "kind": "MemberAccess",
+        "name": "imageInfo"
+      },
+      {
+        "path": "services/github/src/main/kotlin/catchup/service/github/GitHubApi.kt",
+        "line": 31,
+        "col": 3,
+        "kind": "AnnotationRef",
+        "name": "Suppress"
+      },
+      {
+        "path": "app-scaffold/src/debug/kotlin/catchup/app/DebugApplicationModule.kt",
+        "line": 98,
+        "col": 49,
+        "kind": "TypeRef",
+        "name": "Activity"
+      },
+      {
+        "path": "app-scaffold/src/main/kotlin/catchup/app/ui/activity/OrderServicesScreen.kt",
+        "line": 257,
+        "col": 12,
+        "kind": "NamedArg",
+        "name": "content"
+      },
+      {
+        "path": "app-scaffold/src/main/kotlin/catchup/app/ui/activity/MainActivity.kt",
+        "line": 73,
+        "col": 47,
+        "kind": "Call",
+        "name": "binding"
+      },
+      {
+        "path": "app-scaffold/src/main/kotlin/catchup/app/service/detail/ServiceDetailScreen.kt",
+        "line": 297,
+        "col": 16,
+        "kind": "SimpleRef",
+        "name": "scrolled"
+      },
+      {
+        "path": "libraries/tooling/spi-visualizer/src/main/java/catchup/spi/visualizer/BindingGraphVisualizer.java",
+        "line": 145,
+        "col": 13,
+        "kind": "SimpleRef",
+        "name": "level"
+      },
+      {
+        "path": "app-scaffold/src/main/kotlin/catchup/app/ui/about/LicensesScreen.kt",
+        "line": 357,
+        "col": 12,
+        "kind": "Call",
+        "name": "add"
+      },
+      {
+        "path": "app-scaffold/src/main/kotlin/catchup/app/util/customtabs/CustomTabsHelper.kt",
+        "line": 63,
+        "col": 39,
+        "kind": "Call",
+        "name": "ArrayList"
+      },
+      {
+        "path": "app-scaffold/src/main/kotlin/catchup/app/ui/activity/OrderServicesScreen.kt",
+        "line": 136,
+        "col": 3,
+        "kind": "AnnotationRef",
+        "name": "Composable"
+      },
+      {
+        "path": "app-scaffold/src/debug/kotlin/catchup/app/ui/bugreport/BugReportDialog.kt",
+        "line": 41,
+        "col": 56,
+        "kind": "TypeRef",
+        "name": "DialogInterface"
+      },
+      {
+        "path": "app-scaffold/src/main/kotlin/catchup/app/service/CircuitModule.kt",
+        "line": 48,
+        "col": 26,
+        "kind": "TypeRef",
+        "name": "Set"
+      },
+      {
+        "path": "services/reddit/src/main/kotlin/catchup/service/reddit/RedditService.kt",
+        "line": 181,
+        "col": 3,
+        "kind": "AnnotationRef",
+        "name": "InternalApi"
+      },
+      {
+        "path": "services/uplabs/src/main/kotlin/catchup/service/uplabs/UplabsService.kt",
+        "line": 163,
+        "col": 24,
+        "kind": "TypeRef",
+        "name": "Moshi"
+      },
+      {
+        "path": "services/slashdot/src/main/kotlin/catchup/service/slashdot/Feed.kt",
+        "line": 19,
+        "col": 1,
+        "kind": "AnnotationRef",
+        "name": "Serializable"
+      },
+      {
+        "path": "app-scaffold/src/debug/kotlin/catchup/app/ui/debug/DebugSettingsScreen.kt",
+        "line": 458,
+        "col": 37,
+        "kind": "SimpleRef",
+        "name": "typedElement"
+      },
+      {
+        "path": "app-scaffold/src/debug/kotlin/catchup/app/data/StubChangelogRepository.kt",
+        "line": 26,
+        "col": 1,
+        "kind": "AnnotationRef",
+        "name": "ContributesBinding"
+      },
+      {
+        "path": "services/hackernews/src/main/kotlin/catchup/service/hackernews/HackerNewsService.kt",
+        "line": 162,
+        "col": 3,
+        "kind": "AnnotationRef",
+        "name": "IntoMap"
+      },
+      {
+        "path": "app-scaffold/src/debug/kotlin/catchup/app/ui/debug/DebugSettingsScreen.kt",
+        "line": 165,
+        "col": 44,
+        "kind": "MemberAccess",
+        "name": "animationSpeed"
+      },
+      {
+        "path": "libraries/base-ui/src/main/kotlin/catchup/base/ui/EventSinks.kt",
+        "line": 24,
+        "col": 43,
+        "kind": "TypeRef",
+        "name": "UiEvent"
+      },
+      {
+        "path": "libraries/compose-extensions/src/main/kotlin/catchup/compose/Theme.kt",
+        "line": 184,
+        "col": 4,
+        "kind": "NamedArg",
+        "name": "surfaceContainer"
+      },
+      {
+        "path": "app-scaffold/src/main/kotlin/catchup/app/ui/activity/FlickToDismiss.kt",
+        "line": 131,
+        "col": 32,
+        "kind": "Call",
+        "name": "DraggableState"
+      },
+      {
+        "path": "app-scaffold/src/main/kotlin/catchup/app/service/detail/DetailRepository.kt",
+        "line": 49,
+        "col": 23,
+        "kind": "Call",
+        "name": "loadDetailParallel"
+      },
+      {
+        "path": "libraries/util/src/jvmTest/kotlin/catchup/util/io/ParameterizedOkioAtomicFileTests.kt",
+        "line": 86,
+        "col": 25,
+        "kind": "MemberCall",
+        "name": "failWrite"
+      },
+      {
+        "path": "app-scaffold/src/main/kotlin/catchup/app/ui/activity/ImageViewerScreen.kt",
+        "line": 123,
+        "col": 3,
+        "kind": "AnnotationRef",
+        "name": "CircuitInject"
+      },
+      {
+        "path": "app-scaffold/src/main/kotlin/catchup/app/service/TextServiceUi.kt",
+        "line": 417,
+        "col": 12,
+        "kind": "NamedArg",
+        "name": "id"
+      },
+      {
+        "path": "app-scaffold/src/main/kotlin/catchup/app/ui/activity/FlickToDismiss.kt",
+        "line": 100,
+        "col": 24,
+        "kind": "MemberAccess",
+        "name": "value"
+      },
+      {
+        "path": "app-scaffold/src/main/kotlin/catchup/app/home/HomeScreen.kt",
+        "line": 434,
+        "col": 44,
+        "kind": "NamedArg",
+        "name": "shouldWiggle"
+      },
+      {
+        "path": "app-scaffold/src/main/kotlin/catchup/app/ui/activity/SettingsScreen.kt",
+        "line": 393,
+        "col": 32,
+        "kind": "TypeRef",
+        "name": "Unit"
+      },
+      {
+        "path": "app-scaffold/src/debug/kotlin/catchup/app/ui/debug/DebugSettingsScreen.kt",
+        "line": 547,
+        "col": 32,
+        "kind": "NamedArg",
+        "name": "expanded"
+      },
+      {
+        "path": "services/hackernews/src/main/kotlin/catchup/service/hackernews/model/HackerNewsStory.kt",
+        "line": 111,
+        "col": 13,
+        "kind": "SimpleRef",
+        "name": "dataSnapshot"
+      },
+      {
+        "path": "libraries/util/src/androidMain/kotlin/catchup/util/TimberExt.kt",
+        "line": 47,
+        "col": 58,
+        "kind": "TypeRef",
+        "name": "String"
+      },
+      {
+        "path": "app-scaffold/src/main/kotlin/catchup/app/service/bookmarks/BookmarksScreen.kt",
+        "line": 145,
+        "col": 67,
+        "kind": "MemberCall",
+        "name": "bookmarksQuery"
+      },
+      {
+        "path": "app-scaffold/src/main/kotlin/catchup/app/ui/activity/SettingsScreen.kt",
+        "line": 280,
+        "col": 20,
+        "kind": "Call",
+        "name": "stringResource"
+      },
+      {
+        "path": "app-scaffold/src/main/kotlin/catchup/app/ApplicationModule.kt",
+        "line": 216,
+        "col": 11,
+        "kind": "SimpleRef",
+        "name": "dataMode"
+      },
+      {
+        "path": "app-scaffold/src/main/kotlin/catchup/app/service/ServiceScreen.kt",
+        "line": 177,
+        "col": 34,
+        "kind": "MemberAccess",
+        "name": "item"
+      },
+      {
+        "path": "libraries/base-ui/src/main/kotlin/catchup/base/ui/HazeScaffold.kt",
+        "line": 66,
+        "col": 20,
+        "kind": "Call",
+        "name": "topBar"
+      },
+      {
+        "path": "app-scaffold/src/main/kotlin/catchup/app/data/DataModule.kt",
+        "line": 96,
+        "col": 21,
+        "kind": "MemberAccess",
+        "name": "ADAPTER_FACTORY"
+      },
+      {
+        "path": "libraries/compose-extensions/src/main/kotlin/catchup/compose/Theme.kt",
+        "line": 102,
+        "col": 4,
+        "kind": "NamedArg",
+        "name": "surfaceDim"
+      },
+      {
+        "path": "app-scaffold/src/main/kotlin/catchup/app/home/HomeScreen.kt",
+        "line": 375,
+        "col": 62,
+        "kind": "SimpleRef",
+        "name": "scrimColor"
+      },
+      {
+        "path": "libraries/flowbinding/src/main/kotlin/catchup/flowbinding/ContextFlowExt.kt",
+        "line": 36,
+        "col": 49,
+        "kind": "Call",
+        "name": "registerReceiver"
+      },
+      {
+        "path": "libraries/gemoji/generator/src/main/kotlin/catchup/gemoji/generator/main.kt",
+        "line": 72,
+        "col": 4,
+        "kind": "Call",
+        "name": "echo"
+      },
+      {
+        "path": "app-scaffold/src/debug/kotlin/catchup/app/DebugApplicationModule.kt",
+        "line": 166,
+        "col": 3,
+        "kind": "AnnotationRef",
+        "name": "Provides"
+      },
+      {
+        "path": "services/github/src/main/kotlin/catchup/service/github/GitHubTrendingParser.kt",
+        "line": 103,
+        "col": 14,
+        "kind": "SimpleRef",
+        "name": "stars"
+      },
+      {
+        "path": "app-scaffold/src/main/kotlin/catchup/app/service/TextServiceUi.kt",
+        "line": 401,
+        "col": 10,
+        "kind": "Call",
+        "name": "ErrorItem"
+      },
+      {
+        "path": "libraries/util/src/commonMain/kotlin/catchup/util/StringExt.kt",
+        "line": 22,
+        "col": 48,
+        "kind": "TypeRef",
+        "name": "Unit"
+      },
+      {
+        "path": "app-scaffold/src/main/kotlin/catchup/app/service/detail/ServiceDetailScreen.kt",
+        "line": 583,
+        "col": 16,
+        "kind": "SimpleRef",
+        "name": "MaterialTheme"
+      },
+      {
+        "path": "app-scaffold/src/main/kotlin/catchup/app/service/bookmarks/BookmarksScreen.kt",
+        "line": 175,
+        "col": 39,
+        "kind": "SimpleRef",
+        "name": "path"
+      },
+      {
+        "path": "app-scaffold/src/main/kotlin/catchup/app/ui/activity/SettingsScreen.kt",
+        "line": 251,
+        "col": 6,
+        "kind": "NamedArg",
+        "name": "containerColor"
+      },
+      {
+        "path": "services/reddit/src/main/kotlin/catchup/service/reddit/model/RedditObject.kt",
+        "line": 34,
+        "col": 13,
+        "kind": "TypeRef",
+        "name": "Int"
+      },
+      {
+        "path": "bookmarks/src/commonMain/kotlin/catchup/bookmarks/BookmarkRepository.kt",
+        "line": 135,
+        "col": 37,
+        "kind": "TypeRef",
+        "name": "Listener"
+      },
+      {
+        "path": "app-scaffold/src/debug/kotlin/catchup/app/ui/debug/DebugSettingsScreen.kt",
+        "line": 598,
+        "col": 33,
+        "kind": "TypeRef",
+        "name": "Unit"
+      },
+      {
+        "path": "app-scaffold/src/main/kotlin/catchup/app/home/HomeList.kt",
+        "line": 72,
+        "col": 40,
+        "kind": "MemberAccess",
+        "name": "icon"
+      },
+      {
+        "path": "app-scaffold/src/main/kotlin/catchup/app/home/HomeList.kt",
+        "line": 63,
+        "col": 14,
+        "kind": "SimpleRef",
+        "name": "state"
+      },
+      {
+        "path": "services/uplabs/src/main/kotlin/catchup/service/uplabs/UplabsApi.kt",
+        "line": 28,
+        "col": 10,
+        "kind": "TypeRef",
+        "name": "UplabsImage"
+      },
+      {
+        "path": "services/producthunt/src/main/kotlin/catchup/service/producthunt/ProductHuntService.kt",
+        "line": 257,
+        "col": 46,
+        "kind": "SimpleRef",
+        "name": "authInterceptor"
+      },
+      {
+        "path": "app-scaffold/src/main/kotlin/catchup/app/data/LumberYard.kt",
+        "line": 137,
+        "col": 11,
+        "kind": "MemberCall",
+        "name": "appendFraction"
+      },
+      {
+        "path": "app-scaffold/src/main/kotlin/catchup/app/data/LumberYard.kt",
+        "line": 322,
+        "col": 23,
+        "kind": "TypeRef",
+        "name": "Timber"
+      },
+      {
+        "path": "services/dribbble/src/main/kotlin/catchup/service/dribbble/DribbbleService.kt",
+        "line": 72,
+        "col": 14,
+        "kind": "NamedArg",
+        "name": "url"
+      },
+      {
+        "path": "services/reddit/src/main/kotlin/catchup/service/reddit/model/RedditObjectFactory.kt",
+        "line": 43,
+        "col": 19,
+        "kind": "MemberCall",
+        "name": "skipValue"
+      },
+      {
+        "path": "app-scaffold/src/main/kotlin/catchup/app/service/TextServiceUi.kt",
+        "line": 351,
+        "col": 45,
+        "kind": "MemberAccess",
+        "name": "labelSmall"
+      },
+      {
+        "path": "app-scaffold/src/main/kotlin/catchup/app/service/bookmarks/BookmarksScreen.kt",
+        "line": 236,
+        "col": 12,
+        "kind": "SimpleRef",
+        "name": "state"
+      },
+      {
+        "path": "app-scaffold/src/main/kotlin/catchup/app/service/CircuitModule.kt",
+        "line": 67,
+        "col": 21,
+        "kind": "MemberCall",
+        "name": "background"
+      },
+      {
+        "path": "libraries/base-ui/src/main/kotlin/catchup/base/ui/ContextExt.kt",
+        "line": 31,
+        "col": 8,
+        "kind": "NamedArg",
+        "name": "name"
+      },
+      {
+        "path": "app-scaffold/src/main/kotlin/catchup/app/home/HomeScreen.kt",
+        "line": 185,
+        "col": 68,
+        "kind": "MemberCall",
+        "name": "collectAsState"
+      },
+      {
+        "path": "libraries/util/src/jvmTest/kotlin/catchup/util/io/ParameterizedOkioAtomicFileTests.kt",
+        "line": 109,
+        "col": 31,
+        "kind": "TypeRef",
+        "name": "Path"
+      },
+      {
+        "path": "app-scaffold/src/main/kotlin/catchup/app/ApplicationModule.kt",
+        "line": 144,
+        "col": 17,
+        "kind": "SimpleRef",
+        "name": "imageLoader"
+      },
+      {
+        "path": "libraries/compose-extensions/src/main/kotlin/catchup/compose/DragAndDrop.kt",
+        "line": 95,
+        "col": 31,
+        "kind": "MemberAccess",
+        "name": "index"
+      },
+      {
+        "path": "app-scaffold/src/main/kotlin/catchup/app/service/detail/ServiceDetailScreen.kt",
+        "line": 242,
+        "col": 14,
+        "kind": "Call",
+        "name": "ImageViewerScreen"
+      },
+      {
+        "path": "app-scaffold/src/test/kotlin/catchup/app/data/DiskLumberYardTest.kt",
+        "line": 52,
+        "col": 8,
+        "kind": "NamedArg",
+        "name": "flushInterval"
+      },
+      {
+        "path": "app-scaffold/src/main/kotlin/catchup/app/service/ServiceUiCommon.kt",
+        "line": 98,
+        "col": 18,
+        "kind": "Call",
+        "name": "longClickFunction"
+      },
+      {
+        "path": "app-scaffold/src/main/kotlin/catchup/app/CatchUpPreferences.kt",
+        "line": 150,
+        "col": 6,
+        "kind": "SimpleRef",
+        "name": "DataMode"
+      },
+      {
+        "path": "libraries/base-ui/src/main/kotlin/catchup/base/ui/ColorUtils.kt",
+        "line": 40,
+        "col": 50,
+        "kind": "SimpleRef",
+        "name": "ColorUtils"
+      },
+      {
+        "path": "app-scaffold/src/main/kotlin/catchup/app/service/detail/ServiceDetailScreen.kt",
+        "line": 566,
+        "col": 9,
+        "kind": "SimpleRef",
+        "name": "modifier"
+      },
+      {
+        "path": "app-scaffold/src/debug/kotlin/catchup/app/DebugApplicationModule.kt",
+        "line": 54,
+        "col": 64,
+        "kind": "SimpleRef",
+        "name": "appConfig"
+      },
+      {
+        "path": "app-scaffold/src/main/kotlin/catchup/app/data/LinkManager.kt",
+        "line": 147,
+        "col": 8,
+        "kind": "SimpleRef",
+        "name": "context"
+      },
+      {
+        "path": "libraries/base-ui/src/main/kotlin/catchup/base/ui/BlurHashDecoder.kt",
+        "line": 147,
+        "col": 57,
+        "kind": "SimpleRef",
+        "name": "numCompY"
+      },
+      {
+        "path": "app-scaffold/src/main/kotlin/catchup/app/service/TextServiceUi.kt",
+        "line": 316,
+        "col": 16,
+        "kind": "SimpleRef",
+        "name": "millis"
+      },
+      {
+        "path": "libraries/tooling/spi-visualizer/src/main/java/catchup/spi/visualizer/BindingGraphVisualizer.java",
+        "line": 133,
+        "col": 4,
+        "kind": "TypeRef",
+        "name": "DotGraph"
+      },
+      {
+        "path": "services/unsplash/src/main/kotlin/catchup/service/unsplash/UnsplashService.kt",
+        "line": 146,
+        "col": 5,
+        "kind": "AnnotationRef",
+        "name": "InternalApi"
+      },
+      {
+        "path": "libraries/base-ui/src/main/kotlin/catchup/base/ui/NestedScaffold.kt",
+        "line": 55,
+        "col": 40,
+        "kind": "MemberAccess",
+        "name": "colorScheme"
+      },
+      {
+        "path": "services/producthunt/src/main/kotlin/catchup/service/producthunt/ProductHuntService.kt",
+        "line": 83,
+        "col": 12,
+        "kind": "NamedArg",
+        "name": "after"
+      },
+      {
+        "path": "libraries/kotlinutil/src/commonMain/kotlin/catchup/util/kotlin/LruCache.kt",
+        "line": 43,
+        "col": 62,
+        "kind": "SimpleRef",
+        "name": "None"
+      },
+      {
+        "path": "app-scaffold/src/main/kotlin/catchup/app/util/customtabs/CustomTabActivityHelper.kt",
+        "line": 83,
+        "col": 22,
+        "kind": "SimpleRef",
+        "name": "CustomTabsHelper"
+      },
+      {
+        "path": "app-scaffold/src/main/kotlin/catchup/app/home/HomeScreen.kt",
+        "line": 196,
+        "col": 23,
+        "kind": "SimpleRef",
+        "name": "it"
+      },
+      {
+        "path": "app-scaffold/src/main/kotlin/catchup/app/service/TextServiceUi.kt",
+        "line": 293,
+        "col": 10,
+        "kind": "NamedArg",
+        "name": "text"
+      },
+      {
+        "path": "services/slashdot/src/main/kotlin/catchup/service/slashdot/SlashdotService.kt",
+        "line": 73,
+        "col": 35,
+        "kind": "NamedArg",
+        "name": "count"
+      },
+      {
+        "path": "app-scaffold/src/main/kotlin/catchup/app/ui/about/LicensesScreen.kt",
+        "line": 304,
+        "col": 45,
+        "kind": "SimpleRef",
+        "name": "id"
+      },
+      {
+        "path": "libraries/compose-extensions/src/main/kotlin/catchup/compose/Color.kt",
+        "line": 28,
+        "col": 29,
+        "kind": "Call",
+        "name": "Color"
+      },
+      {
+        "path": "app-scaffold/src/main/kotlin/catchup/app/ui/activity/SettingsScreen.kt",
+        "line": 357,
+        "col": 39,
+        "kind": "TypeRef",
+        "name": "String"
+      },
+      {
+        "path": "app-scaffold/src/main/kotlin/catchup/app/ui/about/LicensesScreen.kt",
+        "line": 337,
+        "col": 19,
+        "kind": "MemberAccess",
+        "name": "first"
+      },
+      {
+        "path": "app-scaffold/src/debug/kotlin/catchup/app/ui/debug/DebugSettingsScreen.kt",
+        "line": 516,
+        "col": 7,
+        "kind": "AnnotationRef",
+        "name": "OptIn"
+      },
+      {
+        "path": "libraries/compose-extensions/src/main/kotlin/catchup/compose/Type.kt",
+        "line": 54,
+        "col": 17,
+        "kind": "SimpleRef",
+        "name": "baseline"
+      },
+      {
+        "path": "services/hackernews/src/main/kotlin/catchup/service/hackernews/HackerNewsService.kt",
+        "line": 100,
+        "col": 29,
+        "kind": "TypeRef",
+        "name": "Long"
+      },
+      {
+        "path": "app-scaffold/src/main/kotlin/catchup/app/data/LinkManager.kt",
+        "line": 142,
+        "col": 33,
+        "kind": "MemberAccess",
+        "name": "host"
+      },
+      {
+        "path": "app-scaffold/src/main/kotlin/catchup/app/service/bookmarks/BookmarksScreen.kt",
+        "line": 201,
+        "col": 54,
+        "kind": "TypeRef",
+        "name": "Modifier"
+      },
+      {
+        "path": "libraries/util/src/androidMain/kotlin/catchup/util/ViewExt.kt",
+        "line": 39,
+        "col": 27,
+        "kind": "SimpleRef",
+        "name": "Configuration"
+      },
+      {
+        "path": "app-scaffold/src/debug/kotlin/catchup/app/data/StubLicensesRepository.kt",
+        "line": 31,
+        "col": 29,
+        "kind": "TypeRef",
+        "name": "LicensesRepositoryImpl"
+      },
+      {
+        "path": "app-scaffold/src/debug/kotlin/catchup/app/ui/debug/DebugSettingsScreen.kt",
+        "line": 476,
+        "col": 10,
+        "kind": "Call",
+        "name": "rememberBooleanSettingState"
+      },
+      {
+        "path": "app-scaffold/src/main/kotlin/catchup/app/ui/activity/SettingsScreen.kt",
+        "line": 435,
+        "col": 6,
+        "kind": "Call",
+        "name": "Text"
+      },
+      {
+        "path": "app-scaffold/src/main/kotlin/catchup/app/home/HomeScreen.kt",
+        "line": 569,
+        "col": 75,
+        "kind": "TypeRef",
+        "name": "Unit"
+      },
+      {
+        "path": "libraries/util/src/jvmTest/kotlin/catchup/util/io/ParameterizedOkioAtomicFileTests.kt",
+        "line": 163,
+        "col": 59,
+        "kind": "SimpleRef",
+        "name": "NEW_BYTES"
+      },
+      {
+        "path": "app-scaffold/src/main/kotlin/catchup/app/util/MarkdownDSL.kt",
+        "line": 86,
+        "col": 36,
+        "kind": "Call",
+        "name": "initTag"
+      },
+      {
+        "path": "app-scaffold/src/main/kotlin/catchup/app/service/ServiceScreen.kt",
+        "line": 332,
+        "col": 28,
+        "kind": "MemberCall",
+        "name": "align"
+      },
+      {
+        "path": "app-scaffold/src/main/kotlin/catchup/app/service/bookmarks/BookmarksScreen.kt",
+        "line": 251,
+        "col": 74,
+        "kind": "SimpleRef",
+        "name": "item"
+      },
+      {
+        "path": "libraries/util/src/jvmTest/kotlin/catchup/util/io/ParameterizedOkioAtomicFileTests.kt",
+        "line": 179,
+        "col": 43,
+        "kind": "Call",
+        "name": "Parameters"
+      },
+      {
+        "path": "app-scaffold/src/main/kotlin/catchup/app/home/HomeScreen.kt",
+        "line": 254,
+        "col": 24,
+        "kind": "SimpleRef",
+        "name": "LocalDisplayFeatures"
+      },
+      {
+        "path": "libraries/tooling/spi-visualizer/src/main/java/catchup/spi/visualizer/BindingGraphVisualizer.java",
+        "line": 293,
+        "col": 15,
+        "kind": "SimpleRef",
+        "name": "String"
+      },
+      {
+        "path": "app-scaffold/src/main/kotlin/catchup/app/ui/activity/ImageViewerScreen.kt",
+        "line": 169,
+        "col": 34,
+        "kind": "MemberCall",
+        "name": "systemBars"
+      },
+      {
+        "path": "libraries/compose-extensions/src/main/kotlin/catchup/compose/Theme.kt",
+        "line": 124,
+        "col": 4,
+        "kind": "NamedArg",
+        "name": "onTertiaryContainer"
+      },
+      {
+        "path": "app-scaffold/src/main/kotlin/catchup/app/di/CatchUpAppComponentFactory.kt",
+        "line": 32,
+        "col": 15,
+        "kind": "TypeRef",
+        "name": "Map"
+      },
+      {
+        "path": "libraries/base-ui/src/main/kotlin/catchup/base/ui/BlurHashDecoder.kt",
+        "line": 158,
+        "col": 43,
+        "kind": "SimpleRef",
+        "name": "width"
+      },
+      {
+        "path": "services/unsplash/src/main/kotlin/catchup/service/unsplash/model/UnsplashModels.kt",
+        "line": 54,
+        "col": 42,
+        "kind": "TypeRef",
+        "name": "String"
+      },
+      {
+        "path": "libraries/compose-extensions/src/main/kotlin/catchup/compose/RecomposeHighligher.kt",
+        "line": 90,
+        "col": 26,
+        "kind": "MemberCall",
+        "name": "copy"
+      },
+      {
+        "path": "app-scaffold/src/main/kotlin/catchup/app/home/HomeScreen.kt",
+        "line": 325,
+        "col": 6,
+        "kind": "NamedArg",
+        "name": "strategy"
+      },
+      {
+        "path": "libraries/unfurler/src/jvmMain/kotlin/catchup/unfurler/UnfurlerRepository.kt",
+        "line": 88,
+        "col": 22,
+        "kind": "SimpleRef",
+        "name": "unfurlResult"
+      },
+      {
+        "path": "app-scaffold/src/main/kotlin/catchup/app/ui/activity/SettingsScreen.kt",
+        "line": 403,
+        "col": 9,
+        "kind": "MemberCall",
+        "name": "toggleable"
+      },
+      {
+        "path": "app-scaffold/src/debug/kotlin/catchup/app/ui/bugreport/BugReportLens.kt",
+        "line": 169,
+        "col": 50,
+        "kind": "MemberAccess",
+        "name": "color"
+      },
+      {
+        "path": "services/producthunt/src/main/kotlin/catchup/service/producthunt/ProductHuntService.kt",
+        "line": 179,
+        "col": 11,
+        "kind": "MemberCall",
+        "name": "toImmutableList"
+      },
+      {
+        "path": "libraries/gemoji/generator/src/main/kotlin/catchup/gemoji/generator/main.kt",
+        "line": 83,
+        "col": 4,
+        "kind": "Call",
+        "name": "assertAlias"
+      },
+      {
+        "path": "libraries/util/src/androidMain/kotlin/catchup/util/io/OkioAtomicFile.android.kt",
+        "line": 22,
+        "col": 2,
+        "kind": "SimpleRef",
+        "name": "Files"
+      },
+      {
+        "path": "app-scaffold/src/main/kotlin/catchup/app/service/VisualServiceUi.kt",
+        "line": 268,
+        "col": 46,
+        "kind": "SimpleRef",
+        "name": "Color"
+      },
+      {
+        "path": "libraries/util/src/androidMain/kotlin/catchup/util/SdkVersionsExt.kt",
+        "line": 23,
+        "col": 1,
+        "kind": "AnnotationRef",
+        "name": "PublishedApi"
+      },
+      {
+        "path": "libraries/gemoji/src/main/kotlin/catchup/gemoji/SQLiteCopyOpenHelper.kt",
+        "line": 52,
+        "col": 8,
+        "kind": "Call",
+        "name": "verifyDatabaseFile"
+      },
+      {
+        "path": "app-scaffold/src/main/kotlin/catchup/app/service/bookmarks/BookmarksScreen.kt",
+        "line": 289,
+        "col": 20,
+        "kind": "NamedArg",
+        "name": "tint"
+      },
+      {
+        "path": "libraries/base-ui/src/main/kotlin/catchup/base/ui/RootContent.kt",
+        "line": 29,
+        "col": 10,
+        "kind": "SimpleRef",
+        "name": "AppScope"
+      },
+      {
+        "path": "app-scaffold/src/main/kotlin/catchup/app/ui/about/CollapsingAboutHeader.kt",
+        "line": 173,
+        "col": 16,
+        "kind": "Call",
+        "name": "append"
+      },
+      {
+        "path": "app-scaffold/src/main/kotlin/catchup/app/ui/activity/ImageViewerScreen.kt",
+        "line": 146,
+        "col": 56,
+        "kind": "SimpleRef",
+        "name": "accentColor"
+      },
+      {
+        "path": "app-scaffold/src/main/kotlin/catchup/app/home/HomeScreen.kt",
+        "line": 539,
+        "col": 11,
+        "kind": "TypeRef",
+        "name": "Boolean"
+      },
+      {
+        "path": "app-scaffold/src/main/kotlin/catchup/app/home/HomeScreen.kt",
+        "line": 390,
+        "col": 25,
+        "kind": "SimpleRef",
+        "name": "position"
+      },
+      {
+        "path": "app-scaffold/src/main/kotlin/catchup/app/service/ServiceScreen.kt",
+        "line": 370,
+        "col": 27,
+        "kind": "SimpleRef",
+        "name": "TextAlign"
+      },
+      {
+        "path": "app-scaffold/src/main/kotlin/catchup/app/service/TextServiceUi.kt",
+        "line": 338,
+        "col": 44,
+        "kind": "MemberAccess",
+        "name": "onSurface"
+      },
+      {
+        "path": "libraries/unfurler/src/jvmMain/kotlin/catchup/unfurler/UnfurlerRepository.kt",
+        "line": 29,
+        "col": 10,
+        "kind": "SimpleRef",
+        "name": "AppScope"
+      },
+      {
+        "path": "services/reddit/src/main/kotlin/catchup/service/reddit/RedditService.kt",
+        "line": 115,
+        "col": 76,
+        "kind": "MemberCall",
+        "name": "forEach"
+      },
+      {
+        "path": "app-scaffold/src/main/kotlin/catchup/app/service/detail/ServiceDetailScreen.kt",
+        "line": 445,
+        "col": 20,
+        "kind": "SimpleRef",
+        "name": "comment"
+      },
+      {
+        "path": "libraries/util/src/jvmTest/kotlin/catchup/util/io/BasicOkioAtomicFileTest.kt",
+        "line": 49,
+        "col": 4,
+        "kind": "SimpleRef",
+        "name": "file"
+      },
+      {
+        "path": "services/github/src/main/kotlin/catchup/service/github/GitHubService.kt",
+        "line": 109,
+        "col": 44,
+        "kind": "TypeRef",
+        "name": "DataRequest"
+      },
+      {
+        "path": "libraries/base-ui/src/main/kotlin/catchup/base/ui/BlurHashDecoder.kt",
+        "line": 137,
+        "col": 52,
+        "kind": "MemberCall",
+        "name": "containsKey"
+      },
+      {
+        "path": "libraries/base-ui/src/main/kotlin/catchup/base/ui/PaletteExt.kt",
+        "line": 35,
+        "col": 35,
+        "kind": "SimpleRef",
+        "name": "darkAlpha"
+      },
+      {
+        "path": "benchmark/src/main/java/catchup/benchmark/StartupBenchmark.kt",
+        "line": 28,
+        "col": 3,
+        "kind": "AnnotationRef",
+        "name": "Test"
+      },
+      {
+        "path": "app-scaffold/src/test/kotlin/catchup/app/data/DiskLumberYardTest.kt",
+        "line": 64,
+        "col": 32,
+        "kind": "SimpleRef",
+        "name": "flushInterval"
+      },
+      {
+        "path": "app-scaffold/src/main/kotlin/catchup/app/service/TextServiceUi.kt",
+        "line": 130,
+        "col": 55,
+        "kind": "MemberAccess",
+        "name": "dp"
+      },
+      {
+        "path": "app-scaffold/src/main/kotlin/catchup/app/service/VisualServiceUi.kt",
+        "line": 124,
+        "col": 14,
+        "kind": "NamedArg",
+        "name": "index"
+      },
+      {
+        "path": "app-scaffold/src/main/kotlin/catchup/app/ui/about/LicensesScreen.kt",
+        "line": 281,
+        "col": 55,
+        "kind": "SimpleRef",
+        "name": "it"
+      },
+      {
+        "path": "app-scaffold/src/main/kotlin/catchup/app/service/VisualServiceUi.kt",
+        "line": 384,
+        "col": 28,
+        "kind": "TypeRef",
+        "name": "Creator"
+      },
+      {
+        "path": "app-scaffold/src/main/kotlin/catchup/app/ui/activity/SettingsScreen.kt",
+        "line": 265,
+        "col": 51,
+        "kind": "MemberAccess",
+        "name": "string"
+      },
+      {
+        "path": "libraries/util/src/jvmTest/kotlin/catchup/util/io/BasicOkioAtomicFileTest.kt",
+        "line": 112,
+        "col": 39,
+        "kind": "Call",
+        "name": "byteArrayOf"
+      },
+      {
+        "path": "app-scaffold/src/main/kotlin/catchup/app/service/VisualServiceUi.kt",
+        "line": 165,
+        "col": 10,
+        "kind": "Call",
+        "name": "isSystemInDarkTheme"
+      },
+      {
+        "path": "app-scaffold/src/debug/kotlin/catchup/app/ui/bugreport/BugReportView.kt",
+        "line": 76,
+        "col": 4,
+        "kind": "SimpleRef",
+        "name": "screenshotView"
+      },
+      {
+        "path": "libraries/tooling/spi-visualizer/src/main/java/catchup/spi/visualizer/BindingGraphVisualizer.java",
+        "line": 167,
+        "col": 32,
+        "kind": "SimpleRef",
+        "name": "String"
+      },
+      {
+        "path": "app-scaffold/src/main/kotlin/catchup/app/ui/activity/SettingsScreen.kt",
+        "line": 249,
+        "col": 6,
+        "kind": "NamedArg",
+        "name": "modifier"
+      },
+      {
+        "path": "libraries/summarizer/src/main/kotlin/catchup/summarizer/SummarizerScreen.kt",
+        "line": 103,
+        "col": 15,
+        "kind": "SimpleRef",
+        "name": "SummarizerScreen"
+      },
+      {
+        "path": "app-scaffold/src/debug/kotlin/catchup/app/ui/debug/DebugSettingsScreen.kt",
+        "line": 127,
+        "col": 1,
+        "kind": "AnnotationRef",
+        "name": "ContributesTo"
+      },
+      {
+        "path": "libraries/base-ui/src/main/kotlin/catchup/base/ui/CatchUpObjectWatcher.kt",
+        "line": 17,
+        "col": 30,
+        "kind": "TypeRef",
+        "name": "Any"
+      },
+      {
+        "path": "libraries/summarizer/src/main/kotlin/catchup/summarizer/ChatGptApi.kt",
+        "line": 27,
+        "col": 29,
+        "kind": "TypeRef",
+        "name": "String"
+      },
+      {
+        "path": "app-scaffold/src/main/kotlin/catchup/app/service/ServiceScreen.kt",
+        "line": 175,
+        "col": 22,
+        "kind": "MemberCall",
+        "name": "goTo"
+      },
+      {
+        "path": "services/uplabs/src/main/kotlin/catchup/service/uplabs/model/UplabsModels.kt",
+        "line": 64,
+        "col": 8,
+        "kind": "NamedArg",
+        "name": "name"
+      },
+      {
+        "path": "app-scaffold/src/main/kotlin/catchup/app/util/MarkdownDSL.kt",
+        "line": 155,
+        "col": 2,
+        "kind": "SimpleRef",
+        "name": "markdown"
+      },
+      {
+        "path": "app-scaffold/src/main/kotlin/catchup/app/ui/activity/MainActivity.kt",
+        "line": 113,
+        "col": 34,
+        "kind": "SimpleRef",
+        "name": "useDarkTheme"
+      },
+      {
+        "path": "app-scaffold/src/main/kotlin/catchup/app/service/bookmarks/BookmarksScreen.kt",
+        "line": 101,
+        "col": 37,
+        "kind": "NamedArg",
+        "name": "binding"
+      },
+      {
+        "path": "libraries/compose-extensions/src/main/kotlin/catchup/compose/DragAndDrop.kt",
+        "line": 57,
+        "col": 6,
+        "kind": "SimpleRef",
+        "name": "lazyListState"
+      }
+    ],
+    "correctness_anchors": [
+      {
+        "path": "app-scaffold/src/main/kotlin/catchup/app/service/ServiceMediator.kt",
+        "line": 147,
+        "col": 32,
+        "kind": "SimpleRef",
+        "name": "service"
+      },
+      {
+        "path": "libraries/compose-extensions/src/main/kotlin/catchup/compose/Theme.kt",
+        "line": 36,
+        "col": 16,
+        "kind": "SimpleRef",
+        "name": "onPrimaryLight"
+      },
+      {
+        "path": "libraries/auth/src/commonMain/kotlin/catchup/auth/TokenManager.kt",
+        "line": 99,
+        "col": 24,
+        "kind": "MemberAccess",
+        "name": "clientId"
+      },
+      {
+        "path": "app-scaffold/src/main/kotlin/catchup/app/circuit/DialogOverlay.kt",
+        "line": 60,
+        "col": 31,
+        "kind": "SimpleRef",
+        "name": "dismissOnBackPress"
+      },
+      {
+        "path": "app-scaffold/src/main/kotlin/catchup/app/service/detail/ServiceDetailScreen.kt",
+        "line": 477,
+        "col": 87,
+        "kind": "MemberAccess",
+        "name": "Disabled"
+      },
+      {
+        "path": "libraries/base-ui/src/main/kotlin/catchup/base/ui/HazeScaffold.kt",
+        "line": 61,
+        "col": 2,
+        "kind": "Call",
+        "name": "NestedScaffold"
+      },
+      {
+        "path": "libraries/compose-extensions/src/main/kotlin/catchup/compose/Type.kt",
+        "line": 46,
+        "col": 55,
+        "kind": "SimpleRef",
+        "name": "displayFontFamily"
+      },
+      {
+        "path": "libraries/util/src/jvmTest/kotlin/catchup/util/io/ParameterizedOkioAtomicFileTests.kt",
+        "line": 64,
+        "col": 42,
+        "kind": "SimpleRef",
+        "name": "EXISTING_NEW_BYTES"
+      },
+      {
+        "path": "app-scaffold/src/main/kotlin/catchup/app/ui/activity/ImageViewerScreen.kt",
+        "line": 51,
+        "col": 49,
+        "kind": "ImportRef",
+        "name": "Event"
+      },
+      {
+        "path": "app-scaffold/src/main/kotlin/catchup/app/ui/activity/ImageViewerScreen.kt",
+        "line": 137,
+        "col": 24,
+        "kind": "MemberAccess",
+        "name": "isBitmap"
+      },
+      {
+        "path": "services/reddit/src/main/kotlin/catchup/service/reddit/RedditService.kt",
+        "line": 84,
+        "col": 31,
+        "kind": "MemberAccess",
+        "name": "id"
+      },
+      {
+        "path": "app-scaffold/src/main/kotlin/catchup/app/util/customtabs/CustomTabsHelper.kt",
+        "line": 84,
+        "col": 6,
+        "kind": "SimpleRef",
+        "name": "DEV_PACKAGE"
+      },
+      {
+        "path": "app-scaffold/src/main/kotlin/catchup/app/service/ServiceScreen.kt",
+        "line": 191,
+        "col": 16,
+        "kind": "NamedArg",
+        "name": "author"
+      },
+      {
+        "path": "libraries/compose-extensions/src/main/kotlin/catchup/compose/Type.kt",
+        "line": 54,
+        "col": 17,
+        "kind": "SimpleRef",
+        "name": "baseline"
+      },
+      {
+        "path": "libraries/gemoji/src/test/java/catchup/gemoji/EmojiMarkdownConverterTest.kt",
+        "line": 89,
+        "col": 40,
+        "kind": "SimpleRef",
+        "name": "replaced"
+      },
+      {
+        "path": "app-scaffold/src/main/kotlin/catchup/app/service/detail/ServiceDetailScreen.kt",
+        "line": 92,
+        "col": 23,
+        "kind": "ImportRef",
+        "name": "rememberSystemBarColorController"
+      },
+      {
+        "path": "services/unsplash/src/main/kotlin/catchup/service/unsplash/UnsplashService.kt",
+        "line": 114,
+        "col": 8,
+        "kind": "NamedArg",
+        "name": "isVisual"
+      },
+      {
+        "path": "app-scaffold/src/main/kotlin/catchup/app/service/detail/ServiceDetailScreen.kt",
+        "line": 166,
+        "col": 33,
+        "kind": "TypeRef",
+        "name": "DetailRepository"
+      },
+      {
+        "path": "app-scaffold/src/main/kotlin/catchup/app/home/HomeScreen.kt",
+        "line": 227,
+        "col": 32,
+        "kind": "MemberAccess",
+        "name": "index"
+      },
+      {
+        "path": "app-scaffold/src/main/kotlin/catchup/app/ui/about/AboutScreen.kt",
+        "line": 108,
+        "col": 4,
+        "kind": "Call",
+        "name": "CollapsingAboutHeader"
+      },
+      {
+        "path": "services/uplabs/src/main/kotlin/catchup/service/uplabs/UplabsService.kt",
+        "line": 105,
+        "col": 51,
+        "kind": "MemberCall",
+        "name": "toComment"
+      },
+      {
+        "path": "app-scaffold/src/main/kotlin/catchup/app/ui/about/AboutScreen.kt",
+        "line": 99,
+        "col": 37,
+        "kind": "TypeRef",
+        "name": "AboutPresenter"
+      },
+      {
+        "path": "services/reddit/src/main/kotlin/catchup/service/reddit/RedditService.kt",
+        "line": 111,
+        "col": 40,
+        "kind": "TypeRef",
+        "name": "RedditComment"
+      },
+      {
+        "path": "app-scaffold/src/debug/kotlin/catchup/app/ui/debug/LogsList.kt",
+        "line": 65,
+        "col": 49,
+        "kind": "Call",
+        "name": "LogEntry"
+      },
+      {
+        "path": "services/github/src/main/kotlin/catchup/service/github/GitHubService.kt",
+        "line": 32,
+        "col": 46,
+        "kind": "ImportRef",
+        "name": "DAILY"
+      },
+      {
+        "path": "app-scaffold/src/debug/kotlin/catchup/app/ui/debug/DebugSettingsScreen.kt",
+        "line": 326,
+        "col": 10,
+        "kind": "SimpleRef",
+        "name": "Element"
+      },
+      {
+        "path": "libraries/compose-extensions/src/main/kotlin/catchup/compose/ConditionalSystemUiColors.kt",
+        "line": 21,
+        "col": 23,
+        "kind": "ImportRef",
+        "name": "rememberSystemBarColorController"
+      },
+      {
+        "path": "service-api/src/commonMain/kotlin/catchup/service/api/DbMapping.kt",
+        "line": 38,
+        "col": 33,
+        "kind": "MemberAccess",
+        "name": "animatable"
+      },
+      {
+        "path": "app-scaffold/src/main/kotlin/catchup/app/home/HomeScreen.kt",
+        "line": 80,
+        "col": 41,
+        "kind": "ImportRef",
+        "name": "ShowChangelog"
+      },
+      {
+        "path": "libraries/unfurler/src/jvmMain/kotlin/catchup/unfurler/UnfurlerRepository.kt",
+        "line": 50,
+        "col": 49,
+        "kind": "TypeRef",
+        "name": "UnfurlResult"
+      },
+      {
+        "path": "app-scaffold/src/main/kotlin/catchup/app/ui/about/ChangelogScreen.kt",
+        "line": 77,
+        "col": 15,
+        "kind": "SimpleRef",
+        "name": "ChangelogScreen"
+      },
+      {
+        "path": "libraries/unfurler/src/jvmMain/kotlin/catchup/unfurler/UnfurlerRepository.kt",
+        "line": 56,
+        "col": 34,
+        "kind": "SimpleRef",
+        "name": "UnfurlResult"
+      },
+      {
+        "path": "service-api/src/commonMain/kotlin/catchup/service/api/CatchUpItem.kt",
+        "line": 92,
+        "col": 8,
+        "kind": "NamedArg",
+        "name": "source"
+      },
+      {
+        "path": "app-scaffold/src/test/kotlin/catchup/app/data/DiskLumberYardTest.kt",
+        "line": 97,
+        "col": 26,
+        "kind": "Call",
+        "name": "logFiles"
+      },
+      {
+        "path": "app-scaffold/src/main/kotlin/catchup/app/ui/activity/FlickToDismiss.kt",
+        "line": 42,
+        "col": 31,
+        "kind": "ImportRef",
+        "name": "FlickToDismissState"
+      },
+      {
+        "path": "services/producthunt/src/main/kotlin/catchup/service/producthunt/ProductHuntService.kt",
+        "line": 238,
+        "col": 6,
+        "kind": "Call",
+        "name": "Credentials"
+      },
+      {
+        "path": "libraries/util/src/commonMain/kotlin/catchup/util/network/AuthInterceptor.kt",
+        "line": 29,
+        "col": 64,
+        "kind": "SimpleRef",
+        "name": "method"
+      },
+      {
+        "path": "services/reddit/src/main/kotlin/catchup/service/reddit/RedditService.kt",
+        "line": 65,
+        "col": 15,
+        "kind": "MemberCall",
+        "name": "frontPage"
+      },
+      {
+        "path": "app-scaffold/src/main/kotlin/catchup/app/service/detail/ServiceDetailScreen.kt",
+        "line": 156,
+        "col": 55,
+        "kind": "SupertypeRef",
+        "name": "Event"
+      },
+      {
+        "path": "services/uplabs/src/main/kotlin/catchup/service/uplabs/UplabsService.kt",
+        "line": 86,
+        "col": 10,
+        "kind": "NamedArg",
+        "name": "serviceId"
+      },
+      {
+        "path": "app-scaffold/src/main/kotlin/catchup/app/ui/about/LicensesScreen.kt",
+        "line": 181,
+        "col": 40,
+        "kind": "MemberCall",
+        "name": "toCatchUpItem"
+      },
+      {
+        "path": "app-scaffold/src/main/kotlin/catchup/app/ui/activity/OrderServicesScreen.kt",
+        "line": 76,
+        "col": 23,
+        "kind": "ImportRef",
+        "name": "BackPressNavButton"
+      },
+      {
+        "path": "services/uplabs/src/main/kotlin/catchup/service/uplabs/UplabsService.kt",
+        "line": 97,
+        "col": 6,
+        "kind": "NamedArg",
+        "name": "id"
+      },
+      {
+        "path": "app-scaffold/src/debug/kotlin/catchup/app/ui/debug/DebugSettingsScreen.kt",
+        "line": 351,
+        "col": 31,
+        "kind": "Call",
+        "name": "RealBaseSettingsUi"
+      },
+      {
+        "path": "libraries/auth/src/commonMain/kotlin/catchup/auth/TokenManager.kt",
+        "line": 91,
+        "col": 4,
+        "kind": "SupertypeRef",
+        "name": "TokenManager"
+      },
+      {
+        "path": "app-scaffold/src/main/kotlin/catchup/app/service/detail/ServiceDetailScreen.kt",
+        "line": 528,
+        "col": 16,
+        "kind": "MemberAccess",
+        "name": "favicon"
+      },
+      {
+        "path": "services/dribbble/src/main/kotlin/catchup/service/dribbble/DribbbleService.kt",
+        "line": 78,
+        "col": 14,
+        "kind": "NamedArg",
+        "name": "imageId"
+      },
+      {
+        "path": "app-scaffold/src/main/kotlin/catchup/app/service/detail/ServiceDetailScreen.kt",
+        "line": 188,
+        "col": 27,
+        "kind": "MemberAccess",
+        "name": "timestamp"
+      },
+      {
+        "path": "app-scaffold/src/main/kotlin/catchup/app/service/ServiceUiCommon.kt",
+        "line": 77,
+        "col": 34,
+        "kind": "MemberAccess",
+        "name": "interactionSource"
+      },
+      {
+        "path": "libraries/compose-extensions/src/main/kotlin/catchup/compose/Theme.kt",
+        "line": 256,
+        "col": 23,
+        "kind": "SimpleRef",
+        "name": "inverseOnSurfaceDarkHighContrast"
+      },
+      {
+        "path": "app-scaffold/src/main/kotlin/catchup/app/ui/activity/SettingsScreen.kt",
+        "line": 169,
+        "col": 67,
+        "kind": "MemberCall",
+        "name": "restartApp"
+      },
+      {
+        "path": "app-scaffold/src/main/kotlin/catchup/app/service/bookmarks/BookmarksScreen.kt",
+        "line": 114,
+        "col": 63,
+        "kind": "SupertypeRef",
+        "name": "Event"
+      },
+      {
+        "path": "app-scaffold/src/main/kotlin/catchup/app/ui/activity/OrderServicesScreen.kt",
+        "line": 180,
+        "col": 8,
+        "kind": "SimpleRef",
+        "name": "Save"
+      },
+      {
+        "path": "libraries/compose-extensions/src/main/kotlin/catchup/compose/Theme.kt",
+        "line": 234,
+        "col": 16,
+        "kind": "SimpleRef",
+        "name": "secondaryDarkHighContrast"
+      },
+      {
+        "path": "app-scaffold/src/debug/kotlin/catchup/app/ui/debug/DebugSettingsScreen.kt",
+        "line": 86,
+        "col": 28,
+        "kind": "ImportRef",
+        "name": "DebugSettingsScreen"
+      },
+      {
+        "path": "app-scaffold/src/main/kotlin/catchup/app/ui/about/LicensesScreen.kt",
+        "line": 57,
+        "col": 22,
+        "kind": "ImportRef",
+        "name": "replaceMarkdownEmojisIn"
+      },
+      {
+        "path": "services/dribbble/src/main/kotlin/catchup/service/dribbble/DribbbleService.kt",
+        "line": 120,
+        "col": 27,
+        "kind": "MemberAccess",
+        "name": "ENDPOINT"
+      },
+      {
+        "path": "libraries/gemoji/src/main/kotlin/catchup/gemoji/EmojiMarkdownConverter.kt",
+        "line": 72,
+        "col": 20,
+        "kind": "TypeRef",
+        "name": "EmojiMarkdownConverter"
+      },
+      {
+        "path": "libraries/util/src/jvmTest/kotlin/catchup/util/io/BasicOkioAtomicFileTest.kt",
+        "line": 89,
+        "col": 9,
+        "kind": "MemberCall",
+        "name": "writeText"
+      },
+      {
+        "path": "bookmarks/src/commonMain/kotlin/catchup/bookmarks/BookmarkRepository.kt",
+        "line": 72,
+        "col": 8,
+        "kind": "SimpleRef",
+        "name": "database"
+      }
+    ],
+    "completion_anchor_ranks": [
+      3,
+      2,
+      1,
+      0,
+      1,
+      14,
+      1,
+      1,
+      1,
+      1,
+      1,
+      8,
+      0,
+      1,
+      0,
+      1,
+      1,
+      2,
+      2,
+      0,
+      3,
+      16,
+      3,
+      0,
+      0,
+      4,
+      2,
+      2,
+      1,
+      1,
+      1,
+      1,
+      0,
+      0,
+      2,
+      56,
+      1,
+      5,
+      7,
+      0,
+      1,
+      2,
+      1,
+      1,
+      0,
+      0,
+      0,
+      1,
+      1,
+      1,
+      1,
+      0,
+      0,
+      0,
+      0,
+      1,
+      0,
+      0,
+      5,
+      0,
+      0,
+      0,
+      1,
+      1,
+      5,
+      1,
+      1,
+      1,
+      0,
+      1,
+      0,
+      0,
+      0,
+      4,
+      5,
+      2,
+      0,
+      1,
+      0,
+      1,
+      16,
+      9,
+      4,
+      2,
+      1,
+      2,
+      0,
+      10,
+      0,
+      0,
+      1,
+      0,
+      0,
+      1,
+      1,
+      1,
+      1,
+      1,
+      1,
+      1,
+      1,
+      0,
+      1,
+      2,
+      1,
+      1,
+      0,
+      0,
+      4,
+      2,
+      1,
+      1,
+      0,
+      3,
+      0,
+      1,
+      0,
+      5,
+      0,
+      0,
+      0,
+      17,
+      0,
+      1,
+      0,
+      1,
+      1,
+      0,
+      0,
+      1,
+      0,
+      0,
+      1,
+      4,
+      2,
+      1,
+      1,
+      0,
+      1,
+      0,
+      1,
+      1,
+      0,
+      0,
+      1,
+      1,
+      0,
+      1,
+      1,
+      1,
+      1,
+      1,
+      1,
+      2,
+      0,
+      2,
+      0,
+      0,
+      0,
+      0,
+      0,
+      2,
+      5,
+      2,
+      1,
+      1,
+      1,
+      3,
+      3,
+      1,
+      1,
+      0,
+      0,
+      1,
+      1,
+      2,
+      1,
+      0,
+      1,
+      1,
+      1,
+      0,
+      0,
+      1,
+      0,
+      2,
+      0,
+      3,
+      1,
+      1,
+      1,
+      1,
+      0,
+      1,
+      0,
+      2,
+      1,
+      1,
+      0,
+      1,
+      1,
+      0,
+      54,
+      0,
+      0,
+      0,
+      1,
+      0,
+      0,
+      0,
+      1,
+      24,
+      1,
+      0,
+      0,
+      0,
+      2,
+      2,
+      0,
+      1,
+      1,
+      1,
+      1,
+      2,
+      0,
+      1,
+      1,
+      1,
+      1,
+      1,
+      1,
+      1,
+      0,
+      2,
+      1,
+      1,
+      1,
+      1,
+      1,
+      0,
+      1,
+      1,
+      4,
+      1,
+      0,
+      0,
+      0,
+      3,
+      1,
+      2,
+      2,
+      2,
+      1,
+      1,
+      1,
+      1,
+      1,
+      0,
+      0,
+      56,
+      2,
+      0,
+      0,
+      1,
+      3,
+      0,
+      7,
+      1,
+      11,
+      0,
+      1,
+      0,
+      1,
+      0,
+      0,
+      0,
+      0,
+      55,
+      1,
+      0,
+      0,
+      1,
+      1,
+      2,
+      1,
+      4,
+      1,
+      5,
+      1,
+      5,
+      1,
+      0,
+      0,
+      1,
+      0,
+      10,
+      1,
+      1,
+      0,
+      2,
+      0,
+      0,
+      0,
+      0,
+      2,
+      0,
+      0,
+      1,
+      2,
+      0,
+      2,
+      0,
+      0,
+      1,
+      1,
+      0,
+      1,
+      1,
+      2,
+      1,
+      0,
+      1,
+      5,
+      0,
+      5,
+      8,
+      0,
+      1,
+      1,
+      0,
+      1,
+      1,
+      1,
+      0,
+      2,
+      2,
+      2,
+      0,
+      1,
+      1,
+      2,
+      0,
+      0,
+      1,
+      13,
+      5,
+      1,
+      1,
+      14,
+      1,
+      0,
+      1,
+      1,
+      0,
+      0,
+      0,
+      1,
+      0,
+      0,
+      1,
+      1,
+      1,
+      0,
+      5,
+      1,
+      0,
+      1,
+      1,
+      1,
+      3,
+      1,
+      1,
+      0,
+      0,
+      1,
+      2,
+      1,
+      0,
+      1,
+      1,
+      0,
+      0,
+      0,
+      1,
+      1,
+      1,
+      1,
+      1,
+      1,
+      5,
+      3,
+      1,
+      1,
+      1,
+      0,
+      0,
+      1,
+      1,
+      5,
+      0
+    ],
     "machine": "aarch64/macos/Apple M1 Max"
   }
 }

@@ -3,28 +3,32 @@
   "machine": "aarch64/macos/Apple M1 Max",
   "report": {
     "root": "/Users/adewan/Documents/workspace/knav/.bench/corpus/circuit",
-    "modules": 45,
+    "modules": 46,
     "files": 614,
-    "decls": 6588,
-    "binary_classes": 49673,
+    "decls": 6596,
+    "binary_classes": 48898,
     "android_resources": 101,
-    "cold_index_ms": 2564.26,
-    "warm_index_ms": 305.41,
-    "rss_mb": 449.16,
+    "cold_index_ms": 2544.83,
+    "warm_index_ms": 308.14,
+    "rss_mb": 491.41,
+    "cold_peak_rss_mb": 424.53,
+    "warm_rss_mb": 491.41,
+    "post_churn_rss_mb": 512.58,
+    "rss_delta_mb": 21.17,
     "resolution": {
-      "total_occurrences": 68005,
-      "resolved_total": 59744,
-      "resolution_pct": 87.85,
-      "workspace_hits": 27270,
-      "local_hits": 11239,
-      "binary_hits": 21159,
+      "total_occurrences": 68028,
+      "resolved_total": 59796,
+      "resolution_pct": 87.9,
+      "workspace_hits": 27289,
+      "local_hits": 11247,
+      "binary_hits": 21184,
       "android_res_hits": 76,
-      "type_refs_total": 11818,
-      "type_refs_resolved": 11331,
-      "calls_total": 10592,
-      "calls_resolved": 8185,
+      "type_refs_total": 11832,
+      "type_refs_resolved": 11345,
+      "calls_total": 10595,
+      "calls_resolved": 8190,
       "member_refs_total": 14106,
-      "member_refs_resolved": 10715,
+      "member_refs_resolved": 10742,
       "top_unresolved": [
         [
           "onNodeWithTag",
@@ -87,12 +91,12 @@
           57
         ],
         [
-          "assertDoesNotExist",
-          54
+          "screen",
+          55
         ],
         [
-          "screen",
-          53
+          "assertDoesNotExist",
+          54
         ],
         [
           "CodeBlock",
@@ -109,19 +113,19 @@
       ],
       "buckets": {
         "types": {
-          "total": 11157,
-          "resolved": 10688,
+          "total": 11170,
+          "resolved": 10701,
           "pct": 95.8
         },
         "calls": {
-          "total": 10400,
-          "resolved": 7993,
-          "pct": 76.86
+          "total": 10401,
+          "resolved": 7996,
+          "pct": 76.88
         },
         "members": {
           "total": 14104,
-          "resolved": 10713,
-          "pct": 75.96
+          "resolved": 10740,
+          "pct": 76.15
         },
         "named_args": {
           "total": 4403,
@@ -129,8 +133,8 @@
           "pct": 93.0
         },
         "refs": {
-          "total": 9920,
-          "resolved": 9266,
+          "total": 9921,
+          "resolved": 9267,
           "pct": 93.41
         },
         "imports": {
@@ -141,8 +145,8 @@
       },
       "score": {
         "score_version": 1,
-        "knav_score": 85.41,
-        "bottleneck": 75.96,
+        "knav_score": 85.46,
+        "bottleneck": 76.15,
         "bottleneck_bucket": "members",
         "contributing_buckets": [
           "types",
@@ -151,6 +155,43 @@
           "named_args"
         ]
       },
+      "strict_buckets": {
+        "types": {
+          "total": 11170,
+          "resolved": 10674,
+          "pct": 95.56
+        },
+        "calls": {
+          "total": 10391,
+          "resolved": 7983,
+          "pct": 76.83
+        },
+        "members": {
+          "total": 14104,
+          "resolved": 10224,
+          "pct": 72.49
+        },
+        "named_args": {
+          "total": 4403,
+          "resolved": 3745,
+          "pct": 85.06
+        },
+        "refs": {
+          "total": 9921,
+          "resolved": 9266,
+          "pct": 93.4
+        },
+        "imports": {
+          "total": 6754,
+          "resolved": 5740,
+          "pct": 84.99
+        }
+      },
+      "strict_knav_score": 82.49,
+      "strict_bottleneck": 72.49,
+      "strict_bottleneck_bucket": "members",
+      "lenient_only_count": 908,
+      "lenient_strict_target_mismatch": 66,
       "dependency_unavailable": {
         "by_bucket": {
           "calls": 1759,
@@ -319,6 +360,7 @@
         "androidx.test.uiautomator:uiautomator:2.4.1",
         "io.coil-kt.coil3:coil-test:3.6.3",
         "androidx.test:monitor:1.8.0",
+        "org.jetbrains.kotlin:kotlin-gradle-plugins-bom:2.4.21",
         "com.android.tools:desugar_jdk_libs:2.1.5",
         "androidx.datastore:datastore-preferences:1.3.0",
         "io.ktor:ktor-client-js:3.6.2",
@@ -329,7 +371,6 @@
         "com.squareup.okio:okio-fakefilesystem:3.18.2",
         "com.mikepenz:multiplatform-markdown-renderer:0.46.0",
         "com.google.devtools.ksp:symbol-processing:2.3.15",
-        "org.jetbrains.kotlin:kotlin-gradle-plugins-bom:2.4.21",
         "org.jetbrains.compose.ui:ui-backhandler:1.13.0",
         "org.jetbrains.kotlin:kotlin-bom:2.4.21",
         "dev.zacsweers.anvil:annotations-optional:0.5.4"
@@ -413,6 +454,7 @@
             "androidx.test.uiautomator:uiautomator:2.4.1",
             "io.coil-kt.coil3:coil-test:3.6.3",
             "androidx.test:monitor:1.8.0",
+            "org.jetbrains.kotlin:kotlin-gradle-plugins-bom:2.4.21",
             "com.android.tools:desugar_jdk_libs:2.1.5",
             "androidx.datastore:datastore-preferences:1.3.0",
             "io.ktor:ktor-client-js:3.6.2",
@@ -423,7 +465,6 @@
             "com.squareup.okio:okio-fakefilesystem:3.18.2",
             "com.mikepenz:multiplatform-markdown-renderer:0.46.0",
             "com.google.devtools.ksp:symbol-processing:2.3.15",
-            "org.jetbrains.kotlin:kotlin-gradle-plugins-bom:2.4.21",
             "org.jetbrains.compose.ui:ui-backhandler:1.13.0",
             "org.jetbrains.kotlin:kotlin-bom:2.4.21",
             "dev.zacsweers.anvil:annotations-optional:0.5.4"
@@ -451,146 +492,3853 @@
     },
     "completion": {
       "queries": 400,
-      "top1_hits": 346,
-      "top5_hits": 349,
-      "any_hits": 349,
-      "top1_pct": 86.5,
-      "top5_pct": 87.25,
-      "any_pct": 87.25,
-      "mrr": 0.869,
+      "top1_hits": 177,
+      "top5_hits": 257,
+      "any_hits": 289,
+      "top1_pct": 44.25,
+      "top5_pct": 64.25,
+      "any_pct": 72.25,
+      "mrr": 0.531,
       "latency": {
         "count": 400,
-        "p50_ms": 0.351,
-        "p95_ms": 0.832,
-        "p99_ms": 1.288,
-        "max_ms": 2.154
+        "p50_ms": 0.355,
+        "p95_ms": 0.658,
+        "p99_ms": 0.798,
+        "max_ms": 0.958
       },
       "sample_misses": [
-        "MemberCall:asString (prefix=asS)",
-        "MemberCall:classBuilder (prefix=cla)",
-        "MemberCall:build (prefix=bu)",
-        "MemberCall:getClassDeclarationByName (prefix=get)",
-        "MemberCall:performClick (prefix=per)",
-        "MemberCall:doesNotContain (prefix=doe)",
-        "MemberAccess:activityRule (prefix=act)",
-        "MemberCall:assertTextEquals (prefix=ass)",
-        "MemberCall:assertTextEquals (prefix=ass)",
-        "MemberCall:emulateSaveAndRestore (prefix=emu)",
-        "MemberCall:assertTextEquals (prefix=ass)",
-        "MemberCall:assertTextEquals (prefix=ass)",
-        "MemberCall:assertTextEquals (prefix=ass)",
-        "Call:any (prefix=a)",
-        "SimpleRef:mainClock (prefix=mai)"
+        "MemberAccess:screen (prefix=scr)",
+        "SimpleRef:entryList (prefix=ent)",
+        "MemberAccess:classKind (prefix=cla)",
+        "MemberAccess:arguments (prefix=arg)",
+        "SimpleRef:logger (prefix=log)",
+        "MemberAccess:providesAssistedParamsToFunctions (prefix=pro)",
+        "MemberCall:annotateFactory (prefix=ann)",
+        "Call:primaryConstructor (prefix=pri)",
+        "MemberAccess:qualifiedName (prefix=qua)",
+        "SimpleRef:screenKSType (prefix=scr)",
+        "MemberCall:addMember (prefix=add)",
+        "NamedArg:expectedContent = (prefix=exp)",
+        "NamedArg:codegenMode = (prefix=cod)",
+        "NamedArg:value = (prefix=va)",
+        "MemberCall:isEqualTo (prefix=isE)"
       ],
       "rank_histogram": [
-        346,
-        3,
-        0,
-        0,
-        0
+        177,
+        45,
+        8,
+        14,
+        13
       ],
       "sample_rank_misses": [
-        "TypeRef:InterceptedGoToResult (prefix=Int, rank=2)",
-        "Call:runTest (prefix=run, rank=2)",
-        "Call:runTest (prefix=run, rank=2)"
-      ]
+        "MemberAccess:ScreenB (prefix=Scr, rank=2)",
+        "Call:SaveableBackStack (prefix=Sav, rank=2)",
+        "SimpleRef:constructorBuilder (prefix=con, rank=2)",
+        "Call:rememberSaveableBackStack (prefix=rem, rank=5)",
+        "SimpleRef:originalFallbackSaver (prefix=ori, rank=2)",
+        "Call:TestState (prefix=Tes, rank=3)",
+        "SimpleRef:TAG_COUNT (prefix=TAG, rank=5)",
+        "Call:assertEquals (prefix=ass, rank=2)",
+        "TypeRef:Navigator (prefix=Nav, rank=3)",
+        "SimpleRef:TAG_COUNT (prefix=TAG, rank=4)",
+        "SimpleRef:TAG_COUNT (prefix=TAG, rank=5)",
+        "SimpleRef:TAG_COUNT (prefix=TAG, rank=5)",
+        "TypeRef:CircuitContext (prefix=Cir, rank=2)",
+        "TypeRef:Navigator (prefix=Nav, rank=2)",
+        "Call:slideOutHorizontally (prefix=sli, rank=2)"
+      ],
+      "zero_prefix_member": 5,
+      "zero_prefix_member_queries": 82,
+      "zero_prefix_member_pct": 6.1
     },
     "definition": {
       "count": 250,
-      "p50_ms": 0.054,
-      "p95_ms": 2.046,
-      "p99_ms": 2.635,
-      "max_ms": 2.965
+      "p50_ms": 0.049,
+      "p95_ms": 1.741,
+      "p99_ms": 4.264,
+      "max_ms": 4.889
     },
     "references": {
       "count": 200,
-      "p50_ms": 0.258,
-      "p95_ms": 2.63,
-      "p99_ms": 7.029,
-      "max_ms": 10.339
+      "p50_ms": 0.24,
+      "p95_ms": 3.327,
+      "p99_ms": 5.116,
+      "max_ms": 6.206
     },
     "hover": {
       "count": 250,
-      "p50_ms": 0.022,
-      "p95_ms": 0.285,
-      "p99_ms": 0.677,
-      "max_ms": 2.326
+      "p50_ms": 0.033,
+      "p95_ms": 0.532,
+      "p99_ms": 1.36,
+      "max_ms": 4.867
     },
     "workspace_symbol": {
       "count": 100,
-      "p50_ms": 0.298,
-      "p95_ms": 0.504,
-      "p99_ms": 0.635,
-      "max_ms": 0.655
+      "p50_ms": 0.286,
+      "p95_ms": 0.488,
+      "p99_ms": 0.52,
+      "max_ms": 0.53
     },
     "document_symbol": {
       "count": 100,
-      "p50_ms": 0.019,
-      "p95_ms": 0.067,
-      "p99_ms": 0.077,
-      "max_ms": 0.088
+      "p50_ms": 0.017,
+      "p95_ms": 0.065,
+      "p99_ms": 0.078,
+      "max_ms": 0.093
     },
     "incremental_edit": {
-      "count": 100,
-      "p50_ms": 0.684,
-      "p95_ms": 2.72,
-      "p99_ms": 4.181,
-      "max_ms": 5.703
+      "count": 9,
+      "p50_ms": 0.673,
+      "p95_ms": 6.313,
+      "p99_ms": 6.313,
+      "max_ms": 6.313
+    },
+    "incremental_decl_edit": {
+      "count": 13,
+      "p50_ms": 0.725,
+      "p95_ms": 5.393,
+      "p99_ms": 7.582,
+      "max_ms": 7.582
+    },
+    "semantic_tokens": {
+      "count": 20,
+      "p50_ms": 6.483,
+      "p95_ms": 36.626,
+      "p99_ms": 166.797,
+      "max_ms": 166.797
+    },
+    "inlay_hint": {
+      "count": 20,
+      "p50_ms": 3.03,
+      "p95_ms": 25.062,
+      "p99_ms": 62.126,
+      "max_ms": 62.126
+    },
+    "code_action": {
+      "count": 40,
+      "p50_ms": 0.462,
+      "p95_ms": 2.697,
+      "p99_ms": 2.798,
+      "max_ms": 2.798
+    },
+    "signature_help": {
+      "count": 17,
+      "p50_ms": 0.063,
+      "p95_ms": 0.109,
+      "p99_ms": 0.114,
+      "max_ms": 0.114
+    },
+    "rename": {
+      "count": 27,
+      "p50_ms": 0.631,
+      "p95_ms": 7.815,
+      "p99_ms": 13.085,
+      "max_ms": 13.085
     },
     "invariants": {
       "invariants": [
         {
           "id": "I1_strict_definition_roundtrip",
-          "passed": 60,
-          "total": 60,
-          "covered": 60,
+          "passed": 120,
+          "total": 120,
+          "covered": 120,
           "failures": [],
-          "notes": []
+          "notes": [
+            "I1: skipped NamedParam targets: no hermetic oracle wired for that kind yet",
+            "I1: skipped TypeParam targets: no hermetic oracle wired for that kind yet"
+          ]
         },
         {
           "id": "I2_reference_completeness",
-          "passed": 60,
+          "passed": 55,
           "total": 60,
           "covered": 60,
-          "failures": [],
+          "failures": [
+            "circuit-foundation/src/commonTest/kotlin/com/slack/circuit/foundation/navstack/SaveableNavStackTest.kt: `screen` missing=0 strict_false_negative=31 checked=484 first= first_fn=circuit-foundation/src/androidHostTest/kotlin/com/slack/circuit/foundation/navstack/RememberSaveableNavStackTest.kt:42:42 `screen`",
+            "circuit-foundation/src/androidHostTest/kotlin/com/slack/circuit/foundation/FirstPartyRetainRecordLifecycleTest.kt: `events` missing=0 strict_false_negative=13 checked=108 first= first_fn=circuit-foundation/src/jvmTest/kotlin/com/slack/circuit/foundation/EventListenerTest.kt:54:24 `events`",
+            "samples/tacos/src/main/kotlin/com/slack/circuit/tacos/OrderTacosCircuit.kt: `headerResId` missing=0 strict_false_negative=1 checked=10 first= first_fn=samples/tacos/src/main/kotlin/com/slack/circuit/tacos/OrderTacosCircuit.kt:136:32 `headerResId`",
+            "samples/bottom-navigation/src/commonMain/kotlin/com/slack/circuit/sample/navigation/TabScreen.kt: `forwardItems` missing=0 strict_false_negative=1 checked=36 first= first_fn=circuit-runtime-navigation/src/commonMain/kotlin/com/slack/circuit/runtime/navigation/NavStackList.kt:164:28 `forwardItems`",
+            "circuitx/gesture-navigation/src/iosTest/kotlin/com/slack/circuitx/gesturenavigation/IOSGestureNavigationStateTest.kt: `decoratorFactory` missing=0 strict_false_negative=18 checked=66 first= first_fn=circuitx/gesture-navigation/src/androidHostTest/kotlin/com/slack/circuitx/gesturenavigation/AndroidGestureNavigationStateTest.kt:50:8 `decoratorFactory`"
+          ],
           "notes": [
-            "circuitx/navigation/src/jvmTest/kotlin/com/slack/circuitx/navigation/intercepting/NavigationInterceptorTest.kt: hit cap reached (500) while checking `composeTestRule`",
-            "circuitx/gesture-navigation/src/androidHostTest/kotlin/com/slack/circuitx/gesturenavigation/GestureNavigationCrashTest.kt: hit cap reached (500) while checking `TestScreen`",
-            "circuit-foundation/src/androidHostTest/kotlin/com/slack/circuit/foundation/FirstPartyRetainRecordLifecycleTest.kt: hit cap reached (500) while checking `TestScreen`",
-            "circuitx/navigation/src/jvmTest/kotlin/com/slack/circuitx/navigation/intercepting/NavigationInterceptorTest.kt: hit cap reached (500) while checking `composeTestRule`"
+            "circuit-foundation/src/commonTest/kotlin/com/slack/circuit/foundation/navstack/SaveableNavStackTest.kt: file cap reached (50 of 134 candidates) while checking `screen`",
+            "samples/tutorial/src/jvmMain/kotlin/com/slack/circuit/tutorial/sharedelements/DetailScreen.kt: file cap reached (50 of 52 candidates) while checking `CircuitUiState`",
+            "circuitx/gesture-navigation/src/androidHostTest/kotlin/com/slack/circuitx/gesturenavigation/GestureNavigationCrashTest.kt: file cap reached (50 of 54 candidates) while checking `Presenter`",
+            "circuitx/navigation/src/jvmTest/kotlin/com/slack/circuitx/navigation/intercepting/TestUtils.kt: file cap reached (50 of 135 candidates) while checking `Screen`",
+            "circuit-test/src/commonMain/kotlin/com/slack/circuit/test/FakeNavigator.kt: file cap reached (50 of 135 candidates) while checking `Screen`",
+            "samples/star/src/jvmMain/kotlin/com/slack/circuit/star/main.kt: file cap reached (50 of 58 candidates) while checking `pop`",
+            "samples/tacos/src/main/kotlin/com/slack/circuit/tacos/step/ToppingsOrderStep.kt: file cap reached (50 of 58 candidates) while checking `Event`",
+            "circuit-foundation/src/androidHostTest/kotlin/com/slack/circuit/foundation/CircuitSaverAndroidTest.kt: file cap reached (50 of 58 candidates) while checking `CircuitSaver`",
+            "circuitx/navigation/src/jvmTest/kotlin/com/slack/circuitx/navigation/intercepting/NavigationInterceptorTest.kt: file cap reached (50 of 135 candidates) while checking `Screen`",
+            "circuit-test/src/jvmTest/kotlin/com/slack/circuit/test/TestEventSinkTest.kt: file cap reached (50 of 58 candidates) while checking `Event`"
           ]
         },
         {
           "id": "I3_rename_contract",
-          "passed": 18,
-          "total": 18,
-          "covered": 18,
+          "passed": 19,
+          "total": 19,
+          "covered": 19,
           "failures": [],
-          "notes": []
+          "notes": [
+            "circuit-foundation/src/commonTest/kotlin/com/slack/circuit/foundation/navstack/SaveableNavStackTest.kt: rename `isRecordReachable` rejected: Cannot safely rename `isRecordReachable` because another overload with overlapping arity exists"
+          ]
         },
         {
           "id": "I4_negative_control",
-          "passed": 35,
-          "total": 35,
-          "covered": 35,
+          "passed": 34,
+          "total": 34,
+          "covered": 34,
           "failures": [],
           "notes": []
         },
         {
           "id": "I5_utf16_position_roundtrip",
-          "passed": 26,
-          "total": 26,
-          "covered": 26,
+          "passed": 75,
+          "total": 75,
+          "covered": 75,
           "failures": [],
-          "notes": []
+          "notes": [
+            "circuit-codegen/src/main/kotlin/com/slack/circuit/codegen/CircuitSymbolProcessorProvider.kt:729:29 not renameable, handler round-trip skipped",
+            "circuit-codegen/src/main/kotlin/com/slack/circuit/codegen/CircuitSymbolProcessorProvider.kt:838:6 not renameable, handler round-trip skipped",
+            "circuit-foundation/src/commonMain/kotlin/com/slack/circuit/foundation/Circuit.kt:268:61 not renameable, handler round-trip skipped",
+            "samples/star/src/commonMain/kotlin/com/slack/circuit/star/petdetail/PetDetailScreen.kt:197:8 not renameable, handler round-trip skipped",
+            "samples/star/src/commonMain/kotlin/com/slack/circuit/star/petdetail/PetDetailScreen.kt:256:70 not renameable, handler round-trip skipped",
+            "samples/star/src/commonMain/kotlin/com/slack/circuit/star/petdetail/PetDetailScreen.kt:417:20 not renameable, handler round-trip skipped"
+          ]
         }
       ],
-      "lenient_strict_divergence": 0
+      "lenient_strict_divergence": 66
     },
     "seed": 0,
-    "sample_fingerprint": "9529128ed5424077",
-    "completion_fingerprint": "1ea424d49b4b03dd",
-    "correctness_fingerprint": "73be67fd9a1ee0fc",
+    "sample_fingerprint": "54f925e582098860",
+    "completion_fingerprint": "13736d514bf1826f",
+    "correctness_fingerprint": "6e353ad97169dfa2",
+    "completion_anchors": [
+      {
+        "path": "circuit-foundation/src/commonJvmTest/kotlin/com/slack/circuit/foundation/CircuitContentTest.kt",
+        "line": 78,
+        "col": 76,
+        "kind": "TypeRef",
+        "name": "CountScreen"
+      },
+      {
+        "path": "circuit-foundation/src/commonMain/kotlin/com/slack/circuit/foundation/Circuit.kt",
+        "line": 279,
+        "col": 60,
+        "kind": "Call",
+        "name": "apply"
+      },
+      {
+        "path": "circuitx/adaptive/src/commonMain/kotlin/com/slack/circuitx/adaptive/PaneNavDecoration.kt",
+        "line": 591,
+        "col": 12,
+        "kind": "SimpleRef",
+        "name": "endEdge"
+      },
+      {
+        "path": "circuit-codegen/src/main/kotlin/com/slack/circuit/codegen/CodegenMode.kt",
+        "line": 287,
+        "col": 61,
+        "kind": "TypeRef",
+        "name": "KSFunctionDeclaration"
+      },
+      {
+        "path": "circuit-serialization/src/jvmTest/kotlin/com/slack/circuit/serialization/SerializableCircuitSaverTest.kt",
+        "line": 503,
+        "col": 4,
+        "kind": "SimpleRef",
+        "name": "encoder"
+      },
+      {
+        "path": "circuit-foundation/src/androidHostTest/kotlin/com/slack/circuit/foundation/navstack/RememberSaveableNavStackTest.kt",
+        "line": 89,
+        "col": 4,
+        "kind": "Call",
+        "name": "assertEquals"
+      },
+      {
+        "path": "circuit-codegen/src/main/kotlin/com/slack/circuit/codegen/CodegenTarget.kt",
+        "line": 163,
+        "col": 36,
+        "kind": "SimpleRef",
+        "name": "CircuitNames"
+      },
+      {
+        "path": "samples/star/src/androidMain/kotlin/com/slack/circuit/star/ui/Type.kt",
+        "line": 31,
+        "col": 48,
+        "kind": "NamedArg",
+        "name": "fontFamily"
+      },
+      {
+        "path": "circuit-overlay/src/commonMain/kotlin/com/slack/circuit/overlay/ContentWithOverlays.kt",
+        "line": 50,
+        "col": 58,
+        "kind": "MemberAccess",
+        "name": "currentOverlayData"
+      },
+      {
+        "path": "circuit-foundation/src/androidDeviceTest/kotlin/com/slack/circuit/foundation/SaveableRestRootTest.kt",
+        "line": 84,
+        "col": 20,
+        "kind": "Call",
+        "name": "rememberSaveableBackStack"
+      },
+      {
+        "path": "circuitx/adaptive/src/jvmTest/kotlin/com/slack/circuitx/adaptive/PaneNavigationTest.kt",
+        "line": 59,
+        "col": 43,
+        "kind": "TypeRef",
+        "name": "Screen"
+      },
+      {
+        "path": "backstack/src/commonMain/kotlin/com/slack/circuit/backstack/SaveableBackStack.kt",
+        "line": 142,
+        "col": 38,
+        "kind": "MemberAccess",
+        "name": "screen"
+      },
+      {
+        "path": "circuitx/gesture-navigation/src/commonMain/kotlin/com/slack/circuitx/gesturenavigation/SlideOverNavDecoration.kt",
+        "line": 809,
+        "col": 22,
+        "kind": "SimpleRef",
+        "name": "scrimAlpha"
+      },
+      {
+        "path": "samples/star/src/commonMain/kotlin/com/slack/circuit/star/petdetail/PetDetailScreen.kt",
+        "line": 557,
+        "col": 22,
+        "kind": "SimpleRef",
+        "name": "MaterialTheme"
+      },
+      {
+        "path": "circuit-foundation/src/jvmTest/kotlin/com/slack/circuit/foundation/NavResultTest.kt",
+        "line": 80,
+        "col": 68,
+        "kind": "NamedArg",
+        "name": "prevCount"
+      },
+      {
+        "path": "samples/inbox/src/commonMain/kotlin/com/slack/circuit/sample/inbox/home/InboxHomeUi.kt",
+        "line": 81,
+        "col": 10,
+        "kind": "Call",
+        "name": "EmptyDetailPane"
+      },
+      {
+        "path": "samples/interop/src/main/kotlin/com/slack/circuit/sample/interop/MainActivity.kt",
+        "line": 190,
+        "col": 4,
+        "kind": "NamedArg",
+        "name": "text"
+      },
+      {
+        "path": "circuit-foundation/src/androidHostTest/kotlin/com/slack/circuit/foundation/NavigableCircuitViewModelStateAndroidTest.kt",
+        "line": 167,
+        "col": 6,
+        "kind": "SimpleRef",
+        "name": "scenario"
+      },
+      {
+        "path": "circuit-serialization/src/jvmTest/kotlin/com/slack/circuit/serialization/SerializableCircuitSaverTest.kt",
+        "line": 229,
+        "col": 43,
+        "kind": "SimpleRef",
+        "name": "screen"
+      },
+      {
+        "path": "circuitx/gesture-navigation/src/commonMain/kotlin/com/slack/circuitx/gesturenavigation/SlideOverShared.kt",
+        "line": 68,
+        "col": 16,
+        "kind": "TypeRef",
+        "name": "CancellationException"
+      },
+      {
+        "path": "circuitx/overlays/src/commonMain/kotlin/com/slack/circuitx/overlays/BottomSheetOverlay.kt",
+        "line": 212,
+        "col": 6,
+        "kind": "SimpleRef",
+        "name": "hasShown"
+      },
+      {
+        "path": "circuit-foundation/src/jvmTest/kotlin/com/slack/circuit/foundation/KeyedCircuitContentTests.kt",
+        "line": 190,
+        "col": 12,
+        "kind": "TypeRef",
+        "name": "Screen"
+      },
+      {
+        "path": "samples/star/src/commonMain/kotlin/com/slack/circuit/star/petdetail/PetDetailScreen.kt",
+        "line": 381,
+        "col": 37,
+        "kind": "MemberCall",
+        "name": "fillMaxHeight"
+      },
+      {
+        "path": "circuit-foundation/src/commonJvmTest/kotlin/com/slack/circuit/foundation/NavigableCircuitSaveableStateTest.kt",
+        "line": 297,
+        "col": 46,
+        "kind": "SimpleRef",
+        "name": "navigator"
+      },
+      {
+        "path": "samples/tutorial/src/jvmMain/kotlin/com/slack/circuit/tutorial/intro/InboxScreen.kt",
+        "line": 56,
+        "col": 56,
+        "kind": "SimpleRef",
+        "name": "emailRepository"
+      },
+      {
+        "path": "circuit-foundation/src/androidDeviceTest/kotlin/com/slack/circuit/foundation/SaveableRestRootTest.kt",
+        "line": 87,
+        "col": 50,
+        "kind": "NamedArg",
+        "name": "modifier"
+      },
+      {
+        "path": "samples/counter/apps/src/jvmMain/kotlin/com/slack/circuit/sample/counter/desktop/DesktopCounterCircuit.kt",
+        "line": 67,
+        "col": 8,
+        "kind": "Call",
+        "name": "Button"
+      },
+      {
+        "path": "circuit-foundation/src/commonTest/kotlin/com/slack/circuit/foundation/RecordLifeCycleTest.kt",
+        "line": 50,
+        "col": 25,
+        "kind": "TypeRef",
+        "name": "TestState"
+      },
+      {
+        "path": "circuit-codegen/src/main/kotlin/com/slack/circuit/codegen/CircuitSerializationProcessor.kt",
+        "line": 113,
+        "col": 64,
+        "kind": "MemberAccess",
+        "name": "classKind"
+      },
+      {
+        "path": "circuit-foundation/src/commonMain/kotlin/com/slack/circuit/foundation/NavEvent.kt",
+        "line": 17,
+        "col": 23,
+        "kind": "Call",
+        "name": "pop"
+      },
+      {
+        "path": "circuitx/gesture-navigation/src/commonMain/kotlin/com/slack/circuitx/gesturenavigation/PredictiveBackNavigationDecorator.kt",
+        "line": 46,
+        "col": 32,
+        "kind": "Call",
+        "name": "mutableStateOf"
+      },
+      {
+        "path": "samples/star/src/androidHostTest/kotlin/com/slack/circuit/star/home/HomeUiTest.kt",
+        "line": 117,
+        "col": 54,
+        "kind": "MemberCall",
+        "name": "of"
+      },
+      {
+        "path": "circuit-retained/src/commonMain/kotlin/com/slack/circuit/retained/RetainedStateRegistry.kt",
+        "line": 213,
+        "col": 4,
+        "kind": "SimpleRef",
+        "name": "retained"
+      },
+      {
+        "path": "circuit-foundation/src/androidMain/kotlin/com/slack/circuit/foundation/Navigator.android.kt",
+        "line": 25,
+        "col": 3,
+        "kind": "TypeRef",
+        "name": "Navigator"
+      },
+      {
+        "path": "circuitx/adaptive/src/jvmTest/kotlin/com/slack/circuitx/adaptive/PaneReplaceInterceptorTest.kt",
+        "line": 125,
+        "col": 36,
+        "kind": "Call",
+        "name": "Detail"
+      },
+      {
+        "path": "circuit-foundation/src/jvmTest/kotlin/com/slack/circuit/foundation/NavResultTest.kt",
+        "line": 307,
+        "col": 10,
+        "kind": "SimpleRef",
+        "name": "nextNavigator"
+      },
+      {
+        "path": "circuit-foundation/src/commonJvmTest/kotlin/com/slack/circuit/foundation/NavigatorTest.kt",
+        "line": 80,
+        "col": 15,
+        "kind": "SimpleRef",
+        "name": "backStack"
+      },
+      {
+        "path": "circuit-foundation/src/commonJvmTest/kotlin/com/slack/circuit/foundation/CircuitContentTest.kt",
+        "line": 48,
+        "col": 20,
+        "kind": "SimpleRef",
+        "name": "TAG_COUNT"
+      },
+      {
+        "path": "circuit-foundation/src/androidDeviceTest/kotlin/com/slack/circuit/foundation/SaveableRestRootTest.kt",
+        "line": 70,
+        "col": 62,
+        "kind": "AnnotationRef",
+        "name": "Composable"
+      },
+      {
+        "path": "circuit-foundation/src/commonTest/kotlin/com/slack/circuit/foundation/RecordLifeCycleTest.kt",
+        "line": 150,
+        "col": 20,
+        "kind": "MemberCall",
+        "name": "to"
+      },
+      {
+        "path": "circuitx/subcircuit/src/commonMain/kotlin/com/slack/circuit/subcircuit/SubCircuitContent.kt",
+        "line": 103,
+        "col": 49,
+        "kind": "MemberAccess",
+        "name": "simpleName"
+      },
+      {
+        "path": "circuit-retained/src/androidDeviceTest/kotlin/com/slack/circuit/retained/android/RetainedStateHolderTest.kt",
+        "line": 309,
+        "col": 51,
+        "kind": "MemberCall",
+        "name": "toString"
+      },
+      {
+        "path": "circuitx/effects/src/androidHostTest/kotlin/com/slack/circuitx/effects/ImpressionEffectScrollTest.kt",
+        "line": 74,
+        "col": 32,
+        "kind": "MemberAccess",
+        "name": "size"
+      },
+      {
+        "path": "circuit-foundation/src/commonMain/kotlin/com/slack/circuit/foundation/SaveableStateHolder.kt",
+        "line": 40,
+        "col": 27,
+        "kind": "TypeRef",
+        "name": "MutableMap"
+      },
+      {
+        "path": "circuit-serialization/src/jvmTest/kotlin/com/slack/circuit/serialization/SerializableCircuitSaverTest.kt",
+        "line": 260,
+        "col": 20,
+        "kind": "SimpleRef",
+        "name": "CircuitSaveable"
+      },
+      {
+        "path": "circuitx/adaptive/src/commonMain/kotlin/com/slack/circuitx/adaptive/PaneNavDecoration.kt",
+        "line": 493,
+        "col": 65,
+        "kind": "MemberCall",
+        "name": "roundToPx"
+      },
+      {
+        "path": "samples/star/src/commonMain/kotlin/com/slack/circuit/star/repo/PetRepository.kt",
+        "line": 170,
+        "col": 72,
+        "kind": "MemberAccess",
+        "name": "display"
+      },
+      {
+        "path": "circuitx/adaptive/src/commonMain/kotlin/com/slack/circuitx/adaptive/PaneNavDecoration.kt",
+        "line": 823,
+        "col": 41,
+        "kind": "SimpleRef",
+        "name": "Navigation"
+      },
+      {
+        "path": "samples/star/src/androidDeviceTest/kotlin/com/slack/circuit/star/petlist/PetListTest.kt",
+        "line": 83,
+        "col": 19,
+        "kind": "Call",
+        "name": "TestEventSink"
+      },
+      {
+        "path": "circuit-foundation/src/androidHostTest/kotlin/com/slack/circuit/foundation/FirstPartyRetainRecordLifecycleTest.kt",
+        "line": 104,
+        "col": 26,
+        "kind": "SimpleRef",
+        "name": "label"
+      },
+      {
+        "path": "circuitx/adaptive/src/jvmTest/kotlin/com/slack/circuitx/adaptive/PaneNavDecorationTest.kt",
+        "line": 428,
+        "col": 92,
+        "kind": "MemberAccess",
+        "name": "width"
+      },
+      {
+        "path": "circuit-codegen/src/main/kotlin/com/slack/circuit/codegen/CircuitSymbolProcessorProvider.kt",
+        "line": 2,
+        "col": 6,
+        "kind": "AnnotationRef",
+        "name": "Suppress"
+      },
+      {
+        "path": "circuit-foundation/src/jvmTest/kotlin/com/slack/circuit/foundation/NavResultTest.kt",
+        "line": 359,
+        "col": 43,
+        "kind": "MemberAccess",
+        "name": "Event"
+      },
+      {
+        "path": "circuit-retained/src/androidDeviceTest/kotlin/com/slack/circuit/retained/android/RetainedTest.kt",
+        "line": 542,
+        "col": 4,
+        "kind": "Call",
+        "name": "setActivityContent"
+      },
+      {
+        "path": "circuitx/gesture-navigation/src/commonTest/kotlin/com/slack/circuitx/gesturenavigation/GestureNavigationStateTest.kt",
+        "line": 81,
+        "col": 48,
+        "kind": "MemberCall",
+        "name": "assertTextEquals"
+      },
+      {
+        "path": "circuit-foundation/src/commonMain/kotlin/com/slack/circuit/foundation/RetainedStateHolder.kt",
+        "line": 48,
+        "col": 23,
+        "kind": "Call",
+        "name": "content"
+      },
+      {
+        "path": "circuitx/adaptive/src/commonMain/kotlin/com/slack/circuitx/adaptive/PaneStrategy.kt",
+        "line": 74,
+        "col": 14,
+        "kind": "SimpleRef",
+        "name": "other"
+      },
+      {
+        "path": "backstack/src/commonMain/kotlin/com/slack/circuit/backstack/SaveableBackStack.kt",
+        "line": 132,
+        "col": 6,
+        "kind": "SimpleRef",
+        "name": "entryList"
+      },
+      {
+        "path": "circuit-serialization/src/jvmTest/kotlin/com/slack/circuit/serialization/SerializableCircuitSaverTest.kt",
+        "line": 278,
+        "col": 6,
+        "kind": "SimpleRef",
+        "name": "combinedSaver"
+      },
+      {
+        "path": "circuit-foundation/src/androidHostTest/kotlin/com/slack/circuit/foundation/navstack/RememberSaveableNavStackTest.kt",
+        "line": 79,
+        "col": 32,
+        "kind": "MemberAccess",
+        "name": "ScreenA"
+      },
+      {
+        "path": "samples/tacos/src/test/kotlin/com/slack/circuit/tacos/step/ConfirmationProducerTest.kt",
+        "line": 36,
+        "col": 63,
+        "kind": "SimpleRef",
+        "name": "expectedCalorieCount"
+      },
+      {
+        "path": "samples/star/src/commonMain/kotlin/com/slack/circuit/star/petdetail/PetDetailScreen.kt",
+        "line": 389,
+        "col": 8,
+        "kind": "NamedArg",
+        "name": "shadowElevation"
+      },
+      {
+        "path": "circuitx/adaptive/src/commonMain/kotlin/com/slack/circuitx/adaptive/PaneAnimatedNavDecoratorFactory.kt",
+        "line": 159,
+        "col": 8,
+        "kind": "SimpleRef",
+        "name": "PaneChange"
+      },
+      {
+        "path": "circuitx/subcircuit-test/src/commonTest/kotlin/com/slack/circuit/subcircuit/test/TestOuterEventSinkTest.kt",
+        "line": 28,
+        "col": 3,
+        "kind": "AnnotationRef",
+        "name": "Test"
+      },
+      {
+        "path": "circuit-foundation/src/commonMain/kotlin/com/slack/circuit/foundation/CircuitContent.kt",
+        "line": 187,
+        "col": 11,
+        "kind": "TypeRef",
+        "name": "CircuitContext"
+      },
+      {
+        "path": "circuit-foundation/src/commonTest/kotlin/com/slack/circuit/foundation/AnsweringNavigatorTest.kt",
+        "line": 196,
+        "col": 6,
+        "kind": "SimpleRef",
+        "name": "state2"
+      },
+      {
+        "path": "circuit-retained/src/androidDeviceTest/kotlin/com/slack/circuit/retained/android/ProduceAndCollectAsRetainedStateTest.kt",
+        "line": 40,
+        "col": 1,
+        "kind": "AnnotationRef",
+        "name": "RunWith"
+      },
+      {
+        "path": "samples/star/coil-rule/src/androidMain/kotlin/com/slack/circuit/sample/coil/test/CoilRule.android.kt",
+        "line": 46,
+        "col": 61,
+        "kind": "MemberCall",
+        "name": "asImage"
+      },
+      {
+        "path": "circuit-foundation/src/commonTest/kotlin/com/slack/circuit/foundation/NavEventTest.kt",
+        "line": 44,
+        "col": 6,
+        "kind": "SimpleRef",
+        "name": "NavEvent"
+      },
+      {
+        "path": "circuitx/adaptive/src/jvmTest/kotlin/com/slack/circuitx/adaptive/PaneNavDecorationTest.kt",
+        "line": 755,
+        "col": 16,
+        "kind": "SimpleRef",
+        "name": "navigator"
+      },
+      {
+        "path": "circuit-serialization/src/jvmTest/kotlin/com/slack/circuit/serialization/SerializableCircuitSaverTest.kt",
+        "line": 221,
+        "col": 15,
+        "kind": "Call",
+        "name": "registration"
+      },
+      {
+        "path": "circuit-foundation/src/jvmTest/kotlin/com/slack/circuit/foundation/NavigableCircuitConditionalRetainTest.kt",
+        "line": 199,
+        "col": 28,
+        "kind": "TypeRef",
+        "name": "Navigator"
+      },
+      {
+        "path": "circuitx/adaptive/src/commonMain/kotlin/com/slack/circuitx/adaptive/PaneNavDecoration.kt",
+        "line": 371,
+        "col": 25,
+        "kind": "MemberCall",
+        "name": "DecoratedContent"
+      },
+      {
+        "path": "circuit-foundation/src/androidHostTest/kotlin/com/slack/circuit/foundation/NavigableCircuitViewModelStateAndroidTest.kt",
+        "line": 93,
+        "col": 20,
+        "kind": "SimpleRef",
+        "name": "TAG_INCREASE_COUNT"
+      },
+      {
+        "path": "circuit-codegen/src/main/kotlin/com/slack/circuit/codegen/CodegenMode.kt",
+        "line": 322,
+        "col": 69,
+        "kind": "SimpleRef",
+        "name": "CircuitNames"
+      },
+      {
+        "path": "circuit-foundation/src/jvmTest/kotlin/com/slack/circuit/foundation/NavResultTest.kt",
+        "line": 364,
+        "col": 6,
+        "kind": "NamedArg",
+        "name": "modifier"
+      },
+      {
+        "path": "circuit-retained/src/androidDeviceTest/kotlin/com/slack/circuit/retained/android/ProduceAndCollectAsRetainedStateTest.kt",
+        "line": 275,
+        "col": 34,
+        "kind": "SimpleRef",
+        "name": "TAG_PRODUCED_STATE"
+      },
+      {
+        "path": "circuit-retained/src/androidDeviceTest/kotlin/com/slack/circuit/retained/android/RetainedTest.kt",
+        "line": 429,
+        "col": 15,
+        "kind": "SimpleRef",
+        "name": "subject"
+      },
+      {
+        "path": "circuit-foundation/src/commonMain/kotlin/com/slack/circuit/foundation/navstack/SaveableNavStack.kt",
+        "line": 291,
+        "col": 31,
+        "kind": "MemberAccess",
+        "name": "key"
+      },
+      {
+        "path": "circuit-foundation/src/androidHostTest/kotlin/com/slack/circuit/foundation/FirstPartyRetainRecordLifecycleTest.kt",
+        "line": 233,
+        "col": 12,
+        "kind": "Call",
+        "name": "TestState"
+      },
+      {
+        "path": "circuit-retained/src/androidDeviceTest/kotlin/com/slack/circuit/retained/android/RetainedTest.kt",
+        "line": 464,
+        "col": 66,
+        "kind": "SimpleRef",
+        "name": "canRetainChecker"
+      },
+      {
+        "path": "circuitx/navigation/src/jvmTest/kotlin/com/slack/circuitx/navigation/intercepting/NavigationInterceptorTest.kt",
+        "line": 626,
+        "col": 33,
+        "kind": "SimpleRef",
+        "name": "TestScreen"
+      },
+      {
+        "path": "circuitx/navigation/src/jvmTest/kotlin/com/slack/circuitx/navigation/intercepting/NavigationEventListenerTest.kt",
+        "line": 189,
+        "col": 23,
+        "kind": "SimpleRef",
+        "name": "expectedBackStack"
+      },
+      {
+        "path": "circuitx/navigation/src/jvmTest/kotlin/com/slack/circuitx/navigation/intercepting/NavigationInterceptorTest.kt",
+        "line": 73,
+        "col": 45,
+        "kind": "SimpleRef",
+        "name": "TestScreen"
+      },
+      {
+        "path": "circuit-foundation/src/commonMain/kotlin/com/slack/circuit/foundation/navstack/SaveableNavStack.kt",
+        "line": 120,
+        "col": 4,
+        "kind": "Call",
+        "name": "push"
+      },
+      {
+        "path": "samples/star/src/commonMain/kotlin/com/slack/circuit/star/petdetail/PetDetailScreen.kt",
+        "line": 494,
+        "col": 10,
+        "kind": "NamedArg",
+        "name": "color"
+      },
+      {
+        "path": "circuit-retained/src/androidDeviceTest/kotlin/com/slack/circuit/retained/android/RetainedStateHolderTest.kt",
+        "line": 450,
+        "col": 35,
+        "kind": "SimpleRef",
+        "name": "screen"
+      },
+      {
+        "path": "circuit-foundation/src/commonMain/kotlin/com/slack/circuit/foundation/NavigableCircuitContent.kt",
+        "line": 548,
+        "col": 8,
+        "kind": "Call",
+        "name": "body"
+      },
+      {
+        "path": "circuitx/gesture-navigation/src/commonTest/kotlin/com/slack/circuitx/gesturenavigation/GestureNavigationStateTest.kt",
+        "line": 157,
+        "col": 37,
+        "kind": "SimpleRef",
+        "name": "TAG_COUNT"
+      },
+      {
+        "path": "circuit-retained/src/commonMain/kotlin/com/slack/circuit/retained/RememberRetained.kt",
+        "line": 524,
+        "col": 12,
+        "kind": "SimpleRef",
+        "name": "saved"
+      },
+      {
+        "path": "circuit-retained/src/androidDeviceTest/kotlin/com/slack/circuit/retained/android/RetainedTest.kt",
+        "line": 838,
+        "col": 2,
+        "kind": "Call",
+        "name": "TextField"
+      },
+      {
+        "path": "circuitx/navigation/src/commonMain/kotlin/com/slack/circuitx/navigation/intercepting/LoggingNavigationEventListener.kt",
+        "line": 23,
+        "col": 24,
+        "kind": "SimpleRef",
+        "name": "navStack"
+      },
+      {
+        "path": "circuit-foundation/src/commonTest/kotlin/com/slack/circuit/foundation/navstack/SaveableNavStackTest.kt",
+        "line": 133,
+        "col": 26,
+        "kind": "MemberAccess",
+        "name": "stateStore"
+      },
+      {
+        "path": "samples/tacos/src/main/kotlin/com/slack/circuit/tacos/step/ConfirmationOrderStep.kt",
+        "line": 47,
+        "col": 17,
+        "kind": "SimpleRef",
+        "name": "orderDetails"
+      },
+      {
+        "path": "circuitx/navigation/src/jvmTest/kotlin/com/slack/circuitx/navigation/intercepting/NavigationInterceptorTest.kt",
+        "line": 605,
+        "col": 25,
+        "kind": "MemberCall",
+        "name": "awaitResetRoot"
+      },
+      {
+        "path": "circuit-foundation/src/commonMain/kotlin/com/slack/circuit/foundation/NavigatorImpl.kt",
+        "line": 188,
+        "col": 33,
+        "kind": "SimpleRef",
+        "name": "navStack"
+      },
+      {
+        "path": "circuit-foundation/src/androidHostTest/kotlin/com/slack/circuit/foundation/AnsweringResultHandlerSaverTest.kt",
+        "line": 61,
+        "col": 18,
+        "kind": "Call",
+        "name": "RuntimeAnsweringResultHandler"
+      },
+      {
+        "path": "samples/star/src/commonMain/kotlin/com/slack/circuit/star/ui/ExpandableText.kt",
+        "line": 67,
+        "col": 24,
+        "kind": "NamedArg",
+        "name": "style"
+      },
+      {
+        "path": "samples/star/src/commonMain/kotlin/com/slack/circuit/star/repo/PetRepository.kt",
+        "line": 188,
+        "col": 43,
+        "kind": "TypeRef",
+        "name": "String"
+      },
+      {
+        "path": "circuitx/adaptive/src/jvmTest/kotlin/com/slack/circuitx/adaptive/PaneNavDecorationTest.kt",
+        "line": 220,
+        "col": 4,
+        "kind": "Call",
+        "name": "setNavContent"
+      },
+      {
+        "path": "samples/star/src/commonMain/kotlin/com/slack/circuit/star/benchmark/ListBenchmarksScreen.kt",
+        "line": 113,
+        "col": 23,
+        "kind": "NamedArg",
+        "name": "color"
+      },
+      {
+        "path": "circuit-foundation/src/commonMain/kotlin/com/slack/circuit/foundation/animation/AnimatedNavDecoration.kt",
+        "line": 118,
+        "col": 39,
+        "kind": "SimpleRef",
+        "name": "Navigation"
+      },
+      {
+        "path": "samples/star/src/commonMain/kotlin/com/slack/circuit/star/petdetail/PetDetailScreen.kt",
+        "line": 420,
+        "col": 49,
+        "kind": "MemberCall",
+        "name": "testTag"
+      },
+      {
+        "path": "samples/tacos/src/test/kotlin/com/slack/circuit/tacos/OrderTacosPresenterTest.kt",
+        "line": 151,
+        "col": 6,
+        "kind": "Call",
+        "name": "sink"
+      },
+      {
+        "path": "circuit-foundation/src/commonTest/kotlin/com/slack/circuit/foundation/AnsweringNavigatorTest.kt",
+        "line": 302,
+        "col": 16,
+        "kind": "Call",
+        "name": "error"
+      },
+      {
+        "path": "circuitx/gesture-navigation/src/commonMain/kotlin/com/slack/circuitx/gesturenavigation/SlideOverNavDecoration.kt",
+        "line": 442,
+        "col": 60,
+        "kind": "SimpleRef",
+        "name": "TransitionSpec"
+      },
+      {
+        "path": "circuit-retained/src/androidDeviceTest/kotlin/com/slack/circuit/retained/android/RetainedTest.kt",
+        "line": 132,
+        "col": 4,
+        "kind": "Call",
+        "name": "setActivityContent"
+      },
+      {
+        "path": "circuit-codegen/src/test/kotlin/com/slack/circuit/codegen/CircuitSymbolProcessorTest.kt",
+        "line": 2376,
+        "col": 6,
+        "kind": "NamedArg",
+        "name": "expectedContent"
+      },
+      {
+        "path": "circuitx/navigation/src/jvmTest/kotlin/com/slack/circuitx/navigation/intercepting/NavigationInterceptorTest.kt",
+        "line": 550,
+        "col": 8,
+        "kind": "Call",
+        "name": "ResetRootEvent"
+      },
+      {
+        "path": "samples/star/src/commonMain/kotlin/com/slack/circuit/star/petdetail/PetDetailScreen.kt",
+        "line": 554,
+        "col": 8,
+        "kind": "NamedArg",
+        "name": "style"
+      },
+      {
+        "path": "samples/star/src/androidHostTest/kotlin/com/slack/circuit/star/petdetail/PetDetailUiTest.kt",
+        "line": 82,
+        "col": 64,
+        "kind": "MemberAccess",
+        "name": "Loading"
+      },
+      {
+        "path": "circuitx/adaptive/src/commonMain/kotlin/com/slack/circuitx/adaptive/PaneNavDecoration.kt",
+        "line": 347,
+        "col": 23,
+        "kind": "MemberCall",
+        "name": "layoutId"
+      },
+      {
+        "path": "circuit-test/src/commonMain/kotlin/com/slack/circuit/test/TestEventSink.kt",
+        "line": 166,
+        "col": 10,
+        "kind": "SimpleRef",
+        "name": "received"
+      },
+      {
+        "path": "circuit-foundation/src/androidHostTest/kotlin/com/slack/circuit/foundation/FirstPartyRetainRecordLifecycleTest.kt",
+        "line": 258,
+        "col": 8,
+        "kind": "SimpleRef",
+        "name": "navigator"
+      },
+      {
+        "path": "samples/star/src/commonMain/kotlin/com/slack/circuit/star/petdetail/PetDetailScreen.kt",
+        "line": 322,
+        "col": 41,
+        "kind": "TypeRef",
+        "name": "PaddingValues"
+      },
+      {
+        "path": "samples/tacos/src/test/kotlin/com/slack/circuit/tacos/step/ToppingsProducerImplTest.kt",
+        "line": 80,
+        "col": 6,
+        "kind": "Call",
+        "name": "moleculeFlow"
+      },
+      {
+        "path": "circuit-test/src/commonMain/kotlin/com/slack/circuit/test/TestEventSink.kt",
+        "line": 131,
+        "col": 51,
+        "kind": "TypeRef",
+        "name": "UiEvent"
+      },
+      {
+        "path": "backstack/src/commonTest/kotlin/com/slack/circuit/backstack/SaveableBackStackTest.kt",
+        "line": 108,
+        "col": 15,
+        "kind": "SimpleRef",
+        "name": "backStack"
+      },
+      {
+        "path": "circuit-serialization/src/jvmTest/kotlin/com/slack/circuit/serialization/SerializableCircuitSaverTest.kt",
+        "line": 519,
+        "col": 19,
+        "kind": "SimpleRef",
+        "name": "value"
+      },
+      {
+        "path": "circuit-retained/src/androidDeviceTest/kotlin/com/slack/circuit/retained/android/ProduceAndCollectAsRetainedStateTest.kt",
+        "line": 78,
+        "col": 4,
+        "kind": "Call",
+        "name": "setActivityContent"
+      },
+      {
+        "path": "circuit-codegen/src/test/kotlin/com/slack/circuit/codegen/CircuitSerializationProcessorTest.kt",
+        "line": 341,
+        "col": 15,
+        "kind": "MemberCall",
+        "name": "trimIndent"
+      },
+      {
+        "path": "circuitx/overlays/src/commonMain/kotlin/com/slack/circuitx/overlays/BottomSheetOverlay.kt",
+        "line": 84,
+        "col": 35,
+        "kind": "TypeRef",
+        "name": "Unit"
+      },
+      {
+        "path": "samples/star/src/commonMain/kotlin/com/slack/circuit/star/petlist/Filters.kt",
+        "line": 21,
+        "col": 18,
+        "kind": "TypeRef",
+        "name": "Filters"
+      },
+      {
+        "path": "circuitx/effects/src/androidHostTest/kotlin/com/slack/circuitx/effects/RememberImpressionNavigatorTest.kt",
+        "line": 77,
+        "col": 22,
+        "kind": "SimpleRef",
+        "name": "count"
+      },
+      {
+        "path": "samples/star/src/androidMain/kotlin/com/slack/circuit/star/MainActivity.kt",
+        "line": 83,
+        "col": 14,
+        "kind": "Call",
+        "name": "error"
+      },
+      {
+        "path": "circuit-codegen/src/test/kotlin/com/slack/circuit/codegen/SubCircuitTargetProcessorTest.kt",
+        "line": 889,
+        "col": 70,
+        "kind": "SimpleRef",
+        "name": "result"
+      },
+      {
+        "path": "backstack/src/commonJvmTest/kotlin/com/slack/circuit/backstack/RememberSaveableBackstackTest.kt",
+        "line": 74,
+        "col": 40,
+        "kind": "MemberAccess",
+        "name": "ScreenB"
+      },
+      {
+        "path": "circuit-foundation/src/commonJvmTest/kotlin/com/slack/circuit/foundation/NavigableCircuitSaveableStateTest.kt",
+        "line": 380,
+        "col": 50,
+        "kind": "SimpleRef",
+        "name": "key"
+      },
+      {
+        "path": "samples/star/src/commonMain/kotlin/com/slack/circuit/star/repo/PetRepository.kt",
+        "line": 85,
+        "col": 7,
+        "kind": "MemberCall",
+        "name": "mapToList"
+      },
+      {
+        "path": "circuitx/adaptive/src/commonMain/kotlin/com/slack/circuitx/adaptive/PaneNavDecoration.kt",
+        "line": 734,
+        "col": 12,
+        "kind": "TypeRef",
+        "name": "PaneSplit"
+      },
+      {
+        "path": "circuitx/gesture-navigation/src/androidHostTest/kotlin/com/slack/circuitx/gesturenavigation/BackNavigationTest.kt",
+        "line": 64,
+        "col": 42,
+        "kind": "Call",
+        "name": "rememberNavigationEventState"
+      },
+      {
+        "path": "circuitx/gesture-navigation/src/androidHostTest/kotlin/com/slack/circuitx/gesturenavigation/SlideOverAdjacentRetentionTest.kt",
+        "line": 194,
+        "col": 2,
+        "kind": "Call",
+        "name": "DisposableEffect"
+      },
+      {
+        "path": "samples/tacos/src/main/kotlin/com/slack/circuit/tacos/OrderTacosCircuit.kt",
+        "line": 212,
+        "col": 39,
+        "kind": "SimpleRef",
+        "name": "Direction"
+      },
+      {
+        "path": "circuitx/navigation/src/jvmTest/kotlin/com/slack/circuitx/navigation/intercepting/NavigationInterceptorTest.kt",
+        "line": 622,
+        "col": 23,
+        "kind": "SimpleRef",
+        "name": "navStack"
+      },
+      {
+        "path": "circuit-foundation/src/commonMain/kotlin/com/slack/circuit/foundation/EventListener.kt",
+        "line": 35,
+        "col": 15,
+        "kind": "TypeRef",
+        "name": "Navigator"
+      },
+      {
+        "path": "samples/star/src/jvmTest/kotlin/com/slack/circuit/star/TestCircuitSaver.jvm.kt",
+        "line": 15,
+        "col": 40,
+        "kind": "TypeRef",
+        "name": "CircuitSaver"
+      },
+      {
+        "path": "samples/tacos/src/test/kotlin/com/slack/circuit/tacos/step/ToppingsProducerImplTest.kt",
+        "line": 28,
+        "col": 51,
+        "kind": "TypeRef",
+        "name": "State"
+      },
+      {
+        "path": "circuit-serialization/src/jvmTest/kotlin/com/slack/circuit/serialization/SerializableCircuitSaverTest.kt",
+        "line": 276,
+        "col": 4,
+        "kind": "Call",
+        "name": "assertEquals"
+      },
+      {
+        "path": "circuit-codegen/src/main/kotlin/com/slack/circuit/codegen/CircuitSerializationProcessor.kt",
+        "line": 152,
+        "col": 18,
+        "kind": "MemberAccess",
+        "name": "arguments"
+      },
+      {
+        "path": "circuit-foundation/src/jvmTest/kotlin/com/slack/circuit/foundation/NavigableCircuitConditionalRetainTest.kt",
+        "line": 338,
+        "col": 13,
+        "kind": "TypeRef",
+        "name": "ScreenD"
+      },
+      {
+        "path": "samples/star/src/commonMain/kotlin/com/slack/circuit/star/data/socialteesnyc/models.kt",
+        "line": 14,
+        "col": 1,
+        "kind": "AnnotationRef",
+        "name": "Serializable"
+      },
+      {
+        "path": "samples/tacos/src/test/kotlin/com/slack/circuit/tacos/OrderTacosPresenterTest.kt",
+        "line": 53,
+        "col": 41,
+        "kind": "MemberAccess",
+        "name": "Next"
+      },
+      {
+        "path": "samples/inbox/src/commonTest/kotlin/com/slack/circuit/sample/inbox/detail/EmailDetailPresenterTest.kt",
+        "line": 25,
+        "col": 19,
+        "kind": "Call",
+        "name": "awaitLoaded"
+      },
+      {
+        "path": "circuit-foundation/src/commonJvmTest/kotlin/com/slack/circuit/foundation/NavigableCircuitRetainedStateTest.kt",
+        "line": 109,
+        "col": 20,
+        "kind": "SimpleRef",
+        "name": "TAG_COUNT"
+      },
+      {
+        "path": "circuit-foundation/src/commonMain/kotlin/com/slack/circuit/foundation/Circuit.kt",
+        "line": 153,
+        "col": 45,
+        "kind": "MemberAccess",
+        "name": "size"
+      },
+      {
+        "path": "circuit-codegen/src/test/kotlin/com/slack/circuit/codegen/CircuitSymbolProcessorTest.kt",
+        "line": 1738,
+        "col": 6,
+        "kind": "Call",
+        "name": "assertThat"
+      },
+      {
+        "path": "circuit-codegen/src/test/kotlin/com/slack/circuit/codegen/CircuitSymbolProcessorTest.kt",
+        "line": 2756,
+        "col": 12,
+        "kind": "SimpleRef",
+        "name": "CodegenMode"
+      },
+      {
+        "path": "samples/star/src/commonMain/kotlin/com/slack/circuit/star/petdetail/PetDetailScreen.kt",
+        "line": 138,
+        "col": 52,
+        "kind": "Call",
+        "name": "emptyList"
+      },
+      {
+        "path": "samples/star/src/androidHostTest/kotlin/com/slack/circuit/star/petdetail/PetDetailUiTest.kt",
+        "line": 96,
+        "col": 20,
+        "kind": "SimpleRef",
+        "name": "ANIMAL_CONTAINER_TAG"
+      },
+      {
+        "path": "samples/star/src/commonMain/kotlin/com/slack/circuit/star/ui/Color.kt",
+        "line": 191,
+        "col": 34,
+        "kind": "Call",
+        "name": "Color"
+      },
+      {
+        "path": "circuit-retained/src/androidDeviceTest/kotlin/com/slack/circuit/retained/android/FirstPartyRetainInteropTest.kt",
+        "line": 145,
+        "col": 4,
+        "kind": "Call",
+        "name": "switchScreens"
+      },
+      {
+        "path": "circuitx/overlays/src/commonMain/kotlin/com/slack/circuitx/overlays/BottomSheetOverlay.kt",
+        "line": 122,
+        "col": 16,
+        "kind": "TypeRef",
+        "name": "Shape"
+      },
+      {
+        "path": "samples/bottom-navigation/src/androidHostTest/kotlin/com/slack/circuit/sample/navigation/NavigationTest.kt",
+        "line": 47,
+        "col": 4,
+        "kind": "Call",
+        "name": "assertEquals"
+      },
+      {
+        "path": "circuitx/adaptive/src/commonMain/kotlin/com/slack/circuitx/adaptive/PaneStrategy.kt",
+        "line": 119,
+        "col": 29,
+        "kind": "TypeRef",
+        "name": "String"
+      },
+      {
+        "path": "circuit-foundation/src/commonMain/kotlin/com/slack/circuit/foundation/Circuit.kt",
+        "line": 79,
+        "col": 57,
+        "kind": "TypeRef",
+        "name": "Screen"
+      },
+      {
+        "path": "circuitx/navigation/src/jvmTest/kotlin/com/slack/circuitx/navigation/intercepting/NavigationEventListenerTest.kt",
+        "line": 210,
+        "col": 8,
+        "kind": "Call",
+        "name": "setTestContent"
+      },
+      {
+        "path": "samples/inbox/src/commonMain/kotlin/com/slack/circuit/sample/inbox/di/CircuitProviders.kt",
+        "line": 22,
+        "col": 3,
+        "kind": "AnnotationRef",
+        "name": "Multibinds"
+      },
+      {
+        "path": "circuit-foundation/src/commonTest/kotlin/com/slack/circuit/foundation/navstack/SaveableNavStackTest.kt",
+        "line": 148,
+        "col": 38,
+        "kind": "SimpleRef",
+        "name": "CircuitSaver"
+      },
+      {
+        "path": "circuit-foundation/src/jvmTest/kotlin/com/slack/circuit/foundation/EventListenerTest.kt",
+        "line": 67,
+        "col": 24,
+        "kind": "MemberAccess",
+        "name": "events"
+      },
+      {
+        "path": "samples/inbox/src/commonMain/kotlin/com/slack/circuit/sample/inbox/list/InboxListPresenter.kt",
+        "line": 51,
+        "col": 3,
+        "kind": "AnnotationRef",
+        "name": "CircuitInject"
+      },
+      {
+        "path": "circuit-retained/src/commonMain/kotlin/com/slack/circuit/retained/RememberRetained.kt",
+        "line": 255,
+        "col": 81,
+        "kind": "SimpleRef",
+        "name": "inputs"
+      },
+      {
+        "path": "circuitx/adaptive/src/commonMain/kotlin/com/slack/circuitx/adaptive/PaneNavDecoration.kt",
+        "line": 1004,
+        "col": 15,
+        "kind": "MemberAccess",
+        "name": "DetailStacked"
+      },
+      {
+        "path": "circuitx/adaptive/src/jvmTest/kotlin/com/slack/circuitx/adaptive/PaneReplaceInterceptorTest.kt",
+        "line": 61,
+        "col": 30,
+        "kind": "Call",
+        "name": "Other"
+      },
+      {
+        "path": "circuitx/gesture-navigation/src/androidHostTest/kotlin/com/slack/circuitx/gesturenavigation/GestureNavigationEventListenerTest.kt",
+        "line": 94,
+        "col": 18,
+        "kind": "Call",
+        "name": "createTestCircuit"
+      },
+      {
+        "path": "circuitx/adaptive/src/commonMain/kotlin/com/slack/circuitx/adaptive/ListDetailPaneStrategy.kt",
+        "line": 237,
+        "col": 26,
+        "kind": "SimpleRef",
+        "name": "ListDetailPaneDefaults"
+      },
+      {
+        "path": "circuit-foundation/src/commonJvmTest/kotlin/com/slack/circuit/foundation/PausableStateTest.kt",
+        "line": 76,
+        "col": 8,
+        "kind": "Call",
+        "name": "assertTextEquals"
+      },
+      {
+        "path": "samples/inbox/src/commonMain/kotlin/com/slack/circuit/sample/inbox/detail/EmailDetailPresenter.kt",
+        "line": 49,
+        "col": 51,
+        "kind": "SimpleRef",
+        "name": "navigator"
+      },
+      {
+        "path": "circuit-foundation/src/androidHostTest/kotlin/com/slack/circuit/foundation/NavigableCircuitRetainedStateAndroidTest.kt",
+        "line": 95,
+        "col": 20,
+        "kind": "SimpleRef",
+        "name": "TAG_COUNT"
+      },
+      {
+        "path": "circuit-codegen/src/main/kotlin/com/slack/circuit/codegen/CircuitSymbols.kt",
+        "line": 46,
+        "col": 55,
+        "kind": "TypeRef",
+        "name": "KSType"
+      },
+      {
+        "path": "circuitx/adaptive/src/jvmTest/kotlin/com/slack/circuitx/adaptive/ListDetailPaneStrategyTest.kt",
+        "line": 160,
+        "col": 48,
+        "kind": "Call",
+        "name": "Detail"
+      },
+      {
+        "path": "circuitx/navigation/src/jvmTest/kotlin/com/slack/circuitx/navigation/intercepting/NavigationInterceptorTest.kt",
+        "line": 502,
+        "col": 26,
+        "kind": "MemberCall",
+        "name": "Rewrite"
+      },
+      {
+        "path": "circuitx/effects/src/androidHostTest/kotlin/com/slack/circuitx/effects/ImpressionEffectScrollTest.kt",
+        "line": 76,
+        "col": 10,
+        "kind": "Call",
+        "name": "assertTrue"
+      },
+      {
+        "path": "samples/star/src/iosMain/kotlin/com/slack/circuit/star/imageviewer/ImageViewer.ios.kt",
+        "line": 13,
+        "col": 2,
+        "kind": "Call",
+        "name": "BasicImageViewer"
+      },
+      {
+        "path": "circuit-retained/src/jvmTest/kotlin/com/slack/circuit/retained/RememberObserverCompatibilityTest.kt",
+        "line": 46,
+        "col": 4,
+        "kind": "SimpleRef",
+        "name": "CircuitRetainedSettings"
+      },
+      {
+        "path": "samples/star/src/commonMain/kotlin/com/slack/circuit/star/ui/Theme.kt",
+        "line": 228,
+        "col": 4,
+        "kind": "NamedArg",
+        "name": "surfaceVariant"
+      },
+      {
+        "path": "circuit-serialization-reflect/src/jvmTest/kotlin/com/slack/circuit/serialization/reflect/ReflectiveSerializableCircuitSaverTest.kt",
+        "line": 34,
+        "col": 49,
+        "kind": "TypeRef",
+        "name": "String"
+      },
+      {
+        "path": "samples/inbox/src/commonTest/kotlin/com/slack/circuit/sample/inbox/list/InboxListPresenterTest.kt",
+        "line": 83,
+        "col": 49,
+        "kind": "TypeRef",
+        "name": "InboxListScreen"
+      },
+      {
+        "path": "circuit-codegen/src/main/kotlin/com/slack/circuit/codegen/CircuitSymbolProcessorProvider.kt",
+        "line": 354,
+        "col": 17,
+        "kind": "MemberAccess",
+        "name": "providesAssistedParamsToFunctions"
+      },
+      {
+        "path": "circuit-retained/src/jvmTest/kotlin/com/slack/circuit/retained/RetainApiCompilationTest.kt",
+        "line": 69,
+        "col": 41,
+        "kind": "SimpleRef",
+        "name": "stateSaver"
+      },
+      {
+        "path": "samples/counter/src/commonMain/kotlin/com/slack/circuit/sample/counter/CounterApp.kt",
+        "line": 46,
+        "col": 3,
+        "kind": "TypeRef",
+        "name": "Circuit"
+      },
+      {
+        "path": "samples/tacos/src/test/kotlin/com/slack/circuit/tacos/step/ConfirmationProducerTest.kt",
+        "line": 20,
+        "col": 74,
+        "kind": "Call",
+        "name": "runTest"
+      },
+      {
+        "path": "circuitx/navigation/src/jvmTest/kotlin/com/slack/circuitx/navigation/intercepting/NavigationInterceptorTest.kt",
+        "line": 542,
+        "col": 10,
+        "kind": "SimpleRef",
+        "name": "TestScreen"
+      },
+      {
+        "path": "samples/star/src/androidHostTest/kotlin/com/slack/circuit/star/petlist/PetListUiTest.kt",
+        "line": 69,
+        "col": 6,
+        "kind": "Call",
+        "name": "onNodeWithTag"
+      },
+      {
+        "path": "samples/counter/apps/src/jvmMain/kotlin/com/slack/circuit/sample/counter/desktop/DesktopCounterCircuit.kt",
+        "line": 160,
+        "col": 12,
+        "kind": "Call",
+        "name": "buildCircuit"
+      },
+      {
+        "path": "circuitx/gesture-navigation/src/androidMain/kotlin/com/slack/circuitx/gesturenavigation/AndroidPredictiveBackNavigationDecoration.kt",
+        "line": 40,
+        "col": 33,
+        "kind": "TypeRef",
+        "name": "Factory"
+      },
+      {
+        "path": "samples/star/src/commonMain/kotlin/com/slack/circuit/star/petlist/PetListScreen.kt",
+        "line": 516,
+        "col": 8,
+        "kind": "SimpleRef",
+        "name": "Modifier"
+      },
+      {
+        "path": "circuit-foundation/src/commonJvmTest/kotlin/com/slack/circuit/foundation/NavigableCircuitSaveableStateTest.kt",
+        "line": 206,
+        "col": 20,
+        "kind": "SimpleRef",
+        "name": "TAG_COUNT"
+      },
+      {
+        "path": "circuitx/gesture-navigation/src/iosTest/kotlin/com/slack/circuitx/gesturenavigation/BackNavigationTest.kt",
+        "line": 84,
+        "col": 50,
+        "kind": "SimpleRef",
+        "name": "TestScreen"
+      },
+      {
+        "path": "circuit-serialization/src/androidHostTest/kotlin/com/slack/circuit/serialization/SerializableCircuitSaverAndroidTest.kt",
+        "line": 46,
+        "col": 17,
+        "kind": "Call",
+        "name": "SerializableScreen"
+      },
+      {
+        "path": "circuitx/adaptive/src/commonMain/kotlin/com/slack/circuitx/adaptive/PaneAnimatedNavDecoratorFactory.kt",
+        "line": 61,
+        "col": 4,
+        "kind": "TypeRef",
+        "name": "AnimatedContentTransitionScope"
+      },
+      {
+        "path": "circuit-foundation/src/commonMain/kotlin/com/slack/circuit/foundation/navstack/NavStackRecordLocalProvider.kt",
+        "line": 32,
+        "col": 20,
+        "kind": "MemberAccess",
+        "name": "size"
+      },
+      {
+        "path": "samples/star/src/commonMain/kotlin/com/slack/circuit/star/home/BottomNavItem.kt",
+        "line": 22,
+        "col": 25,
+        "kind": "TypeRef",
+        "name": "Screen"
+      },
+      {
+        "path": "samples/star/src/androidHostTest/kotlin/com/slack/circuit/star/petlist/PetListUiTest.kt",
+        "line": 136,
+        "col": 8,
+        "kind": "NamedArg",
+        "name": "id"
+      },
+      {
+        "path": "samples/tacos/src/main/kotlin/com/slack/circuit/tacos/step/ConfirmationOrderStep.kt",
+        "line": 128,
+        "col": 25,
+        "kind": "SimpleRef",
+        "name": "Modifier"
+      },
+      {
+        "path": "circuitx/navigation/src/jvmTest/kotlin/com/slack/circuitx/navigation/intercepting/NavigationEventListenerTest.kt",
+        "line": 65,
+        "col": 61,
+        "kind": "MemberCall",
+        "name": "subList"
+      },
+      {
+        "path": "circuit-retained/src/androidDeviceTest/kotlin/com/slack/circuit/retained/android/RetainedTest.kt",
+        "line": 542,
+        "col": 23,
+        "kind": "SimpleRef",
+        "name": "content"
+      },
+      {
+        "path": "circuit-codegen/src/main/kotlin/com/slack/circuit/codegen/CircuitSymbols.kt",
+        "line": 19,
+        "col": 65,
+        "kind": "SimpleRef",
+        "name": "CircuitNames"
+      },
+      {
+        "path": "circuit-retained/src/jvmTest/kotlin/com/slack/circuit/retained/RetainedValuesStoreOwnerTest.kt",
+        "line": 91,
+        "col": 15,
+        "kind": "SimpleRef",
+        "name": "first"
+      },
+      {
+        "path": "samples/star/src/commonMain/kotlin/com/slack/circuit/star/petlist/PetListScreen.kt",
+        "line": 403,
+        "col": 12,
+        "kind": "Call",
+        "name": "eventSink"
+      },
+      {
+        "path": "samples/bottom-navigation/src/commonMain/kotlin/com/slack/circuit/sample/navigation/ContentScaffold.kt",
+        "line": 77,
+        "col": 8,
+        "kind": "NamedArg",
+        "name": "textAlign"
+      },
+      {
+        "path": "samples/tacos/src/main/kotlin/com/slack/circuit/tacos/step/ConfirmationOrderStep.kt",
+        "line": 110,
+        "col": 65,
+        "kind": "MemberCall",
+        "name": "align"
+      },
+      {
+        "path": "circuit-foundation/src/commonTest/kotlin/com/slack/circuit/foundation/AnsweringNavigatorTest.kt",
+        "line": 158,
+        "col": 19,
+        "kind": "Call",
+        "name": "listOf"
+      },
+      {
+        "path": "backstack/src/commonJvmTest/kotlin/com/slack/circuit/backstack/RememberSaveableBackstackTest.kt",
+        "line": 29,
+        "col": 7,
+        "kind": "MemberCall",
+        "name": "test"
+      },
+      {
+        "path": "samples/star/src/commonMain/kotlin/com/slack/circuit/star/repo/PetRepository.kt",
+        "line": 184,
+        "col": 6,
+        "kind": "Call",
+        "name": "logUpdate"
+      },
+      {
+        "path": "circuitx/effects/src/androidHostTest/kotlin/com/slack/circuitx/effects/RememberImpressionNavigatorTest.kt",
+        "line": 157,
+        "col": 64,
+        "kind": "TypeRef",
+        "name": "Long"
+      },
+      {
+        "path": "samples/inbox/src/commonTest/kotlin/com/slack/circuit/sample/inbox/detail/EmailDetailPresenterTest.kt",
+        "line": 41,
+        "col": 6,
+        "kind": "Call",
+        "name": "assertThat"
+      },
+      {
+        "path": "circuit-codegen/src/main/kotlin/com/slack/circuit/codegen/CircuitSymbolProcessorProvider.kt",
+        "line": 150,
+        "col": 39,
+        "kind": "SimpleRef",
+        "name": "constructorBuilder"
+      },
+      {
+        "path": "samples/tutorial/src/commonMain/kotlin/com/slack/circuit/tutorial/common/sharedelements/ui.kt",
+        "line": 101,
+        "col": 10,
+        "kind": "NamedArg",
+        "name": "style"
+      },
+      {
+        "path": "circuit-retained/src/commonMain/kotlin/com/slack/circuit/retained/RetainedStateHolder.kt",
+        "line": 46,
+        "col": 42,
+        "kind": "TypeRef",
+        "name": "String"
+      },
+      {
+        "path": "circuit-codegen/src/main/kotlin/com/slack/circuit/codegen/CodegenTarget.kt",
+        "line": 220,
+        "col": 60,
+        "kind": "TypeRef",
+        "name": "FactoryType"
+      },
+      {
+        "path": "circuit-codegen/src/main/kotlin/com/slack/circuit/codegen/CircuitSymbolProcessorProvider.kt",
+        "line": 167,
+        "col": 13,
+        "kind": "MemberCall",
+        "name": "annotateFactory"
+      },
+      {
+        "path": "circuitx/overlays/src/commonMain/kotlin/com/slack/circuitx/overlays/BottomSheetOverlay.kt",
+        "line": 206,
+        "col": 25,
+        "kind": "SimpleRef",
+        "name": "pendingResult"
+      },
+      {
+        "path": "circuit-codegen/src/main/kotlin/com/slack/circuit/codegen/CodegenTarget.kt",
+        "line": 175,
+        "col": 43,
+        "kind": "SimpleRef",
+        "name": "CircuitNames"
+      },
+      {
+        "path": "circuit-foundation/src/androidHostTest/kotlin/com/slack/circuit/foundation/FirstPartyRetainRecordLifecycleTest.kt",
+        "line": 136,
+        "col": 50,
+        "kind": "MemberCall",
+        "name": "isEqualTo"
+      },
+      {
+        "path": "circuitx/gesture-navigation/src/androidHostTest/kotlin/com/slack/circuitx/gesturenavigation/SlideOverAdjacentRetentionTest.kt",
+        "line": 186,
+        "col": 1,
+        "kind": "AnnotationRef",
+        "name": "Composable"
+      },
+      {
+        "path": "circuit-retained/src/androidDeviceTest/kotlin/com/slack/circuit/retained/android/RetainedStateHolderTest.kt",
+        "line": 182,
+        "col": 6,
+        "kind": "Call",
+        "name": "assertThat"
+      },
+      {
+        "path": "circuit-retained/src/androidDeviceTest/kotlin/com/slack/circuit/retained/android/RetainedTest.kt",
+        "line": 93,
+        "col": 53,
+        "kind": "SimpleRef",
+        "name": "continuity"
+      },
+      {
+        "path": "samples/star/src/commonMain/kotlin/com/slack/circuit/star/petdetail/PetPhotoCarouselScreen.kt",
+        "line": 229,
+        "col": 73,
+        "kind": "MemberAccess",
+        "name": "PostExit"
+      },
+      {
+        "path": "circuitx/adaptive/src/jvmTest/kotlin/com/slack/circuitx/adaptive/PaneNavDecorationTest.kt",
+        "line": 853,
+        "col": 11,
+        "kind": "TypeRef",
+        "name": "Detail"
+      },
+      {
+        "path": "circuitx/effects/src/commonMain/kotlin/com/slack/circuitx/effects/ImpressionEffect.kt",
+        "line": 99,
+        "col": 47,
+        "kind": "SimpleRef",
+        "name": "delegate"
+      },
+      {
+        "path": "circuitx/adaptive/src/jvmTest/kotlin/com/slack/circuitx/adaptive/PaneNavDecorationTest.kt",
+        "line": 755,
+        "col": 4,
+        "kind": "Call",
+        "name": "runOnIdle"
+      },
+      {
+        "path": "circuitx/navigation/src/jvmTest/kotlin/com/slack/circuitx/navigation/intercepting/FailureNotifierTest.kt",
+        "line": 89,
+        "col": 22,
+        "kind": "MemberCall",
+        "name": "queueGoTo"
+      },
+      {
+        "path": "circuit-foundation/src/commonTest/kotlin/com/slack/circuit/foundation/TestScreens.kt",
+        "line": 19,
+        "col": 52,
+        "kind": "TypeRef",
+        "name": "String"
+      },
+      {
+        "path": "samples/inbox/src/commonMain/kotlin/com/slack/circuit/sample/inbox/list/InboxListUi.kt",
+        "line": 124,
+        "col": 17,
+        "kind": "SimpleRef",
+        "name": "email"
+      },
+      {
+        "path": "circuit-retained/src/androidDeviceTest/kotlin/com/slack/circuit/retained/android/RetainedStateHolderTest.kt",
+        "line": 81,
+        "col": 44,
+        "kind": "MemberCall",
+        "name": "isEqualTo"
+      },
+      {
+        "path": "circuit-foundation/src/commonTest/kotlin/com/slack/circuit/foundation/navstack/SaveableNavStackTest.kt",
+        "line": 79,
+        "col": 4,
+        "kind": "Call",
+        "name": "assertEquals"
+      },
+      {
+        "path": "circuitx/gesture-navigation/src/commonMain/kotlin/com/slack/circuitx/gesturenavigation/SlideOverNavDecoration.kt",
+        "line": 241,
+        "col": 43,
+        "kind": "MemberAccess",
+        "name": "key"
+      },
+      {
+        "path": "samples/star/src/commonTest/kotlin/com/slack/circuit/star/petdetail/PetDetailPresenterTest.kt",
+        "line": 30,
+        "col": 60,
+        "kind": "Call",
+        "name": "runTest"
+      },
+      {
+        "path": "samples/star/src/commonMain/kotlin/com/slack/circuit/star/imageviewer/ImageViewerScreen.kt",
+        "line": 187,
+        "col": 12,
+        "kind": "SimpleRef",
+        "name": "overlayTransition"
+      },
+      {
+        "path": "circuit-runtime/src/commonMain/kotlin/com/slack/circuit/runtime/CircuitContext.kt",
+        "line": 52,
+        "col": 11,
+        "kind": "MemberAccess",
+        "name": "tags"
+      },
+      {
+        "path": "circuit-retained/src/commonMain/kotlin/com/slack/circuit/retained/RetainedValuesStoreProvider.kt",
+        "line": 57,
+        "col": 1,
+        "kind": "AnnotationRef",
+        "name": "Composable"
+      },
+      {
+        "path": "samples/star/src/androidMain/kotlin/com/slack/circuit/star/navigation/OpenUrlScreen.android.kt",
+        "line": 9,
+        "col": 21,
+        "kind": "SimpleRef",
+        "name": "AppScope"
+      },
+      {
+        "path": "circuitx/adaptive/src/commonMain/kotlin/com/slack/circuitx/adaptive/PaneNavDecoration.kt",
+        "line": 260,
+        "col": 33,
+        "kind": "Call",
+        "name": "arrayOfNulls"
+      },
+      {
+        "path": "circuit-foundation/src/commonJvmTest/kotlin/com/slack/circuit/foundation/RetainedContentPresenceIndicatorTest.kt",
+        "line": 91,
+        "col": 30,
+        "kind": "MemberAccess",
+        "name": "exitCount"
+      },
+      {
+        "path": "samples/star/src/commonMain/kotlin/com/slack/circuit/star/StarCircuitApp.kt",
+        "line": 36,
+        "col": 1,
+        "kind": "AnnotationRef",
+        "name": "Composable"
+      },
+      {
+        "path": "samples/tutorial/src/androidMain/kotlin/com/slack/circuit/tutorial/sharedelements/InboxScreen.kt",
+        "line": 67,
+        "col": 6,
+        "kind": "Call",
+        "name": "items"
+      },
+      {
+        "path": "circuit-foundation/src/commonTest/kotlin/com/slack/circuit/foundation/animation/DetermineAnimatedNavEventTest.kt",
+        "line": 43,
+        "col": 51,
+        "kind": "NamedArg",
+        "name": "backwardItems"
+      },
+      {
+        "path": "circuit-foundation/src/commonJvmTest/kotlin/com/slack/circuit/foundation/NavigableCircuitSaveableStateTest.kt",
+        "line": 315,
+        "col": 20,
+        "kind": "SimpleRef",
+        "name": "TAG_LABEL"
+      },
+      {
+        "path": "circuit-codegen/src/test/kotlin/com/slack/circuit/codegen/CircuitSymbolProcessorTest.kt",
+        "line": 1617,
+        "col": 20,
+        "kind": "SimpleRef",
+        "name": "CodegenMode"
+      },
+      {
+        "path": "circuitx/gesture-navigation/src/androidHostTest/kotlin/com/slack/circuitx/gesturenavigation/GestureNavigationEventListenerTest.kt",
+        "line": 118,
+        "col": 4,
+        "kind": "SimpleRef",
+        "name": "progressCount"
+      },
+      {
+        "path": "samples/inbox/src/commonMain/kotlin/com/slack/circuit/sample/inbox/detail/EmailDetailUi.kt",
+        "line": 77,
+        "col": 73,
+        "kind": "MemberAccess",
+        "name": "dp"
+      },
+      {
+        "path": "circuit-codegen/src/main/kotlin/com/slack/circuit/codegen/CodegenMode.kt",
+        "line": 183,
+        "col": 11,
+        "kind": "MemberCall",
+        "name": "addMember"
+      },
+      {
+        "path": "circuit-foundation/src/androidHostTest/kotlin/com/slack/circuit/foundation/NavigableCircuitSaveableStateAndroidTest.kt",
+        "line": 74,
+        "col": 31,
+        "kind": "MemberCall",
+        "name": "assertTextEquals"
+      },
+      {
+        "path": "circuitx/adaptive/src/jvmTest/kotlin/com/slack/circuitx/adaptive/PaneNavigationTest.kt",
+        "line": 301,
+        "col": 24,
+        "kind": "SimpleRef",
+        "name": "PaneRole"
+      },
+      {
+        "path": "circuit-foundation/src/commonMain/kotlin/com/slack/circuit/foundation/internal/PredictiveBackHandler.kt",
+        "line": 86,
+        "col": 30,
+        "kind": "SimpleRef",
+        "name": "progress"
+      },
+      {
+        "path": "circuit-foundation/src/androidDeviceTest/kotlin/com/slack/circuit/foundation/SaveableRestRootTest.kt",
+        "line": 29,
+        "col": 7,
+        "kind": "AnnotationRef",
+        "name": "Rule"
+      },
+      {
+        "path": "circuit-foundation/src/commonJvmTest/kotlin/com/slack/circuit/foundation/RememberDefaultCircuitSaverTest.kt",
+        "line": 38,
+        "col": 52,
+        "kind": "SimpleRef",
+        "name": "configuredSaver"
+      },
+      {
+        "path": "circuit-retained/src/commonMain/kotlin/com/slack/circuit/retained/RetainedValuesStoreProvider.kt",
+        "line": 42,
+        "col": 35,
+        "kind": "SimpleRef",
+        "name": "lease"
+      },
+      {
+        "path": "circuitx/adaptive/src/jvmTest/kotlin/com/slack/circuitx/adaptive/ListDetailPaneStrategyTest.kt",
+        "line": 341,
+        "col": 39,
+        "kind": "Call",
+        "name": "Detail"
+      },
+      {
+        "path": "samples/star/src/commonMain/kotlin/com/slack/circuit/star/ui/HorizontalPagerIndicator.kt",
+        "line": 109,
+        "col": 62,
+        "kind": "SimpleRef",
+        "name": "LocalContentAlpha"
+      },
+      {
+        "path": "circuitx/navigation/src/jvmTest/kotlin/com/slack/circuitx/navigation/intercepting/NavigationEventListenerTest.kt",
+        "line": 102,
+        "col": 6,
+        "kind": "Call",
+        "name": "assertEquals"
+      },
+      {
+        "path": "samples/tacos/src/test/kotlin/com/slack/circuit/tacos/step/ToppingsProducerImplTest.kt",
+        "line": 90,
+        "col": 44,
+        "kind": "MemberAccess",
+        "name": "Validation"
+      },
+      {
+        "path": "circuit-codegen/src/main/kotlin/com/slack/circuit/codegen/CircuitSymbols.kt",
+        "line": 40,
+        "col": 25,
+        "kind": "TypeRef",
+        "name": "KSType"
+      },
+      {
+        "path": "circuitx/adaptive/src/jvmTest/kotlin/com/slack/circuitx/adaptive/PaneNavDecorationTest.kt",
+        "line": 793,
+        "col": 26,
+        "kind": "MemberCall",
+        "name": "assertWidthIsEqualTo"
+      },
+      {
+        "path": "circuit-foundation/src/commonMain/kotlin/com/slack/circuit/foundation/NavigatorImpl.kt",
+        "line": 181,
+        "col": 17,
+        "kind": "MemberAccess",
+        "name": "isAtRoot"
+      },
+      {
+        "path": "circuit-foundation/src/commonMain/kotlin/com/slack/circuit/foundation/NavigableCircuitContent.kt",
+        "line": 676,
+        "col": 8,
+        "kind": "Call",
+        "name": "slideOutHorizontally"
+      },
+      {
+        "path": "circuit-codegen/src/main/kotlin/com/slack/circuit/codegen/CircuitNames.kt",
+        "line": 12,
+        "col": 17,
+        "kind": "Call",
+        "name": "ClassName"
+      },
+      {
+        "path": "circuit-foundation/src/commonMain/kotlin/com/slack/circuit/foundation/NavigatorImpl.kt",
+        "line": 223,
+        "col": 11,
+        "kind": "SimpleRef",
+        "name": "currentStack"
+      },
+      {
+        "path": "circuit-foundation/src/commonMain/kotlin/com/slack/circuit/foundation/NavigableCircuitContent.kt",
+        "line": 684,
+        "col": 63,
+        "kind": "SimpleRef",
+        "name": "FastOutExtraSlowInEasing"
+      },
+      {
+        "path": "circuit-retained/src/commonMain/kotlin/com/slack/circuit/retained/ProduceRetainedState.kt",
+        "line": 96,
+        "col": 15,
+        "kind": "Call",
+        "name": "rememberRetained"
+      },
+      {
+        "path": "circuit-retained/src/commonMain/kotlin/com/slack/circuit/retained/RetainedStateHolder.kt",
+        "line": 88,
+        "col": 20,
+        "kind": "MemberCall",
+        "name": "saveAll"
+      },
+      {
+        "path": "circuitx/adaptive/src/jvmTest/kotlin/com/slack/circuitx/adaptive/ListDetailPaneStrategyTest.kt",
+        "line": 73,
+        "col": 45,
+        "kind": "TypeRef",
+        "name": "NavStackList"
+      },
+      {
+        "path": "samples/tacos/src/main/kotlin/com/slack/circuit/tacos/step/FillingsOrderStep.kt",
+        "line": 104,
+        "col": 8,
+        "kind": "NamedArg",
+        "name": "onSelect"
+      },
+      {
+        "path": "circuit-retained/src/jvmTest/kotlin/com/slack/circuit/retained/RetainedValuesStoreOwnerTest.kt",
+        "line": 81,
+        "col": 24,
+        "kind": "SimpleRef",
+        "name": "first"
+      },
+      {
+        "path": "circuit-foundation/src/commonTest/kotlin/com/slack/circuit/foundation/RecordLifeCycleTest.kt",
+        "line": 51,
+        "col": 51,
+        "kind": "Call",
+        "name": "SideEffect"
+      },
+      {
+        "path": "circuitx/gesture-navigation/src/iosTest/kotlin/com/slack/circuitx/gesturenavigation/IOSGestureNavigationStateTest.kt",
+        "line": 138,
+        "col": 36,
+        "kind": "MemberAccess",
+        "name": "Retained"
+      },
+      {
+        "path": "circuitx/gesture-navigation/src/androidHostTest/kotlin/com/slack/circuitx/gesturenavigation/SlideOverAdjacentRetentionTest.kt",
+        "line": 122,
+        "col": 31,
+        "kind": "MemberCall",
+        "name": "onNodeWithTag"
+      },
+      {
+        "path": "circuitx/navigation/src/jvmTest/kotlin/com/slack/circuitx/navigation/intercepting/NavigationInterceptorTest.kt",
+        "line": 360,
+        "col": 32,
+        "kind": "SimpleRef",
+        "name": "FailConsumed"
+      },
+      {
+        "path": "samples/bottom-navigation/androidApp/src/main/kotlin/com/slack/circuit/sample/navigation/MainActivity.kt",
+        "line": 39,
+        "col": 6,
+        "kind": "Call",
+        "name": "listOf"
+      },
+      {
+        "path": "circuitx/gesture-navigation/src/androidHostTest/kotlin/com/slack/circuitx/gesturenavigation/GestureNavigationCrashTest.kt",
+        "line": 57,
+        "col": 52,
+        "kind": "SimpleRef",
+        "name": "TestScreen"
+      },
+      {
+        "path": "circuit-retained/src/androidDeviceTest/kotlin/com/slack/circuit/retained/android/RetainedTest.kt",
+        "line": 536,
+        "col": 4,
+        "kind": "Call",
+        "name": "assertThat"
+      },
+      {
+        "path": "samples/star/src/commonMain/kotlin/com/slack/circuit/star/petdetail/PetDetailScreen.kt",
+        "line": 484,
+        "col": 23,
+        "kind": "SimpleRef",
+        "name": "Modifier"
+      },
+      {
+        "path": "samples/star/src/commonMain/kotlin/com/slack/circuit/star/ui/Theme.kt",
+        "line": 95,
+        "col": 4,
+        "kind": "NamedArg",
+        "name": "secondary"
+      },
+      {
+        "path": "circuit-foundation/src/commonMain/kotlin/com/slack/circuit/foundation/NavigableCircuitContent.kt",
+        "line": 392,
+        "col": 40,
+        "kind": "TypeRef",
+        "name": "Screen"
+      },
+      {
+        "path": "samples/bottom-navigation/src/commonMain/kotlin/com/slack/circuit/sample/navigation/ContentScaffold.kt",
+        "line": 82,
+        "col": 13,
+        "kind": "MemberCall",
+        "name": "weight"
+      },
+      {
+        "path": "samples/star/src/commonMain/kotlin/com/slack/circuit/star/ui/Theme.kt",
+        "line": 216,
+        "col": 15,
+        "kind": "SimpleRef",
+        "name": "tertiaryDarkHighContrast"
+      },
+      {
+        "path": "circuitx/adaptive/src/jvmTest/kotlin/com/slack/circuitx/adaptive/ListDetailPaneStrategyTest.kt",
+        "line": 312,
+        "col": 16,
+        "kind": "Call",
+        "name": "DpRect"
+      },
+      {
+        "path": "circuit-foundation/src/androidHostTest/kotlin/com/slack/circuit/foundation/NavigableCircuitRetainedStateAndroidTest.kt",
+        "line": 62,
+        "col": 20,
+        "kind": "SimpleRef",
+        "name": "TAG_LABEL"
+      },
+      {
+        "path": "circuit-runtime-screen/src/commonMain/kotlin/com/slack/circuit/runtime/screen/CircuitSaver.kt",
+        "line": 114,
+        "col": 24,
+        "kind": "SimpleRef",
+        "name": "it"
+      },
+      {
+        "path": "circuit-runtime-navigation/src/commonMain/kotlin/com/slack/circuit/runtime/navigation/NavStackList.kt",
+        "line": 142,
+        "col": 29,
+        "kind": "TypeRef",
+        "name": "Any"
+      },
+      {
+        "path": "samples/star/src/commonMain/kotlin/com/slack/circuit/star/petdetail/PetDetailScreen.kt",
+        "line": 225,
+        "col": 31,
+        "kind": "Call",
+        "name": "OpenUrlScreen"
+      },
+      {
+        "path": "circuit-foundation/src/commonMain/kotlin/com/slack/circuit/foundation/RetainedStateHolder.kt",
+        "line": 68,
+        "col": 27,
+        "kind": "SimpleRef",
+        "name": "key"
+      },
+      {
+        "path": "samples/counter/mosaic/src/main/kotlin/com/slack/circuit/sample/counter/mosaic/Counter.kt",
+        "line": 89,
+        "col": 23,
+        "kind": "TypeRef",
+        "name": "compose"
+      },
+      {
+        "path": "circuit-serialization/src/jvmTest/kotlin/com/slack/circuit/serialization/SerializableCircuitSaverTest.kt",
+        "line": 266,
+        "col": 15,
+        "kind": "Call",
+        "name": "registration"
+      },
+      {
+        "path": "circuitx/navigation/src/jvmTest/kotlin/com/slack/circuitx/navigation/intercepting/NavigationInterceptorTest.kt",
+        "line": 438,
+        "col": 61,
+        "kind": "MemberAccess",
+        "name": "RootBeta"
+      },
+      {
+        "path": "circuit-foundation/src/androidDeviceTest/kotlin/com/slack/circuit/foundation/SaveableRestRootTest.kt",
+        "line": 55,
+        "col": 18,
+        "kind": "MemberCall",
+        "name": "resetRoot"
+      },
+      {
+        "path": "circuit-retained/src/commonMain/kotlin/com/slack/circuit/retained/RetainedValuesStoreOwner.kt",
+        "line": 83,
+        "col": 4,
+        "kind": "SimpleRef",
+        "name": "entry"
+      },
+      {
+        "path": "circuit-codegen/src/main/kotlin/com/slack/circuit/codegen/CircuitSerializationProcessor.kt",
+        "line": 122,
+        "col": 6,
+        "kind": "SimpleRef",
+        "name": "logger"
+      },
+      {
+        "path": "circuit-overlay/src/jvmTest/kotlin/com/slack/circuit/overlay/OverlayUiTest.kt",
+        "line": 47,
+        "col": 26,
+        "kind": "SimpleRef",
+        "name": "it"
+      },
+      {
+        "path": "samples/star/src/commonMain/kotlin/com/slack/circuit/star/data/socialteesnyc/models.kt",
+        "line": 42,
+        "col": 11,
+        "kind": "TypeRef",
+        "name": "String"
+      },
+      {
+        "path": "samples/bottom-navigation/src/androidHostTest/kotlin/com/slack/circuit/sample/navigation/NavigationTest.kt",
+        "line": 60,
+        "col": 8,
+        "kind": "SimpleRef",
+        "name": "navigator"
+      },
+      {
+        "path": "samples/star/src/commonMain/kotlin/com/slack/circuit/star/ui/HorizontalPagerIndicator.kt",
+        "line": 140,
+        "col": 15,
+        "kind": "SimpleRef",
+        "name": "pageCount"
+      },
+      {
+        "path": "circuitx/android/src/main/kotlin/com/slack/circuitx/android/AndroidScreenAwareNavigator.kt",
+        "line": 82,
+        "col": 13,
+        "kind": "TypeRef",
+        "name": "IntentScreen"
+      },
+      {
+        "path": "samples/tacos/src/main/kotlin/com/slack/circuit/tacos/OrderTacosCircuit.kt",
+        "line": 155,
+        "col": 10,
+        "kind": "SimpleRef",
+        "name": "orderStep"
+      },
+      {
+        "path": "circuit-codegen/src/test/kotlin/com/slack/circuit/codegen/CircuitSerializationProcessorTest.kt",
+        "line": 371,
+        "col": 15,
+        "kind": "SimpleRef",
+        "name": "generatedFile"
+      },
+      {
+        "path": "circuit-foundation/src/commonMain/kotlin/com/slack/circuit/foundation/Circuit.kt",
+        "line": 89,
+        "col": 4,
+        "kind": "SimpleRef",
+        "name": "builder"
+      },
+      {
+        "path": "circuitx/gesture-navigation/src/iosTest/kotlin/com/slack/circuitx/gesturenavigation/BackNavigationTest.kt",
+        "line": 132,
+        "col": 14,
+        "kind": "TypeRef",
+        "name": "TestState"
+      },
+      {
+        "path": "samples/star/src/commonMain/kotlin/com/slack/circuit/star/ui/HorizontalPagerIndicator.kt",
+        "line": 73,
+        "col": 25,
+        "kind": "MemberAccess",
+        "name": "dp"
+      },
+      {
+        "path": "samples/counter/androidApp/src/main/kotlin/com/slack/circuit/sample/counter/android/CounterActivity.kt",
+        "line": 27,
+        "col": 6,
+        "kind": "Call",
+        "name": "CounterApp"
+      },
+      {
+        "path": "circuit-test/src/jvmTest/kotlin/com/slack/circuit/test/PresenterWithFakeNavigatorTest.kt",
+        "line": 35,
+        "col": 27,
+        "kind": "MemberCall",
+        "name": "awaitNextGoTo"
+      },
+      {
+        "path": "circuitx/navigation/src/jvmTest/kotlin/com/slack/circuitx/navigation/intercepting/NavigationEventListenerTest.kt",
+        "line": 68,
+        "col": 44,
+        "kind": "MemberAccess",
+        "name": "ScreenA"
+      },
+      {
+        "path": "circuit-foundation/src/commonTest/kotlin/com/slack/circuit/foundation/NavEventTest.kt",
+        "line": 104,
+        "col": 33,
+        "kind": "Call",
+        "name": "TODO"
+      },
+      {
+        "path": "circuit-foundation/src/commonTest/kotlin/com/slack/circuit/foundation/navstack/SaveableNavStackTest.kt",
+        "line": 213,
+        "col": 33,
+        "kind": "SimpleRef",
+        "name": "TestScreen"
+      },
+      {
+        "path": "circuit-foundation/src/androidHostTest/kotlin/com/slack/circuit/foundation/FirstPartyRetainRecordLifecycleTest.kt",
+        "line": 169,
+        "col": 8,
+        "kind": "Call",
+        "name": "NavigableCircuitContent"
+      },
+      {
+        "path": "circuitx/navigation/src/jvmTest/kotlin/com/slack/circuitx/navigation/intercepting/NavigationInterceptorTest.kt",
+        "line": 591,
+        "col": 40,
+        "kind": "SimpleRef",
+        "name": "fakeNavigator"
+      },
+      {
+        "path": "circuitx/navigation/src/jvmTest/kotlin/com/slack/circuitx/navigation/intercepting/FailureNotifierTest.kt",
+        "line": 57,
+        "col": 23,
+        "kind": "NamedArg",
+        "name": "interceptors"
+      },
+      {
+        "path": "circuit-runtime/src/commonMain/kotlin/com/slack/circuit/runtime/ExperimentalCircuitApi.kt",
+        "line": 6,
+        "col": 19,
+        "kind": "MemberAccess",
+        "name": "CLASS"
+      },
+      {
+        "path": "circuit-codegen/src/main/kotlin/com/slack/circuit/codegen/CircuitSymbolProcessorProvider.kt",
+        "line": 154,
+        "col": 10,
+        "kind": "Call",
+        "name": "primaryConstructor"
+      },
+      {
+        "path": "circuit-runtime-screen/src/commonMain/kotlin/com/slack/circuit/runtime/screen/CircuitSaver.kt",
+        "line": 161,
+        "col": 19,
+        "kind": "TypeRef",
+        "name": "CircuitSaveable"
+      },
+      {
+        "path": "samples/star/src/androidMain/kotlin/com/slack/circuit/star/petlist/Filters.android.kt",
+        "line": 25,
+        "col": 38,
+        "kind": "MemberAccess",
+        "name": "dp"
+      },
+      {
+        "path": "circuitx/navigation/src/jvmTest/kotlin/com/slack/circuitx/navigation/intercepting/NavigationInterceptorTest.kt",
+        "line": 650,
+        "col": 39,
+        "kind": "SimpleRef",
+        "name": "fakeNavigator"
+      },
+      {
+        "path": "circuit-foundation/src/commonMain/kotlin/com/slack/circuit/foundation/NavigatorImpl.kt",
+        "line": 128,
+        "col": 22,
+        "kind": "MemberAccess",
+        "name": "isAtRoot"
+      },
+      {
+        "path": "samples/star/src/commonMain/kotlin/com/slack/circuit/star/petdetail/PetPhotoCarouselScreen.kt",
+        "line": 165,
+        "col": 8,
+        "kind": "NamedArg",
+        "name": "name"
+      },
+      {
+        "path": "samples/tutorial/src/commonMain/kotlin/com/slack/circuit/tutorial/common/sharedelements/ui.kt",
+        "line": 98,
+        "col": 14,
+        "kind": "NamedArg",
+        "name": "animatedVisibilityScope"
+      },
+      {
+        "path": "circuit-foundation/src/jvmTest/kotlin/com/slack/circuit/foundation/KeyedCircuitContentTests.kt",
+        "line": 152,
+        "col": 6,
+        "kind": "Call",
+        "name": "onNodeWithTag"
+      },
+      {
+        "path": "circuit-retained/src/androidDeviceTest/kotlin/com/slack/circuit/retained/android/RetainedSaveableTest.kt",
+        "line": 104,
+        "col": 4,
+        "kind": "SimpleRef",
+        "name": "composeTestRule"
+      },
+      {
+        "path": "circuit-foundation/src/commonTest/kotlin/com/slack/circuit/foundation/RecordLifeCycleTest.kt",
+        "line": 68,
+        "col": 13,
+        "kind": "MemberCall",
+        "name": "awaitItem"
+      },
+      {
+        "path": "circuit-codegen/src/main/kotlin/com/slack/circuit/codegen/CircuitSymbolProcessorProvider.kt",
+        "line": 553,
+        "col": 63,
+        "kind": "MemberAccess",
+        "name": "qualifiedName"
+      },
+      {
+        "path": "circuit-codegen/src/main/kotlin/com/slack/circuit/codegen/CircuitSymbolProcessorProvider.kt",
+        "line": 331,
+        "col": 59,
+        "kind": "SimpleRef",
+        "name": "screenKSType"
+      },
+      {
+        "path": "circuit-runtime/src/commonMain/kotlin/com/slack/circuit/runtime/AnsweringResultHandler.kt",
+        "line": 34,
+        "col": 4,
+        "kind": "SimpleRef",
+        "name": "recordStates"
+      },
+      {
+        "path": "samples/star/src/androidMain/kotlin/com/slack/circuit/star/ui/ConditionalSystemUiColors.android.kt",
+        "line": 19,
+        "col": 30,
+        "kind": "SimpleRef",
+        "name": "systemUiController"
+      },
+      {
+        "path": "circuitx/adaptive/src/jvmTest/kotlin/com/slack/circuitx/adaptive/PaneNavigationTest.kt",
+        "line": 159,
+        "col": 11,
+        "kind": "Call",
+        "name": "splits"
+      },
+      {
+        "path": "circuitx/adaptive/src/commonMain/kotlin/com/slack/circuitx/adaptive/PaneNavDecoration.kt",
+        "line": 579,
+        "col": 62,
+        "kind": "MemberCall",
+        "name": "coerceAtLeast"
+      },
+      {
+        "path": "circuit-foundation/src/commonJvmTest/kotlin/com/slack/circuit/foundation/RememberCircuitNavigatorTest.kt",
+        "line": 96,
+        "col": 11,
+        "kind": "SimpleRef",
+        "name": "stack"
+      },
+      {
+        "path": "circuitx/adaptive/src/jvmTest/kotlin/com/slack/circuitx/adaptive/ListDetailPaneStrategyTest.kt",
+        "line": 161,
+        "col": 21,
+        "kind": "SimpleRef",
+        "name": "Home"
+      },
+      {
+        "path": "circuit-codegen/src/test/kotlin/com/slack/circuit/codegen/CircuitSymbolProcessorTest.kt",
+        "line": 2215,
+        "col": 6,
+        "kind": "NamedArg",
+        "name": "codegenMode"
+      },
+      {
+        "path": "circuitx/overlays/src/commonMain/kotlin/com/slack/circuitx/overlays/FullScreenOverlay.kt",
+        "line": 56,
+        "col": 3,
+        "kind": "AnnotationRef",
+        "name": "OptIn"
+      },
+      {
+        "path": "samples/star/src/androidHostTest/kotlin/com/slack/circuit/star/petdetail/PetDetailUiTest.kt",
+        "line": 62,
+        "col": 36,
+        "kind": "Call",
+        "name": "ColorImage"
+      },
+      {
+        "path": "circuit-retained/src/androidDeviceTest/kotlin/com/slack/circuit/retained/android/RetainedTest.kt",
+        "line": 948,
+        "col": 33,
+        "kind": "MemberCall",
+        "name": "testTag"
+      },
+      {
+        "path": "circuit-overlay/src/commonMain/kotlin/com/slack/circuit/overlay/ContentWithOverlays.kt",
+        "line": 59,
+        "col": 47,
+        "kind": "Call",
+        "name": "SeekableTransitionState"
+      },
+      {
+        "path": "circuitx/navigation/src/jvmTest/kotlin/com/slack/circuitx/navigation/intercepting/FailureNotifierTest.kt",
+        "line": 76,
+        "col": 4,
+        "kind": "SimpleRef",
+        "name": "composeTestRule"
+      },
+      {
+        "path": "samples/counter/src/commonMain/kotlin/com/slack/circuit/sample/counter/CounterApp.kt",
+        "line": 49,
+        "col": 18,
+        "kind": "SimpleRef",
+        "name": "uiFactory"
+      },
+      {
+        "path": "samples/star/src/commonMain/kotlin/com/slack/circuit/star/petdetail/PetDetailScreen.kt",
+        "line": 525,
+        "col": 20,
+        "kind": "SimpleRef",
+        "name": "state"
+      },
+      {
+        "path": "samples/bottom-navigation/src/commonMain/kotlin/com/slack/circuit/sample/navigation/InfoScreen.kt",
+        "line": 17,
+        "col": 55,
+        "kind": "TypeRef",
+        "name": "NavigationContext"
+      },
+      {
+        "path": "circuit-foundation/src/commonMain/kotlin/com/slack/circuit/foundation/PausableState.kt",
+        "line": 70,
+        "col": 23,
+        "kind": "SimpleRef",
+        "name": "key"
+      },
+      {
+        "path": "circuit-foundation/src/androidHostTest/kotlin/com/slack/circuit/foundation/CircuitSaverAndroidTest.kt",
+        "line": 160,
+        "col": 20,
+        "kind": "SimpleRef",
+        "name": "originalFallbackSaver"
+      },
+      {
+        "path": "circuit-foundation/src/commonMain/kotlin/com/slack/circuit/foundation/SaveableStateHolder.kt",
+        "line": 58,
+        "col": 10,
+        "kind": "Call",
+        "name": "require"
+      },
+      {
+        "path": "samples/inbox/src/commonMain/kotlin/com/slack/circuit/sample/inbox/detail/EmailDetailUi.kt",
+        "line": 171,
+        "col": 8,
+        "kind": "NamedArg",
+        "name": "text"
+      },
+      {
+        "path": "circuitx/navigation/src/jvmTest/kotlin/com/slack/circuitx/navigation/intercepting/NavigatorBackHandlerTest.kt",
+        "line": 152,
+        "col": 31,
+        "kind": "TypeRef",
+        "name": "State"
+      },
+      {
+        "path": "circuitx/navigation/src/commonMain/kotlin/com/slack/circuitx/navigation/intercepting/InterceptingNavigator.kt",
+        "line": 83,
+        "col": 38,
+        "kind": "MemberAccess",
+        "name": "backwardItems"
+      },
+      {
+        "path": "circuit-codegen/src/main/kotlin/com/slack/circuit/codegen/CircuitSymbolProcessorProvider.kt",
+        "line": 677,
+        "col": 6,
+        "kind": "SimpleRef",
+        "name": "factoryType"
+      },
+      {
+        "path": "circuitx/gesture-navigation/src/androidHostTest/kotlin/com/slack/circuitx/gesturenavigation/GestureNavigationEventListenerTest.kt",
+        "line": 42,
+        "col": 6,
+        "kind": "Call",
+        "name": "onTopNavigationRecordNodeWithTag"
+      },
+      {
+        "path": "circuit-runtime-screen/src/commonMain/kotlin/com/slack/circuit/runtime/screen/CircuitSaver.kt",
+        "line": 122,
+        "col": 88,
+        "kind": "SimpleRef",
+        "name": "it"
+      },
+      {
+        "path": "circuit-retained/src/commonMain/kotlin/com/slack/circuit/retained/RetainedValuesStoreOwner.kt",
+        "line": 63,
+        "col": 31,
+        "kind": "SimpleRef",
+        "name": "entry"
+      },
+      {
+        "path": "samples/star/src/iosMain/kotlin/com/slack/circuit/star/data/NSFileManagerStarAppDirs.kt",
+        "line": 46,
+        "col": 28,
+        "kind": "SimpleRef",
+        "name": "NSFileManager"
+      },
+      {
+        "path": "circuit-foundation/src/androidHostTest/kotlin/com/slack/circuit/foundation/navstack/RememberSaveableNavStackTest.kt",
+        "line": 96,
+        "col": 61,
+        "kind": "MemberAccess",
+        "name": "screen"
+      },
+      {
+        "path": "circuitx/adaptive/src/commonMain/kotlin/com/slack/circuitx/adaptive/PaneNavDecoration.kt",
+        "line": 789,
+        "col": 21,
+        "kind": "TypeRef",
+        "name": "EndFixed"
+      },
+      {
+        "path": "samples/bottom-navigation/src/commonMain/kotlin/com/slack/circuit/sample/navigation/TabScreen.kt",
+        "line": 152,
+        "col": 45,
+        "kind": "MemberAccess",
+        "name": "bodyMedium"
+      },
+      {
+        "path": "circuit-foundation/src/jvmTest/kotlin/com/slack/circuit/foundation/EventListenerTest.kt",
+        "line": 45,
+        "col": 30,
+        "kind": "SimpleRef",
+        "name": "eventListenerFactory"
+      },
+      {
+        "path": "circuitx/adaptive/src/jvmTest/kotlin/com/slack/circuitx/adaptive/PaneNavDecorationTest.kt",
+        "line": 350,
+        "col": 47,
+        "kind": "MemberAccess",
+        "name": "Start"
+      },
+      {
+        "path": "circuitx/navigation/src/jvmTest/kotlin/com/slack/circuitx/navigation/intercepting/NavigationInterceptorTest.kt",
+        "line": 453,
+        "col": 44,
+        "kind": "SimpleRef",
+        "name": "TestScreen"
+      },
+      {
+        "path": "circuitx/adaptive/src/jvmTest/kotlin/com/slack/circuitx/adaptive/ListDetailPaneStrategyTest.kt",
+        "line": 91,
+        "col": 35,
+        "kind": "MemberCall",
+        "name": "isEqualTo"
+      },
+      {
+        "path": "samples/star/src/commonMain/kotlin/com/slack/circuit/star/ui/HorizontalPagerIndicator.kt",
+        "line": 71,
+        "col": 23,
+        "kind": "SimpleRef",
+        "name": "LocalContentColor"
+      },
+      {
+        "path": "circuitx/gesture-navigation/src/androidHostTest/kotlin/com/slack/circuitx/gesturenavigation/RecordHostTest.kt",
+        "line": 44,
+        "col": 67,
+        "kind": "Call",
+        "name": "signals"
+      },
+      {
+        "path": "samples/interop/src/main/kotlin/com/slack/circuit/sample/interop/RxCounterPresenter.kt",
+        "line": 15,
+        "col": 13,
+        "kind": "TypeRef",
+        "name": "Int"
+      },
+      {
+        "path": "samples/inbox/src/commonTest/kotlin/com/slack/circuit/sample/inbox/detail/EmailDetailPresenterTest.kt",
+        "line": 71,
+        "col": 30,
+        "kind": "MemberAccess",
+        "name": "isRead"
+      },
+      {
+        "path": "samples/tacos/src/main/kotlin/com/slack/circuit/tacos/OrderTacosCircuit.kt",
+        "line": 338,
+        "col": 4,
+        "kind": "Call",
+        "name": "TacoTheme"
+      },
+      {
+        "path": "circuit-foundation/src/commonMain/kotlin/com/slack/circuit/foundation/navstack/SaveableNavStack.kt",
+        "line": 388,
+        "col": 20,
+        "kind": "NamedArg",
+        "name": "recordSaver"
+      },
+      {
+        "path": "samples/star/src/androidHostTest/kotlin/com/slack/circuit/star/petdetail/PetDetailUiTest.kt",
+        "line": 206,
+        "col": 29,
+        "kind": "MemberAccess",
+        "name": "right"
+      },
+      {
+        "path": "circuitx/navigation/src/commonMain/kotlin/com/slack/circuitx/navigation/intercepting/InterceptingNavigator.kt",
+        "line": 145,
+        "col": 14,
+        "kind": "SimpleRef",
+        "name": "interceptedResult"
+      },
+      {
+        "path": "circuitx/adaptive/src/jvmTest/kotlin/com/slack/circuitx/adaptive/PaneReplaceInterceptorTest.kt",
+        "line": 41,
+        "col": 4,
+        "kind": "SimpleRef",
+        "name": "host"
+      },
+      {
+        "path": "circuitx/gesture-navigation/src/commonTest/kotlin/com/slack/circuitx/gesturenavigation/GestureNavigationStateTest.kt",
+        "line": 168,
+        "col": 37,
+        "kind": "SimpleRef",
+        "name": "TAG_INCREASE_COUNT"
+      },
+      {
+        "path": "circuit-foundation/src/commonTest/kotlin/com/slack/circuit/foundation/NavEventTest.kt",
+        "line": 34,
+        "col": 34,
+        "kind": "MemberCall",
+        "name": "ResetRoot"
+      },
+      {
+        "path": "samples/star/src/commonMain/kotlin/com/slack/circuit/star/petlist/PetListScreen.kt",
+        "line": 509,
+        "col": 51,
+        "kind": "MemberAccess",
+        "name": "surfaceVariant"
+      },
+      {
+        "path": "samples/tutorial/src/jvmMain/kotlin/com/slack/circuit/tutorial/sharedelements/InboxScreen.kt",
+        "line": 65,
+        "col": 11,
+        "kind": "NamedArg",
+        "name": "modifier"
+      },
+      {
+        "path": "samples/inbox/src/commonMain/kotlin/com/slack/circuit/sample/inbox/detail/EmailDetailPresenter.kt",
+        "line": 24,
+        "col": 1,
+        "kind": "AnnotationRef",
+        "name": "AssistedInject"
+      },
+      {
+        "path": "samples/tacos/src/test/kotlin/com/slack/circuit/tacos/OrderTacosPresenterTest.kt",
+        "line": 78,
+        "col": 34,
+        "kind": "TypeRef",
+        "name": "Event"
+      },
+      {
+        "path": "samples/star/src/androidHostTest/kotlin/com/slack/circuit/star/petdetail/PetDetailUiTest.kt",
+        "line": 167,
+        "col": 41,
+        "kind": "MemberCall",
+        "name": "assertIsDisplayed"
+      },
+      {
+        "path": "circuitx/navigation/src/jvmTest/kotlin/com/slack/circuitx/navigation/intercepting/NavigationInterceptorTest.kt",
+        "line": 167,
+        "col": 55,
+        "kind": "MemberAccess",
+        "name": "RootAlpha"
+      },
+      {
+        "path": "circuit-foundation/src/commonTest/kotlin/com/slack/circuit/foundation/animation/DetermineAnimatedNavEventTest.kt",
+        "line": 66,
+        "col": 67,
+        "kind": "NamedArg",
+        "name": "backwardItems"
+      },
+      {
+        "path": "samples/star/src/androidHostTest/kotlin/com/slack/circuit/star/petdetail/PetDetailUiTest.kt",
+        "line": 178,
+        "col": 20,
+        "kind": "Call",
+        "name": "listOf"
+      },
+      {
+        "path": "circuit-retained/src/commonMain/kotlin/com/slack/circuit/retained/RetainedStateHolder.kt",
+        "line": 92,
+        "col": 13,
+        "kind": "MemberCall",
+        "name": "saveValue"
+      },
+      {
+        "path": "samples/star/src/androidMain/kotlin/com/slack/circuit/star/ui/Type.kt",
+        "line": 28,
+        "col": 4,
+        "kind": "NamedArg",
+        "name": "displaySmall"
+      },
+      {
+        "path": "circuitx/effects/src/androidHostTest/kotlin/com/slack/circuitx/effects/RememberImpressionNavigatorTest.kt",
+        "line": 125,
+        "col": 6,
+        "kind": "Call",
+        "name": "onNodeWithTag"
+      },
+      {
+        "path": "samples/star/src/commonMain/kotlin/com/slack/circuit/star/repo/PetRepository.kt",
+        "line": 75,
+        "col": 4,
+        "kind": "Call",
+        "name": "withContext"
+      },
+      {
+        "path": "backstack/src/commonTest/kotlin/com/slack/circuit/backstack/SaveableBackStackTest.kt",
+        "line": 226,
+        "col": 20,
+        "kind": "Call",
+        "name": "SaveableBackStack"
+      },
+      {
+        "path": "samples/star/src/commonMain/kotlin/com/slack/circuit/star/petdetail/PetPhotoCarouselScreen.kt",
+        "line": 112,
+        "col": 6,
+        "kind": "SimpleRef",
+        "name": "SingletonImageLoader"
+      },
+      {
+        "path": "circuit-shared-elements/src/commonMain/kotlin/com/slack/circuit/sharedelements/SharedElementTransitionLayout.kt",
+        "line": 66,
+        "col": 6,
+        "kind": "SimpleRef",
+        "name": "modifier"
+      },
+      {
+        "path": "samples/inbox/src/commonTest/kotlin/com/slack/circuit/sample/inbox/home/InboxPresenterTest.kt",
+        "line": 47,
+        "col": 6,
+        "kind": "Call",
+        "name": "awaitListPopulated"
+      },
+      {
+        "path": "samples/star/src/commonMain/kotlin/com/slack/circuit/star/petlist/PetListScreen.kt",
+        "line": 645,
+        "col": 23,
+        "kind": "TypeRef",
+        "name": "Size"
+      },
+      {
+        "path": "circuit-foundation/src/commonJvmTest/kotlin/com/slack/circuit/foundation/NavigableCircuitRetainedStateTest.kt",
+        "line": 260,
+        "col": 18,
+        "kind": "SimpleRef",
+        "name": "navStack"
+      },
+      {
+        "path": "circuitx/navigation/src/jvmTest/kotlin/com/slack/circuitx/navigation/intercepting/NavigationInterceptorTest.kt",
+        "line": 37,
+        "col": 54,
+        "kind": "SimpleRef",
+        "name": "fakeInterceptor2"
+      },
+      {
+        "path": "circuit-retained/src/androidDeviceTest/kotlin/com/slack/circuit/retained/android/FirstPartyRetainInteropTest.kt",
+        "line": 82,
+        "col": 6,
+        "kind": "SimpleRef",
+        "name": "activity"
+      },
+      {
+        "path": "circuit-foundation/src/commonJvmTest/kotlin/com/slack/circuit/foundation/NavigableCircuitRetainedStateTest.kt",
+        "line": 228,
+        "col": 39,
+        "kind": "NamedArg",
+        "name": "modifier"
+      },
+      {
+        "path": "samples/star/src/androidHostTest/kotlin/com/slack/circuit/star/petlist/PetListUiTest.kt",
+        "line": 57,
+        "col": 34,
+        "kind": "MemberCall",
+        "name": "assertIsDisplayed"
+      },
+      {
+        "path": "circuitx/navigation/src/jvmTest/kotlin/com/slack/circuitx/navigation/intercepting/NavigationInterceptorTest.kt",
+        "line": 408,
+        "col": 54,
+        "kind": "SimpleRef",
+        "name": "SuccessConsumed"
+      },
+      {
+        "path": "circuitx/adaptive/src/commonMain/kotlin/com/slack/circuitx/adaptive/PaneNavDecoration.kt",
+        "line": 311,
+        "col": 18,
+        "kind": "SimpleRef",
+        "name": "Modifier"
+      },
+      {
+        "path": "circuit-foundation/src/commonMain/kotlin/com/slack/circuit/foundation/NavigableCircuitContent.kt",
+        "line": 595,
+        "col": 6,
+        "kind": "Call",
+        "name": "DisposableEffect"
+      },
+      {
+        "path": "circuit-foundation/src/commonMain/kotlin/com/slack/circuit/foundation/internal/PredictiveBackHandler.kt",
+        "line": 75,
+        "col": 52,
+        "kind": "SimpleRef",
+        "name": "event"
+      },
+      {
+        "path": "circuit-foundation/src/commonTest/kotlin/com/slack/circuit/foundation/navstack/SaveableNavStackTest.kt",
+        "line": 86,
+        "col": 20,
+        "kind": "SimpleRef",
+        "name": "navStack"
+      },
+      {
+        "path": "circuit-foundation/src/commonJvmTest/kotlin/com/slack/circuit/foundation/RetainedContentPresenceIndicatorTest.kt",
+        "line": 78,
+        "col": 18,
+        "kind": "Call",
+        "name": "RecordingRetainedValuesStore"
+      },
+      {
+        "path": "circuitx/adaptive/src/commonMain/kotlin/com/slack/circuitx/adaptive/PaneAnimatedNavDecoratorFactory.kt",
+        "line": 114,
+        "col": 19,
+        "kind": "SimpleRef",
+        "name": "initialState"
+      },
+      {
+        "path": "circuitx/gesture-navigation/src/androidHostTest/kotlin/com/slack/circuitx/gesturenavigation/SlideOverAdjacentRetentionTest.kt",
+        "line": 88,
+        "col": 35,
+        "kind": "SimpleRef",
+        "name": "it"
+      },
+      {
+        "path": "circuitx/overlays/src/androidMain/kotlin/com/slack/circuitx/overlays/SystemBarColorController.kt",
+        "line": 141,
+        "col": 25,
+        "kind": "MemberAccess",
+        "name": "context"
+      },
+      {
+        "path": "circuitx/effects/src/commonTest/kotlin/com/slack/circuitx/effects/ImpressionEffectTest.kt",
+        "line": 120,
+        "col": 10,
+        "kind": "Call",
+        "name": "cancelAndIgnoreRemainingEvents"
+      },
+      {
+        "path": "circuit-codegen-annotations/src/commonMain/kotlin/com/slack/circuit/codegen/annotations/ComSlackCircuitCodegenAnnotationsCircuitInject.kt",
+        "line": 11,
+        "col": 8,
+        "kind": "NamedArg",
+        "name": "value"
+      },
+      {
+        "path": "circuit-retained/src/jvmTest/kotlin/com/slack/circuit/retained/RetainedValuesStoreOwnerTest.kt",
+        "line": 139,
+        "col": 29,
+        "kind": "MemberCall",
+        "name": "onAbandoned"
+      },
+      {
+        "path": "samples/star/src/commonMain/kotlin/com/slack/circuit/star/petlist/PetListScreen.kt",
+        "line": 502,
+        "col": 25,
+        "kind": "Call",
+        "name": "tween"
+      },
+      {
+        "path": "samples/inbox/src/commonMain/kotlin/com/slack/circuit/sample/inbox/detail/EmailDetailUi.kt",
+        "line": 53,
+        "col": 35,
+        "kind": "SimpleRef",
+        "name": "DetailNavStyle"
+      },
+      {
+        "path": "samples/tacos/src/test/kotlin/com/slack/circuit/tacos/step/TestHelpers.kt",
+        "line": 27,
+        "col": 51,
+        "kind": "SimpleRef",
+        "name": "event"
+      }
+    ],
+    "correctness_anchors": [
+      {
+        "path": "circuit-foundation/src/commonTest/kotlin/com/slack/circuit/foundation/navstack/SaveableNavStackTest.kt",
+        "line": 266,
+        "col": 61,
+        "kind": "MemberAccess",
+        "name": "screen"
+      },
+      {
+        "path": "samples/star/src/androidDeviceTest/kotlin/com/slack/circuit/star/GestureSaveableRestRootTest.kt",
+        "line": 56,
+        "col": 36,
+        "kind": "MemberAccess",
+        "name": "TAG_LABEL"
+      },
+      {
+        "path": "samples/bottom-navigation/src/commonMain/kotlin/com/slack/circuit/sample/navigation/InfoScreen.kt",
+        "line": 8,
+        "col": 50,
+        "kind": "ImportRef",
+        "name": "NavigationInterceptor"
+      },
+      {
+        "path": "circuitx/adaptive/src/commonMain/kotlin/com/slack/circuitx/adaptive/PaneNavDecoration.kt",
+        "line": 784,
+        "col": 4,
+        "kind": "SimpleRef",
+        "name": "dragPosition"
+      },
+      {
+        "path": "samples/tutorial/src/jvmMain/kotlin/com/slack/circuit/tutorial/sharedelements/DetailScreen.kt",
+        "line": 19,
+        "col": 33,
+        "kind": "ImportRef",
+        "name": "CircuitUiState"
+      },
+      {
+        "path": "circuit-foundation/src/jvmTest/kotlin/com/slack/circuit/foundation/NavigableCircuitConditionalRetainTest.kt",
+        "line": 53,
+        "col": 58,
+        "kind": "Call",
+        "name": "ScreenCUi"
+      },
+      {
+        "path": "circuit-foundation/src/commonJvmTest/kotlin/com/slack/circuit/foundation/NavigatorTest.kt",
+        "line": 50,
+        "col": 25,
+        "kind": "MemberAccess",
+        "name": "topRecord"
+      },
+      {
+        "path": "circuitx/gesture-navigation/src/androidHostTest/kotlin/com/slack/circuitx/gesturenavigation/GestureNavigationCrashTest.kt",
+        "line": 24,
+        "col": 43,
+        "kind": "ImportRef",
+        "name": "Presenter"
+      },
+      {
+        "path": "circuitx/navigation/src/jvmTest/kotlin/com/slack/circuitx/navigation/intercepting/TestUtils.kt",
+        "line": 18,
+        "col": 17,
+        "kind": "TypeRef",
+        "name": "Screen"
+      },
+      {
+        "path": "circuit-test/src/commonMain/kotlin/com/slack/circuit/test/FakeNavigator.kt",
+        "line": 83,
+        "col": 34,
+        "kind": "TypeRef",
+        "name": "Screen"
+      },
+      {
+        "path": "circuitx/overlays/src/commonMain/kotlin/com/slack/circuitx/overlays/FullScreenOverlay.kt",
+        "line": 30,
+        "col": 26,
+        "kind": "TypeRef",
+        "name": "OverlayHost"
+      },
+      {
+        "path": "circuit-foundation/src/androidHostTest/kotlin/com/slack/circuit/foundation/FirstPartyRetainRecordLifecycleTest.kt",
+        "line": 319,
+        "col": 15,
+        "kind": "SimpleRef",
+        "name": "events"
+      },
+      {
+        "path": "circuitx/adaptive/src/jvmTest/kotlin/com/slack/circuitx/adaptive/PaneNavDecorationTest.kt",
+        "line": 543,
+        "col": 69,
+        "kind": "SimpleRef",
+        "name": "tabletListPaneWidth"
+      },
+      {
+        "path": "circuit-retained/src/jvmTest/kotlin/com/slack/circuit/retained/RetainedValuesStoreProviderTest.kt",
+        "line": 163,
+        "col": 43,
+        "kind": "SimpleRef",
+        "name": "ThrowingViewModelStoreOwner"
+      },
+      {
+        "path": "circuit-foundation/src/commonTest/kotlin/com/slack/circuit/foundation/navstack/SaveableNavStackTest.kt",
+        "line": 445,
+        "col": 24,
+        "kind": "MemberCall",
+        "name": "isRecordReachable"
+      },
+      {
+        "path": "circuit-foundation/src/commonJvmTest/kotlin/com/slack/circuit/foundation/NavigableCircuitSaveableStateTest.kt",
+        "line": 264,
+        "col": 20,
+        "kind": "SimpleRef",
+        "name": "TAG_LABEL"
+      },
+      {
+        "path": "samples/inbox/src/commonTest/kotlin/com/slack/circuit/sample/inbox/di/InboxTestGraph.kt",
+        "line": 31,
+        "col": 58,
+        "kind": "TypeRef",
+        "name": "InboxTestGraph"
+      },
+      {
+        "path": "samples/star/src/commonMain/kotlin/com/slack/circuit/star/ui/Theme.kt",
+        "line": 158,
+        "col": 17,
+        "kind": "SimpleRef",
+        "name": "surfaceDimLightHighContrast"
+      },
+      {
+        "path": "circuit-foundation/src/commonTest/kotlin/com/slack/circuit/foundation/RecordLifeCycleTest.kt",
+        "line": 203,
+        "col": 61,
+        "kind": "TypeRef",
+        "name": "NavEvent"
+      },
+      {
+        "path": "samples/star/src/androidHostTest/kotlin/com/slack/circuit/star/home/HomeTabsTest.kt",
+        "line": 61,
+        "col": 33,
+        "kind": "SimpleRef",
+        "name": "PET_LIST_TAG"
+      },
+      {
+        "path": "circuitx/subcircuit/src/commonMain/kotlin/com/slack/circuit/subcircuit/SubCircuit.kt",
+        "line": 60,
+        "col": 6,
+        "kind": "SimpleRef",
+        "name": "presenterFactories"
+      },
+      {
+        "path": "circuit-foundation/src/commonJvmTest/kotlin/com/slack/circuit/foundation/RememberCircuitNavigatorTest.kt",
+        "line": 95,
+        "col": 38,
+        "kind": "TypeRef",
+        "name": "Record"
+      },
+      {
+        "path": "circuitx/navigation/src/jvmTest/kotlin/com/slack/circuitx/navigation/intercepting/NavigationEventListenerTest.kt",
+        "line": 200,
+        "col": 74,
+        "kind": "SimpleRef",
+        "name": "singleEventListener"
+      },
+      {
+        "path": "circuitx/overlays/src/androidMain/kotlin/com/slack/circuitx/overlays/SystemBarColorController.kt",
+        "line": 188,
+        "col": 4,
+        "kind": "SimpleRef",
+        "name": "navigationBarDarkContentEnabled"
+      },
+      {
+        "path": "circuit-test/src/androidHostTest/kotlin/com/slack/circuit/test/FakeNavigatorTest.kt",
+        "line": 30,
+        "col": 20,
+        "kind": "Call",
+        "name": "FakeNavigator"
+      },
+      {
+        "path": "circuitx/overlays/src/commonMain/kotlin/com/slack/circuitx/overlays/FullScreenOverlay.kt",
+        "line": 38,
+        "col": 67,
+        "kind": "MemberAccess",
+        "name": "NoOp"
+      },
+      {
+        "path": "circuitx/navigation/src/jvmTest/kotlin/com/slack/circuitx/navigation/intercepting/NavigationInterceptorTest.kt",
+        "line": 16,
+        "col": 50,
+        "kind": "ImportRef",
+        "name": "FakeNavigationInterceptor"
+      },
+      {
+        "path": "internal-test-utils/src/commonMain/kotlin/com/slack/circuit/internal/test/TestContent.kt",
+        "line": 94,
+        "col": 27,
+        "kind": "MemberAccess",
+        "name": "label"
+      },
+      {
+        "path": "circuitx/gesture-navigation/src/iosMain/kotlin/com/slack/circuitx/gesturenavigation/iOSPredictiveBackNavigationDecoration.kt",
+        "line": 109,
+        "col": 24,
+        "kind": "SimpleRef",
+        "name": "isSwipeInProgress"
+      },
+      {
+        "path": "circuit-foundation/src/androidHostTest/kotlin/com/slack/circuit/foundation/CircuitSaverAndroidTest.kt",
+        "line": 21,
+        "col": 40,
+        "kind": "ImportRef",
+        "name": "restorePopResult"
+      },
+      {
+        "path": "samples/star/src/androidMain/kotlin/com/slack/circuit/star/di/StarAppComponentFactory.kt",
+        "line": 36,
+        "col": 41,
+        "kind": "MemberAccess",
+        "name": "appGraph"
+      },
+      {
+        "path": "circuit-foundation/src/commonTest/kotlin/com/slack/circuit/foundation/navstack/SaveableNavStackTest.kt",
+        "line": 372,
+        "col": 30,
+        "kind": "MemberAccess",
+        "name": "ScreenC"
+      },
+      {
+        "path": "samples/tacos/src/main/kotlin/com/slack/circuit/tacos/OrderTacosCircuit.kt",
+        "line": 136,
+        "col": 6,
+        "kind": "NamedArg",
+        "name": "headerResId"
+      },
+      {
+        "path": "samples/star/src/jvmMain/kotlin/com/slack/circuit/star/main.kt",
+        "line": 69,
+        "col": 34,
+        "kind": "MemberCall",
+        "name": "pop"
+      },
+      {
+        "path": "circuit-codegen/src/test/kotlin/com/slack/circuit/codegen/CircuitSymbolProcessorTest.kt",
+        "line": 2466,
+        "col": 32,
+        "kind": "MemberAccess",
+        "name": "METRO"
+      },
+      {
+        "path": "circuitx/adaptive/src/commonMain/kotlin/com/slack/circuitx/adaptive/PaneNavDecoration.kt",
+        "line": 384,
+        "col": 31,
+        "kind": "TypeRef",
+        "name": "Placeholder"
+      },
+      {
+        "path": "circuit-foundation/src/jvmTest/kotlin/com/slack/circuit/foundation/NavigableCircuitConditionalRetainTest.kt",
+        "line": 91,
+        "col": 36,
+        "kind": "MemberCall",
+        "name": "newBuilder"
+      },
+      {
+        "path": "samples/tacos/src/main/kotlin/com/slack/circuit/tacos/step/ToppingsOrderStep.kt",
+        "line": 88,
+        "col": 27,
+        "kind": "TypeRef",
+        "name": "Event"
+      },
+      {
+        "path": "circuitx/effects/src/commonTest/kotlin/com/slack/circuitx/effects/ImpressionEffectTest.kt",
+        "line": 51,
+        "col": 48,
+        "kind": "SupertypeRef",
+        "name": "ImpressionEffectTestShared"
+      },
+      {
+        "path": "circuit-retained/src/linuxMain/kotlin/com/slack/circuit/retained/LifecycleRetainedStateRegistry.linux.kt",
+        "line": 8,
+        "col": 2,
+        "kind": "Call",
+        "name": "rememberRetainedStateRegistry"
+      },
+      {
+        "path": "samples/star/src/androidDeviceTest/kotlin/com/slack/circuit/star/GestureSaveableRestRootTest.kt",
+        "line": 30,
+        "col": 44,
+        "kind": "ImportRef",
+        "name": "GestureNavigationDecorationFactory"
+      },
+      {
+        "path": "circuitx/navigation/src/jvmTest/kotlin/com/slack/circuitx/navigation/intercepting/NavigationInterceptorTest.kt",
+        "line": 381,
+        "col": 51,
+        "kind": "Call",
+        "name": "setTestContent"
+      },
+      {
+        "path": "samples/bottom-navigation/src/androidHostTest/kotlin/com/slack/circuit/sample/navigation/NavigationTest.kt",
+        "line": 81,
+        "col": 44,
+        "kind": "MemberAccess",
+        "name": "TAG_CONTENT"
+      },
+      {
+        "path": "circuit-foundation/src/androidHostTest/kotlin/com/slack/circuit/foundation/CircuitSaverAndroidTest.kt",
+        "line": 146,
+        "col": 40,
+        "kind": "TypeRef",
+        "name": "CircuitSaver"
+      },
+      {
+        "path": "samples/tutorial/src/jvmMain/kotlin/com/slack/circuit/tutorial/sharedelements/DetailScreen.kt",
+        "line": 47,
+        "col": 8,
+        "kind": "SimpleRef",
+        "name": "DetailScreen"
+      },
+      {
+        "path": "circuit-foundation/src/commonTest/kotlin/com/slack/circuit/foundation/RecordLifeCycleTest.kt",
+        "line": 52,
+        "col": 64,
+        "kind": "SimpleRef",
+        "name": "state3"
+      },
+      {
+        "path": "circuit-test/src/jvmTest/kotlin/com/slack/circuit/test/TestEventSinkTest.kt",
+        "line": 171,
+        "col": 21,
+        "kind": "SimpleRef",
+        "name": "Event1"
+      },
+      {
+        "path": "samples/bottom-navigation/src/commonMain/kotlin/com/slack/circuit/sample/navigation/TabScreen.kt",
+        "line": 128,
+        "col": 36,
+        "kind": "MemberAccess",
+        "name": "forwardItems"
+      },
+      {
+        "path": "samples/bottom-navigation/src/commonMain/kotlin/com/slack/circuit/sample/navigation/ContentScaffold.kt",
+        "line": 47,
+        "col": 32,
+        "kind": "SimpleRef",
+        "name": "ContentTags"
+      },
+      {
+        "path": "circuit-codegen/src/main/kotlin/com/slack/circuit/codegen/CircuitNames.kt",
+        "line": 58,
+        "col": 36,
+        "kind": "SimpleRef",
+        "name": "DAGGER_HILT_PACKAGE"
+      },
+      {
+        "path": "circuitx/navigation/src/jvmTest/kotlin/com/slack/circuitx/navigation/intercepting/NavigationInterceptorTest.kt",
+        "line": 217,
+        "col": 36,
+        "kind": "TypeRef",
+        "name": "Screen"
+      },
+      {
+        "path": "circuit-test/src/jvmTest/kotlin/com/slack/circuit/test/TestEventSinkTest.kt",
+        "line": 32,
+        "col": 18,
+        "kind": "TypeRef",
+        "name": "Event"
+      },
+      {
+        "path": "samples/tacos/src/main/kotlin/com/slack/circuit/tacos/step/ConfirmationOrderStep.kt",
+        "line": 60,
+        "col": 33,
+        "kind": "MemberAccess",
+        "name": "calories"
+      },
+      {
+        "path": "samples/tutorial/src/androidMain/kotlin/com/slack/circuit/tutorial/intro/InboxScreen.kt",
+        "line": 66,
+        "col": 17,
+        "kind": "TypeRef",
+        "name": "InboxScreen"
+      },
+      {
+        "path": "backstack/src/commonTest/kotlin/com/slack/circuit/backstack/SaveableBackStackTest.kt",
+        "line": 210,
+        "col": 14,
+        "kind": "MemberCall",
+        "name": "popUntil"
+      },
+      {
+        "path": "circuit-foundation/src/commonMain/kotlin/com/slack/circuit/foundation/navstack/SaveableNavStack.kt",
+        "line": 232,
+        "col": 38,
+        "kind": "TypeRef",
+        "name": "Record"
+      },
+      {
+        "path": "circuit-retained/src/jvmTest/kotlin/com/slack/circuit/retained/RetainedValuesStoreProviderTest.kt",
+        "line": 137,
+        "col": 23,
+        "kind": "Call",
+        "name": "runRepeatedProviderHost"
+      },
+      {
+        "path": "circuitx/overlays/src/commonMain/kotlin/com/slack/circuitx/overlays/FullScreenOverlay.kt",
+        "line": 38,
+        "col": 43,
+        "kind": "TypeRef",
+        "name": "Callbacks"
+      },
+      {
+        "path": "circuitx/gesture-navigation/src/iosTest/kotlin/com/slack/circuitx/gesturenavigation/IOSGestureNavigationStateTest.kt",
+        "line": 45,
+        "col": 29,
+        "kind": "CallableRef",
+        "name": "decoratorFactory"
+      },
+      {
+        "path": "circuitx/overlays/src/commonMain/kotlin/com/slack/circuitx/overlays/FullScreenOverlay.kt",
+        "line": 39,
+        "col": 4,
+        "kind": "SupertypeRef",
+        "name": "AnimatedOverlay"
+      }
+    ],
+    "completion_anchor_ranks": [
+      1,
+      0,
+      0,
+      1,
+      0,
+      2,
+      1,
+      6,
+      0,
+      5,
+      1,
+      0,
+      0,
+      4,
+      0,
+      4,
+      9,
+      1,
+      1,
+      1,
+      1,
+      1,
+      0,
+      1,
+      0,
+      7,
+      1,
+      17,
+      0,
+      0,
+      7,
+      0,
+      1,
+      3,
+      1,
+      1,
+      1,
+      4,
+      1,
+      0,
+      1,
+      1,
+      1,
+      1,
+      2,
+      0,
+      0,
+      2,
+      2,
+      1,
+      0,
+      1,
+      1,
+      0,
+      0,
+      0,
+      0,
+      0,
+      1,
+      1,
+      2,
+      9,
+      8,
+      1,
+      2,
+      2,
+      1,
+      1,
+      6,
+      1,
+      0,
+      2,
+      0,
+      8,
+      1,
+      7,
+      4,
+      1,
+      0,
+      3,
+      1,
+      2,
+      2,
+      2,
+      0,
+      4,
+      1,
+      1,
+      5,
+      1,
+      2,
+      0,
+      1,
+      0,
+      5,
+      0,
+      7,
+      4,
+      1,
+      0,
+      0,
+      2,
+      1,
+      1,
+      1,
+      1,
+      0,
+      0,
+      3,
+      4,
+      1,
+      1,
+      0,
+      1,
+      1,
+      1,
+      0,
+      1,
+      0,
+      0,
+      11,
+      1,
+      1,
+      1,
+      1,
+      1,
+      2,
+      0,
+      0,
+      6,
+      1,
+      1,
+      3,
+      1,
+      2,
+      1,
+      1,
+      6,
+      0,
+      5,
+      2,
+      1,
+      0,
+      5,
+      1,
+      1,
+      1,
+      3,
+      1,
+      1,
+      1,
+      1,
+      4,
+      1,
+      1,
+      0,
+      1,
+      3,
+      0,
+      1,
+      0,
+      2,
+      1,
+      2,
+      5,
+      1,
+      0,
+      5,
+      1,
+      1,
+      1,
+      2,
+      1,
+      1,
+      59,
+      1,
+      1,
+      0,
+      0,
+      1,
+      2,
+      2,
+      1,
+      6,
+      1,
+      1,
+      5,
+      4,
+      0,
+      6,
+      0,
+      1,
+      2,
+      1,
+      1,
+      1,
+      1,
+      1,
+      0,
+      5,
+      0,
+      1,
+      1,
+      0,
+      1,
+      1,
+      2,
+      4,
+      1,
+      1,
+      0,
+      1,
+      1,
+      0,
+      1,
+      1,
+      1,
+      1,
+      1,
+      0,
+      0,
+      2,
+      1,
+      0,
+      0,
+      5,
+      0,
+      2,
+      1,
+      0,
+      1,
+      1,
+      4,
+      1,
+      1,
+      1,
+      9,
+      6,
+      1,
+      1,
+      0,
+      0,
+      0,
+      9,
+      1,
+      1,
+      1,
+      1,
+      1,
+      1,
+      2,
+      1,
+      1,
+      0,
+      0,
+      2,
+      1,
+      1,
+      1,
+      1,
+      1,
+      2,
+      0,
+      1,
+      1,
+      1,
+      0,
+      2,
+      1,
+      2,
+      2,
+      1,
+      15,
+      1,
+      0,
+      5,
+      1,
+      6,
+      0,
+      1,
+      2,
+      1,
+      0,
+      0,
+      1,
+      1,
+      0,
+      0,
+      0,
+      1,
+      2,
+      0,
+      5,
+      0,
+      1,
+      0,
+      3,
+      0,
+      1,
+      4,
+      1,
+      1,
+      2,
+      10,
+      1,
+      15,
+      1,
+      0,
+      2,
+      0,
+      1,
+      0,
+      0,
+      0,
+      1,
+      1,
+      1,
+      0,
+      0,
+      1,
+      0,
+      1,
+      0,
+      1,
+      1,
+      0,
+      1,
+      4,
+      1,
+      1,
+      1,
+      0,
+      0,
+      2,
+      1,
+      2,
+      1,
+      9,
+      6,
+      0,
+      1,
+      0,
+      0,
+      1,
+      1,
+      0,
+      1,
+      3,
+      1,
+      1,
+      2,
+      0,
+      2,
+      0,
+      1,
+      0,
+      1,
+      0,
+      0,
+      0,
+      1,
+      8,
+      1,
+      5,
+      7,
+      2,
+      1,
+      0,
+      2,
+      9,
+      1,
+      2,
+      8,
+      1,
+      4,
+      2,
+      2,
+      0,
+      0,
+      1,
+      1,
+      2,
+      1,
+      7,
+      0,
+      1,
+      1,
+      0,
+      0,
+      1,
+      7,
+      0,
+      0,
+      0,
+      0,
+      0,
+      1,
+      1,
+      1,
+      0
+    ],
     "machine": "aarch64/macos/Apple M1 Max"
   }
 }

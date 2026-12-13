@@ -4,27 +4,31 @@
   "report": {
     "root": "/Users/adewan/Documents/workspace/knav/.bench/corpus/coil",
     "modules": 29,
-    "files": 508,
-    "decls": 4700,
-    "binary_classes": 31503,
+    "files": 497,
+    "decls": 4644,
+    "binary_classes": 31342,
     "android_resources": 44,
-    "cold_index_ms": 1654.64,
-    "warm_index_ms": 181.35,
-    "rss_mb": 282.58,
+    "cold_index_ms": 1718.34,
+    "warm_index_ms": 198.79,
+    "rss_mb": 323.89,
+    "cold_peak_rss_mb": 261.08,
+    "warm_rss_mb": 323.89,
+    "post_churn_rss_mb": 336.61,
+    "rss_delta_mb": 12.72,
     "resolution": {
-      "total_occurrences": 50750,
-      "resolved_total": 48124,
-      "resolution_pct": 94.83,
-      "workspace_hits": 22218,
-      "local_hits": 9643,
-      "binary_hits": 16018,
-      "android_res_hits": 245,
-      "type_refs_total": 8336,
-      "type_refs_resolved": 8110,
-      "calls_total": 6730,
-      "calls_resolved": 6394,
-      "member_refs_total": 11713,
-      "member_refs_resolved": 10477,
+      "total_occurrences": 49462,
+      "resolved_total": 47245,
+      "resolution_pct": 95.52,
+      "workspace_hits": 22077,
+      "local_hits": 9450,
+      "binary_hits": 15467,
+      "android_res_hits": 251,
+      "type_refs_total": 8162,
+      "type_refs_resolved": 7968,
+      "calls_total": 6521,
+      "calls_resolved": 6279,
+      "member_refs_total": 11333,
+      "member_refs_resolved": 10204,
       "top_unresolved": [
         [
           "setContent",
@@ -71,20 +75,16 @@
           24
         ],
         [
+          "image",
+          24
+        ],
+        [
           "dataSource",
           23
         ],
         [
-          "image",
-          22
-        ],
-        [
           "readAll",
           22
-        ],
-        [
-          "R",
-          20
         ],
         [
           "SynchronizedObject",
@@ -95,54 +95,58 @@
           20
         ],
         [
-          "field",
-          19
-        ],
-        [
           "workingDirectory",
           18
         ],
         [
           "value",
           17
+        ],
+        [
+          "Bitmap",
+          16
+        ],
+        [
+          "atomic",
+          16
         ]
       ],
       "buckets": {
         "types": {
-          "total": 8118,
-          "resolved": 7911,
-          "pct": 97.45
+          "total": 7949,
+          "resolved": 7774,
+          "pct": 97.8
         },
         "calls": {
-          "total": 6667,
-          "resolved": 6331,
-          "pct": 94.96
+          "total": 6462,
+          "resolved": 6220,
+          "pct": 96.26
         },
         "members": {
-          "total": 11709,
-          "resolved": 10473,
-          "pct": 89.44
+          "total": 11329,
+          "resolved": 10200,
+          "pct": 90.03
         },
         "named_args": {
-          "total": 2691,
-          "resolved": 2614,
-          "pct": 97.14
+          "total": 2680,
+          "resolved": 2602,
+          "pct": 97.09
         },
         "refs": {
-          "total": 7253,
-          "resolved": 6912,
-          "pct": 95.3
+          "total": 7009,
+          "resolved": 6811,
+          "pct": 97.18
         },
         "imports": {
-          "total": 4650,
-          "resolved": 4240,
-          "pct": 91.18
+          "total": 4564,
+          "resolved": 4188,
+          "pct": 91.76
         }
       },
       "score": {
         "score_version": 1,
-        "knav_score": 94.75,
-        "bottleneck": 89.44,
+        "knav_score": 95.3,
+        "bottleneck": 90.03,
         "bottleneck_bucket": "members",
         "contributing_buckets": [
           "types",
@@ -151,13 +155,50 @@
           "named_args"
         ]
       },
+      "strict_buckets": {
+        "types": {
+          "total": 7949,
+          "resolved": 7768,
+          "pct": 97.72
+        },
+        "calls": {
+          "total": 6462,
+          "resolved": 6219,
+          "pct": 96.24
+        },
+        "members": {
+          "total": 11329,
+          "resolved": 9577,
+          "pct": 84.54
+        },
+        "named_args": {
+          "total": 2680,
+          "resolved": 2477,
+          "pct": 92.43
+        },
+        "refs": {
+          "total": 7009,
+          "resolved": 6786,
+          "pct": 96.82
+        },
+        "imports": {
+          "total": 4564,
+          "resolved": 4188,
+          "pct": 91.76
+        }
+      },
+      "strict_knav_score": 92.73,
+      "strict_bottleneck": 84.54,
+      "strict_bottleneck_bucket": "members",
+      "lenient_only_count": 788,
+      "lenient_strict_target_mismatch": 71,
       "dependency_unavailable": {
         "by_bucket": {
-          "calls": 118,
-          "imports": 247,
-          "members": 116,
-          "refs": 83,
-          "types": 122
+          "calls": 113,
+          "imports": 223,
+          "members": 115,
+          "refs": 71,
+          "types": 100
         },
         "top_missing_packages": [
           [
@@ -183,10 +224,6 @@
           [
             "kotlinx.atomicfu.locks",
             28
-          ],
-          [
-            "com.android.build.api.dsl",
-            25
           ],
           [
             "kotlinx.atomicfu",
@@ -239,18 +276,18 @@
           [
             "com.github.takahirom.roborazzi",
             8
+          ],
+          [
+            "org.jetbrains.uast",
+            8
           ]
         ]
       }
     },
     "artifact_resolution": {
-      "declared": 74,
+      "declared": 75,
       "resolved": 32,
       "unresolved": [
-        "org.jetbrains.dokka:dokka-gradle-plugin:2.3.0",
-        "org.jetbrains.compose:compose-gradle-plugin:1.13.0",
-        "org.jetbrains.kotlin.plugin.compose:org.jetbrains.kotlin.plugin.compose.gradle.plugin:2.5.0",
-        "com.vanniktech:gradle-maven-publish-plugin:0.37.0",
         "com.squareup.okio:okio-fakefilesystem:3.18.2",
         "androidx.test:core-ktx:1.7.0",
         "androidx.test.ext:junit-ktx:1.3.0",
@@ -286,21 +323,22 @@
         "androidx.constraintlayout:constraintlayout:2.2.2",
         "androidx.recyclerview:recyclerview:1.4.0",
         "org.jetbrains.kotlinx:atomicfu-gradle-plugin:0.33.0",
+        "org.jetbrains.compose:compose-gradle-plugin:1.13.0",
+        "org.jetbrains.kotlin.plugin.compose:org.jetbrains.kotlin.plugin.compose.gradle.plugin:2.5.0",
+        "com.vanniktech:gradle-maven-publish-plugin:0.37.0",
         "app.cash.paparazzi:paparazzi-gradle-plugin:2.0.0-alpha05.1",
+        "io.github.takahirom.roborazzi:roborazzi-gradle-plugin:1.81.0",
+        "-Xlint:-options",
         "androidx.compose.ui:ui-test-manifest",
-        "io.github.takahirom.roborazzi:roborazzi-gradle-plugin:1.81.0"
+        "org.jetbrains.dokka:dokka-gradle-plugin:2.3.0"
       ],
       "roots": [
         {
           "name": "gradle_modules",
           "path": "/Users/adewan/.gradle/caches/modules-2/files-2.1",
-          "declared": 74,
+          "declared": 75,
           "resolved": 32,
           "unresolved": [
-            "org.jetbrains.dokka:dokka-gradle-plugin:2.3.0",
-            "org.jetbrains.compose:compose-gradle-plugin:1.13.0",
-            "org.jetbrains.kotlin.plugin.compose:org.jetbrains.kotlin.plugin.compose.gradle.plugin:2.5.0",
-            "com.vanniktech:gradle-maven-publish-plugin:0.37.0",
             "com.squareup.okio:okio-fakefilesystem:3.18.2",
             "androidx.test:core-ktx:1.7.0",
             "androidx.test.ext:junit-ktx:1.3.0",
@@ -336,9 +374,14 @@
             "androidx.constraintlayout:constraintlayout:2.2.2",
             "androidx.recyclerview:recyclerview:1.4.0",
             "org.jetbrains.kotlinx:atomicfu-gradle-plugin:0.33.0",
+            "org.jetbrains.compose:compose-gradle-plugin:1.13.0",
+            "org.jetbrains.kotlin.plugin.compose:org.jetbrains.kotlin.plugin.compose.gradle.plugin:2.5.0",
+            "com.vanniktech:gradle-maven-publish-plugin:0.37.0",
             "app.cash.paparazzi:paparazzi-gradle-plugin:2.0.0-alpha05.1",
+            "io.github.takahirom.roborazzi:roborazzi-gradle-plugin:1.81.0",
+            "-Xlint:-options",
             "androidx.compose.ui:ui-test-manifest",
-            "io.github.takahirom.roborazzi:roborazzi-gradle-plugin:1.81.0"
+            "org.jetbrains.dokka:dokka-gradle-plugin:2.3.0"
           ]
         }
       ],
@@ -363,116 +406,211 @@
     },
     "completion": {
       "queries": 400,
-      "top1_hits": 365,
-      "top5_hits": 367,
-      "any_hits": 367,
-      "top1_pct": 91.25,
-      "top5_pct": 91.75,
-      "any_pct": 91.75,
-      "mrr": 0.915,
+      "top1_hits": 196,
+      "top5_hits": 253,
+      "any_hits": 276,
+      "top1_pct": 49.0,
+      "top5_pct": 63.25,
+      "any_pct": 69.0,
+      "mrr": 0.552,
       "latency": {
         "count": 400,
-        "p50_ms": 0.269,
-        "p95_ms": 0.648,
-        "p99_ms": 0.819,
-        "max_ms": 1.155
+        "p50_ms": 0.247,
+        "p95_ms": 0.508,
+        "p99_ms": 0.616,
+        "max_ms": 0.731
       },
       "sample_misses": [
-        "SimpleRef:executable (prefix=exe)",
-        "MemberCall:set (prefix=s)",
-        "MemberAccess:value (prefix=va)",
-        "MemberCall:onNodeWithTag (prefix=onN)",
-        "SimpleRef:size (prefix=si)",
-        "MemberCall:onNodeWithTag (prefix=onN)",
-        "MemberCall:assertIsDisplayed (prefix=ass)",
         "MemberCall:setContent (prefix=set)",
-        "NamedArg:modifier = (prefix=mod)",
-        "NamedArg:painter = (prefix=pai)",
-        "MemberCall:setContent (prefix=set)",
-        "MemberCall:assertWidthIsEqualTo (prefix=ass)",
-        "MemberAccess:scenario (prefix=sce)",
-        "MemberCall:toPath (prefix=toP)",
-        "MemberCall:source (prefix=sou)"
+        "MemberCall:waitForIdle (prefix=wai)",
+        "Call:waitForRequestComplete (prefix=wai)",
+        "SimpleRef:observableValue (prefix=obs)",
+        "MemberCall:fetchAndIncrement (prefix=fet)",
+        "Call:isWithinTolerance (prefix=isW)",
+        "Call:setConstraints (prefix=set)",
+        "MemberCall:let (prefix=l)",
+        "MemberAccess:model (prefix=mo)",
+        "Call:translate (prefix=tra)",
+        "MemberAccess:dispatcher (prefix=dis)",
+        "MemberCall:toFloat (prefix=toF)",
+        "SimpleRef:other (prefix=ot)",
+        "SimpleRef:onLoading (prefix=onL)",
+        "SimpleRef:constraints (prefix=con)"
       ],
       "rank_histogram": [
-        365,
-        2,
-        0,
-        0,
-        0
+        196,
+        28,
+        12,
+        11,
+        6
       ],
       "sample_rank_misses": [
-        "Call:runInterruptible (prefix=run, rank=2)",
-        "SimpleRef:item (prefix=it, rank=2)"
-      ]
+        "Call:rememberAsyncImagePainter (prefix=rem, rank=2)",
+        "Call:rememberAsyncImagePainter (prefix=rem, rank=2)",
+        "SimpleRef:expectedSize (prefix=exp, rank=2)",
+        "SimpleRef:expectedHeightPx (prefix=exp, rank=3)",
+        "SimpleRef:dstHeight (prefix=dst, rank=2)",
+        "SimpleRef:Image (prefix=Im, rank=2)",
+        "MemberCall:fillMaxWidth (prefix=fil, rank=2)",
+        "Call:requestOf (prefix=req, rank=4)",
+        "SimpleRef:drawSizeFlow (prefix=dra, rank=2)",
+        "TypeRef:ContentScale (prefix=Con, rank=2)",
+        "TypeRef:ImageRequest (prefix=Ima, rank=3)",
+        "SimpleRef:expectedHeight (prefix=exp, rank=3)",
+        "TypeRef:ContentUriFetcher (prefix=Con, rank=4)",
+        "TypeRef:TestApplication (prefix=Tes, rank=2)",
+        "MemberCall:maxSizePercent (prefix=max, rank=3)"
+      ],
+      "zero_prefix_member": 11,
+      "zero_prefix_member_queries": 93,
+      "zero_prefix_member_pct": 11.83
     },
     "definition": {
       "count": 250,
-      "p50_ms": 0.044,
-      "p95_ms": 1.564,
-      "p99_ms": 2.268,
-      "max_ms": 5.09
+      "p50_ms": 0.045,
+      "p95_ms": 1.969,
+      "p99_ms": 4.855,
+      "max_ms": 12.499
     },
     "references": {
       "count": 200,
-      "p50_ms": 0.202,
-      "p95_ms": 3.071,
-      "p99_ms": 7.309,
-      "max_ms": 8.221
+      "p50_ms": 0.222,
+      "p95_ms": 2.216,
+      "p99_ms": 5.118,
+      "max_ms": 9.207
     },
     "hover": {
       "count": 250,
-      "p50_ms": 0.012,
-      "p95_ms": 0.231,
-      "p99_ms": 0.359,
-      "max_ms": 0.439
+      "p50_ms": 0.019,
+      "p95_ms": 0.44,
+      "p99_ms": 4.942,
+      "max_ms": 12.433
     },
     "workspace_symbol": {
       "count": 100,
-      "p50_ms": 0.161,
-      "p95_ms": 0.267,
-      "p99_ms": 0.304,
-      "max_ms": 0.354
+      "p50_ms": 0.168,
+      "p95_ms": 0.235,
+      "p99_ms": 0.263,
+      "max_ms": 0.358
     },
     "document_symbol": {
       "count": 100,
-      "p50_ms": 0.013,
-      "p95_ms": 0.042,
-      "p99_ms": 0.078,
-      "max_ms": 0.096
+      "p50_ms": 0.014,
+      "p95_ms": 0.043,
+      "p99_ms": 0.076,
+      "max_ms": 0.09
     },
     "incremental_edit": {
-      "count": 100,
-      "p50_ms": 0.489,
-      "p95_ms": 2.769,
-      "p99_ms": 6.209,
-      "max_ms": 7.445
+      "count": 9,
+      "p50_ms": 0.559,
+      "p95_ms": 6.311,
+      "p99_ms": 6.311,
+      "max_ms": 6.311
+    },
+    "incremental_decl_edit": {
+      "count": 12,
+      "p50_ms": 0.605,
+      "p95_ms": 7.088,
+      "p99_ms": 35.775,
+      "max_ms": 35.775
+    },
+    "semantic_tokens": {
+      "count": 20,
+      "p50_ms": 5.416,
+      "p95_ms": 96.856,
+      "p99_ms": 124.717,
+      "max_ms": 124.717
+    },
+    "inlay_hint": {
+      "count": 20,
+      "p50_ms": 3.81,
+      "p95_ms": 58.412,
+      "p99_ms": 82.685,
+      "max_ms": 82.685
+    },
+    "code_action": {
+      "count": 40,
+      "p50_ms": 11.228,
+      "p95_ms": 11.406,
+      "p99_ms": 11.681,
+      "max_ms": 11.681
+    },
+    "signature_help": {
+      "count": 24,
+      "p50_ms": 0.042,
+      "p95_ms": 0.11,
+      "p99_ms": 0.151,
+      "max_ms": 0.151
+    },
+    "rename": {
+      "count": 25,
+      "p50_ms": 0.381,
+      "p95_ms": 3.217,
+      "p99_ms": 9.82,
+      "max_ms": 9.82
     },
     "invariants": {
       "invariants": [
         {
           "id": "I1_strict_definition_roundtrip",
-          "passed": 60,
-          "total": 60,
-          "covered": 60,
-          "failures": [],
-          "notes": []
+          "passed": 118,
+          "total": 120,
+          "covered": 120,
+          "failures": [
+            "coil-core/src/jvmCommonTest/kotlin/coil3/fetch/JarFileFetcherTest.kt:130:35 `it` local binding=37 binding_ok=true text_ok=false def_ok=true",
+            "internal/test-utils/src/commonMain/kotlin/coil3/test/utils/AbstractNetworkFetcherTest.kt:175:25 `it` local binding=52 binding_ok=true text_ok=false def_ok=true"
+          ],
+          "notes": [
+            "I1: skipped AndroidNamespace targets: no hermetic oracle wired for that kind yet",
+            "I1: skipped NamedParam targets: no hermetic oracle wired for that kind yet"
+          ]
         },
         {
           "id": "I2_reference_completeness",
-          "passed": 60,
+          "passed": 48,
           "total": 60,
           "covered": 60,
-          "failures": [],
-          "notes": []
+          "failures": [
+            "coil-compose-core/src/androidDeviceTest/kotlin/coil3/compose/AsyncImageTest.kt: `asImage` missing=0 strict_false_negative=8 checked=73 first= first_fn=coil-core/src/androidMain/kotlin/coil3/Image.android.kt:78:15 `asImage`",
+            "coil-core/src/androidDeviceTest/kotlin/coil3/fetch/FileUriFetcherTest.kt: `toUri` missing=0 strict_false_negative=1 checked=107 first= first_fn=coil-core/src/appleMain/kotlin/coil3/map/NSURLMapper.kt:11:51 `toUri`",
+            "coil-core/src/commonMain/kotlin/coil3/disk/DiskLruCache.kt: `size` missing=0 strict_false_negative=1 checked=331 first= first_fn=coil-core/src/androidDeviceTest/kotlin/coil3/RealImageLoaderAndroidTest.kt:498:17 `size`",
+            "coil-core/src/androidMain/kotlin/coil3/request/RequestService.android.kt: `precision` missing=0 strict_false_negative=1 checked=101 first= first_fn=coil-core/src/androidHostTest/kotlin/coil3/request/ImageRequestTest.kt:81:47 `precision`",
+            "coil-core/src/androidMain/kotlin/coil3/fetch/ContentUriFetcher.kt: `size` missing=0 strict_false_negative=7 checked=331 first= first_fn=coil-core/src/androidDeviceTest/kotlin/coil3/RealImageLoaderAndroidTest.kt:498:17 `size`",
+            "coil-core/src/commonTest/kotlin/coil3/disk/DiskLruCacheTest.kt: `set` missing=0 strict_false_negative=1 checked=241 first= first_fn=coil-core/src/jsCommonMain/kotlin/coil3/decode/WebWorker.kt:11:17 `set`",
+            "coil-network-httpengine/src/androidHostTest/kotlin/coil3/network/httpengine/CrossOriginHttpEngineRedirectPolicyTest.kt: `set` missing=0 strict_false_negative=1 checked=241 first= first_fn=coil-core/src/jsCommonMain/kotlin/coil3/decode/WebWorker.kt:11:17 `set`",
+            "coil-core/src/commonTest/kotlin/coil3/disk/DiskLruCacheTest.kt: `set` missing=0 strict_false_negative=1 checked=241 first= first_fn=coil-core/src/jsCommonMain/kotlin/coil3/decode/WebWorker.kt:11:17 `set`",
+            "coil-core/src/commonTest/kotlin/coil3/disk/DiskCacheTest.kt: `use` missing=0 strict_false_negative=4 checked=134 first= first_fn=coil-core/src/jsCommonMain/kotlin/coil3/decode/SkiaImageDecoder.jsCommon.kt:11:31 `use`",
+            "coil-compose-core/src/androidDeviceTest/kotlin/coil3/compose/AsyncImageTest.kt: `Bitmap` missing=0 strict_false_negative=13 checked=234 first= first_fn=coil-core/src/jsCommonMain/kotlin/coil3/decode/SkiaImageDecoder.jsCommon.kt:9:26 `Bitmap`"
+          ],
+          "notes": [
+            "internal/test-utils/src/jvmCommonMain/kotlin/coil3/test/utils/AbstractSvgDecoderTest.kt: file cap reached (50 of 63 candidates) while checking `create`",
+            "coil-core/src/androidMain/kotlin/coil3/decode/BitmapFactoryDecoder.kt: file cap reached (50 of 128 candidates) while checking `context`",
+            "coil-core/src/commonMain/kotlin/coil3/disk/DiskLruCache.kt: file cap reached (50 of 116 candidates) while checking `size`",
+            "coil-core/src/androidHostTest/kotlin/coil3/request/RequestServiceTest.kt: file cap reached (50 of 79 candidates) while checking `ImageRequest`",
+            "coil-core/src/appleTest/kotlin/coil3/map/NSURLMapperTest.kt: file cap reached (50 of 114 candidates) while checking `Options`",
+            "coil-core/src/androidMain/kotlin/coil3/fetch/ContentUriFetcher.kt: file cap reached (50 of 116 candidates) while checking `size`",
+            "coil-core/src/androidMain/kotlin/coil3/EventListener.kt: file cap reached (50 of 79 candidates) while checking `ImageRequest`",
+            "coil-core/src/androidMain/kotlin/coil3/request/RequestService.android.kt: file cap reached (50 of 114 candidates) while checking `Options`",
+            "coil-core/src/androidHostTest/kotlin/coil3/memory/MemoryCacheServiceTest.kt: file cap reached (50 of 128 candidates) while checking `context`",
+            "coil-core/src/nonAndroidMain/kotlin/coil3/EventListener.kt: file cap reached (50 of 79 candidates) while checking `ImageRequest`",
+            "coil-network-core/src/commonTest/kotlin/coil3/network/NetworkFetcherTest.kt: file cap reached (50 of 96 candidates) while checking `options`",
+            "coil-gif/src/androidTest/java/coil3/gif/AnimatedTransformationTest.kt: file cap reached (50 of 89 candidates) while checking `Builder`",
+            "coil-core/src/androidDeviceTest/kotlin/coil3/decode/AndroidDecoderTest.kt: file cap reached (50 of 60 candidates) while checking `Size`",
+            "coil-compose-core/src/androidDeviceTest/kotlin/coil3/compose/AsyncImageTest.kt: file cap reached (50 of 52 candidates) while checking `Bitmap`",
+            "coil-network-okhttp/src/androidDeviceTest/kotlin/coil3/network/okhttp/OkHttpAndroidTest.kt: file cap reached (50 of 77 candidates) while checking `image`",
+            "coil-compose-core/src/androidDeviceTest/kotlin/coil3/compose/AsyncImageTest.kt: file cap reached (50 of 89 candidates) while checking `Builder`"
+          ]
         },
         {
           "id": "I3_rename_contract",
-          "passed": 17,
-          "total": 17,
-          "covered": 17,
+          "passed": 18,
+          "total": 18,
+          "covered": 18,
           "failures": [],
-          "notes": []
+          "notes": [
+            "coil-compose-core/src/androidDeviceTest/kotlin/coil3/compose/AsyncImageTest.kt: rename `asImage` rejected: Cannot safely rename one overload of imported function `asImage` without breaking shared imports",
+            "coil-core/src/commonMain/kotlin/coil3/decode/ImageSource.kt: rename `ImageSource` rejected: Cannot safely rename `ImageSource` while another declaration shares `import coil3.decode.ImageSource`"
+          ]
         },
         {
           "id": "I4_negative_control",
@@ -484,19 +622,3648 @@
         },
         {
           "id": "I5_utf16_position_roundtrip",
-          "passed": 14,
-          "total": 14,
-          "covered": 14,
+          "passed": 56,
+          "total": 56,
+          "covered": 56,
           "failures": [],
-          "notes": []
+          "notes": [
+            "coil-core/src/commonTest/kotlin/coil3/UriTest.kt:147:5 not renameable, handler round-trip skipped",
+            "coil-network-cache-control/src/commonTest/kotlin/coil3/network/cachecontrol/CacheControlCacheStrategyTest.kt:373:75 not renameable, handler round-trip skipped"
+          ]
         }
       ],
-      "lenient_strict_divergence": 0
+      "lenient_strict_divergence": 71
     },
     "seed": 0,
-    "sample_fingerprint": "1c2efdc96f8e0a6f",
-    "completion_fingerprint": "a63e765022912141",
-    "correctness_fingerprint": "5b980f96d7ff6e93",
+    "sample_fingerprint": "7acee1f7c549d4c9",
+    "completion_fingerprint": "a4067af978f40825",
+    "correctness_fingerprint": "122214cccaf1f1ea",
+    "completion_anchors": [
+      {
+        "path": "coil-core/src/commonTest/kotlin/coil3/disk/DiskLruCacheTest.kt",
+        "line": 1078,
+        "col": 8,
+        "kind": "Call",
+        "name": "assertEquals"
+      },
+      {
+        "path": "coil-network-okhttp/src/androidDeviceTest/kotlin/coil3/network/okhttp/OkHttpAndroidTest.kt",
+        "line": 66,
+        "col": 41,
+        "kind": "SimpleRef",
+        "name": "result"
+      },
+      {
+        "path": "coil-core/src/commonMain/kotlin/coil3/RealImageLoader.kt",
+        "line": 204,
+        "col": 30,
+        "kind": "SimpleRef",
+        "name": "request"
+      },
+      {
+        "path": "coil-network-core/src/commonMain/kotlin/coil3/network/internal/DefaultCacheStrategy.kt",
+        "line": 15,
+        "col": 7,
+        "kind": "TypeRef",
+        "name": "ReadResult"
+      },
+      {
+        "path": "coil-core/src/commonTest/kotlin/coil3/disk/DiskLruCacheTest.kt",
+        "line": 273,
+        "col": 8,
+        "kind": "SimpleRef",
+        "name": "k2Creator"
+      },
+      {
+        "path": "coil-core/src/androidHostTest/kotlin/coil3/drawable/CrossfadeDrawableTest.kt",
+        "line": 174,
+        "col": 35,
+        "kind": "MemberAccess",
+        "name": "intrinsicWidth"
+      },
+      {
+        "path": "coil-compose-core/src/androidDeviceTest/kotlin/coil3/compose/AsyncImageTest.kt",
+        "line": 724,
+        "col": 35,
+        "kind": "SimpleRef",
+        "name": "expectedSize"
+      },
+      {
+        "path": "internal/benchmark/src/main/java/coil3/benchmark/MicrosTraceSectionMetric.kt",
+        "line": 28,
+        "col": 34,
+        "kind": "MemberCall",
+        "name": "querySlices"
+      },
+      {
+        "path": "coil-svg/src/commonMain/kotlin/coil3/svg/Svg.kt",
+        "line": 18,
+        "col": 17,
+        "kind": "TypeRef",
+        "name": "ViewBox"
+      },
+      {
+        "path": "coil-test/src/nonAndroidMain/kotlin/coil3/test/FakeImage.nonAndroid.kt",
+        "line": 27,
+        "col": 36,
+        "kind": "SimpleRef",
+        "name": "it"
+      },
+      {
+        "path": "coil-core/src/commonMain/kotlin/coil3/intercept/EngineInterceptor.kt",
+        "line": 245,
+        "col": 34,
+        "kind": "SimpleRef",
+        "name": "request"
+      },
+      {
+        "path": "coil-core/src/androidHostTest/kotlin/coil3/intercept/EngineInterceptorTest.kt",
+        "line": 78,
+        "col": 57,
+        "kind": "TypeRef",
+        "name": "EngineInterceptor"
+      },
+      {
+        "path": "coil-network-cache-control/src/commonTest/kotlin/coil3/network/cachecontrol/CacheControlCacheStrategyTest.kt",
+        "line": 381,
+        "col": 27,
+        "kind": "SimpleRef",
+        "name": "FAKE_DATA"
+      },
+      {
+        "path": "coil-core/src/jsCommonMain/kotlin/coil3/fetch/BlobUriFetcher.kt",
+        "line": 35,
+        "col": 12,
+        "kind": "NamedArg",
+        "name": "dataSource"
+      },
+      {
+        "path": "coil-core/src/commonMain/kotlin/coil3/request/ImageRequest.kt",
+        "line": 562,
+        "col": 34,
+        "kind": "Call",
+        "name": "apply"
+      },
+      {
+        "path": "coil-core/src/androidDeviceTest/kotlin/coil3/decode/AndroidDecoderTest.kt",
+        "line": 319,
+        "col": 82,
+        "kind": "SimpleRef",
+        "name": "new"
+      },
+      {
+        "path": "samples/compose/src/commonMain/kotlin/sample/compose/App.kt",
+        "line": 228,
+        "col": 28,
+        "kind": "SimpleRef",
+        "name": "padding"
+      },
+      {
+        "path": "coil-core/src/commonTest/kotlin/coil3/disk/DiskLruCacheTest.kt",
+        "line": 259,
+        "col": 16,
+        "kind": "MemberCall",
+        "name": "setString"
+      },
+      {
+        "path": "coil-gif/src/test/java/coil3/gif/DecodeUtilsTest.kt",
+        "line": 39,
+        "col": 58,
+        "kind": "MemberCall",
+        "name": "source"
+      },
+      {
+        "path": "coil-core/src/jsCommonMain/kotlin/coil3/decode/SkiaImageDecoder.jsCommon.kt",
+        "line": 62,
+        "col": 11,
+        "kind": "SimpleRef",
+        "name": "Image"
+      },
+      {
+        "path": "coil-core/src/androidMain/kotlin/coil3/util/SystemCallbacks.kt",
+        "line": 128,
+        "col": 42,
+        "kind": "MemberCall",
+        "name": "register"
+      },
+      {
+        "path": "coil-compose-core/src/commonMain/kotlin/coil3/compose/LocalAsyncImageModelEqualityDelegate.kt",
+        "line": 20,
+        "col": 1,
+        "kind": "AnnotationRef",
+        "name": "ExperimentalCoilApi"
+      },
+      {
+        "path": "coil-core/src/androidMain/kotlin/coil3/transition/CrossfadeDrawable.kt",
+        "line": 229,
+        "col": 9,
+        "kind": "SimpleRef",
+        "name": "start"
+      },
+      {
+        "path": "coil-compose-core/src/androidDeviceTest/kotlin/coil3/compose/AsyncImageTest.kt",
+        "line": 1105,
+        "col": 24,
+        "kind": "MemberCall",
+        "name": "waitForIdle"
+      },
+      {
+        "path": "coil-network-httpengine/src/androidDeviceTest/kotlin/coil3/network/httpengine/HttpEngineNetworkClientTest.kt",
+        "line": 448,
+        "col": 39,
+        "kind": "SimpleRef",
+        "name": "firstRequest"
+      },
+      {
+        "path": "coil-core/src/jsCommonMain/kotlin/coil3/util/fileSystems.kt",
+        "line": 26,
+        "col": 39,
+        "kind": "TypeRef",
+        "name": "Path"
+      },
+      {
+        "path": "samples/view/src/main/java/sample/view/MainActivity.kt",
+        "line": 53,
+        "col": 19,
+        "kind": "MemberCall",
+        "name": "setOnApplyWindowInsetsListener"
+      },
+      {
+        "path": "coil-core/src/commonMain/kotlin/coil3/decode/ImageSource.kt",
+        "line": 25,
+        "col": 18,
+        "kind": "TypeRef",
+        "name": "String"
+      },
+      {
+        "path": "coil-core/src/commonMain/kotlin/coil3/request/ImageRequest.kt",
+        "line": 248,
+        "col": 42,
+        "kind": "SimpleRef",
+        "name": "interceptorCoroutineContext"
+      },
+      {
+        "path": "internal/test-utils/src/commonMain/kotlin/coil3/test/utils/AbstractNetworkFetcherTest.kt",
+        "line": 160,
+        "col": 39,
+        "kind": "Call",
+        "name": "ByteArray"
+      },
+      {
+        "path": "coil/src/androidMain/kotlin/coil3/singletonImageLoaders.android.kt",
+        "line": 40,
+        "col": 14,
+        "kind": "SimpleRef",
+        "name": "data"
+      },
+      {
+        "path": "coil-network-okhttp/src/androidDeviceTest/kotlin/coil3/network/okhttp/OkHttpAndroidTest.kt",
+        "line": 113,
+        "col": 36,
+        "kind": "MemberCall",
+        "name": "toString"
+      },
+      {
+        "path": "coil-core/src/commonTest/kotlin/coil3/disk/DiskLruCacheTest.kt",
+        "line": 1348,
+        "col": 35,
+        "kind": "SimpleRef",
+        "name": "cacheDir"
+      },
+      {
+        "path": "coil-network-core/src/commonTest/kotlin/coil3/network/NetworkFetcherTest.kt",
+        "line": 161,
+        "col": 25,
+        "kind": "Call",
+        "name": "FakeFileSystem"
+      },
+      {
+        "path": "coil-core/src/androidMain/kotlin/coil3/imageLoaders.android.kt",
+        "line": 44,
+        "col": 54,
+        "kind": "SimpleRef",
+        "name": "Extras"
+      },
+      {
+        "path": "coil-core/src/androidDeviceTest/kotlin/coil3/util/SystemCallbacksTest.kt",
+        "line": 107,
+        "col": 8,
+        "kind": "Call",
+        "name": "launchActivity"
+      },
+      {
+        "path": "coil-compose-core/src/androidDeviceTest/kotlin/coil3/compose/AsyncImageTest.kt",
+        "line": 173,
+        "col": 28,
+        "kind": "MemberCall",
+        "name": "verticalScroll"
+      },
+      {
+        "path": "coil-core/src/commonMain/kotlin/coil3/request/ImageRequest.kt",
+        "line": 188,
+        "col": 34,
+        "kind": "TypeRef",
+        "name": "ImageRequest"
+      },
+      {
+        "path": "coil-compose-core/src/commonMain/kotlin/coil3/compose/internal/ContentPainterModifier.kt",
+        "line": 447,
+        "col": 12,
+        "kind": "Call",
+        "name": "translate"
+      },
+      {
+        "path": "coil-network-httpengine/src/androidMain/kotlin/coil3/network/httpengine/HttpEngineNetworkFetcher.kt",
+        "line": 55,
+        "col": 19,
+        "kind": "TypeRef",
+        "name": "Uri"
+      },
+      {
+        "path": "coil-core/src/commonMain/kotlin/coil3/util/collections.kt",
+        "line": 48,
+        "col": 24,
+        "kind": "TypeRef",
+        "name": "List"
+      },
+      {
+        "path": "coil-core/src/commonTest/kotlin/coil3/memory/RealMemoryCacheTest.kt",
+        "line": 65,
+        "col": 31,
+        "kind": "SimpleRef",
+        "name": "cache"
+      },
+      {
+        "path": "coil-svg/src/commonMain/kotlin/coil3/svg/SvgDecoder.kt",
+        "line": 172,
+        "col": 26,
+        "kind": "MemberAccess",
+        "name": "mimeType"
+      },
+      {
+        "path": "coil-test/src/androidHostTest/kotlin/coil3/test/FakeImageLoaderEngineAndroidTest.kt",
+        "line": 33,
+        "col": 33,
+        "kind": "MemberCall",
+        "name": "execute"
+      },
+      {
+        "path": "coil-core/src/androidHostTest/kotlin/coil3/request/RequestServiceTest.kt",
+        "line": 149,
+        "col": 37,
+        "kind": "SimpleRef",
+        "name": "imageLoader"
+      },
+      {
+        "path": "coil-core/src/androidDeviceTest/kotlin/coil3/util/SystemCallbacksTest.kt",
+        "line": 89,
+        "col": 56,
+        "kind": "TypeRef",
+        "name": "TestApplication"
+      },
+      {
+        "path": "coil-network-core/src/commonMain/kotlin/coil3/network/NetworkFetcher.kt",
+        "line": 300,
+        "col": 34,
+        "kind": "TypeRef",
+        "name": "PlatformContext"
+      },
+      {
+        "path": "coil-network-cache-control/src/commonTest/kotlin/coil3/network/cachecontrol/CacheControlCacheStrategyTest.kt",
+        "line": 271,
+        "col": 41,
+        "kind": "SimpleRef",
+        "name": "result"
+      },
+      {
+        "path": "coil-core/src/commonMain/kotlin/coil3/disk/DiskLruCache.kt",
+        "line": 617,
+        "col": 28,
+        "kind": "SimpleRef",
+        "name": "toEvict"
+      },
+      {
+        "path": "coil-network-ktor2/src/nonJvmCommonMain/kotlin/coil3/network/ktor2/internal/utils.nonJvmCommon.kt",
+        "line": 17,
+        "col": 25,
+        "kind": "SimpleRef",
+        "name": "buffer"
+      },
+      {
+        "path": "coil-core/src/commonTest/kotlin/coil3/disk/DiskLruCacheTest.kt",
+        "line": 471,
+        "col": 35,
+        "kind": "MemberCall",
+        "name": "close"
+      },
+      {
+        "path": "internal/benchmark/src/main/java/coil3/benchmark/utils.kt",
+        "line": 4,
+        "col": 45,
+        "kind": "SimpleRef",
+        "name": "PROJECT"
+      },
+      {
+        "path": "coil-network-httpengine/src/androidMain/kotlin/coil3/network/httpengine/internal/HttpEngineUrlRequestCallback.kt",
+        "line": 72,
+        "col": 13,
+        "kind": "MemberAccess",
+        "name": "responseBody"
+      },
+      {
+        "path": "coil-core/src/androidMain/kotlin/coil3/transition/CrossfadeTransition.kt",
+        "line": 54,
+        "col": 54,
+        "kind": "SimpleRef",
+        "name": "target"
+      },
+      {
+        "path": "coil-svg/src/nativeMain/kotlin/coil3/svg/internal/SvgDecoderServiceLoaderTarget.native.kt",
+        "line": 8,
+        "col": 1,
+        "kind": "AnnotationRef",
+        "name": "InternalCoilApi"
+      },
+      {
+        "path": "coil-video/src/androidTest/java/coil3/video/MediaDataSourceFetcherTest.kt",
+        "line": 18,
+        "col": 5,
+        "kind": "AnnotationRef",
+        "name": "Test"
+      },
+      {
+        "path": "coil-network-ktor3/src/commonMain/kotlin/coil3/network/ktor3/internal/KtorNetworkFetcherServiceLoaderTarget.kt",
+        "line": 6,
+        "col": 82,
+        "kind": "TypeRef",
+        "name": "Uri"
+      },
+      {
+        "path": "coil-network-ktor2/src/commonMain/kotlin/coil3/network/ktor2/internal/utils.kt",
+        "line": 43,
+        "col": 31,
+        "kind": "SimpleRef",
+        "name": "request"
+      },
+      {
+        "path": "coil-core/src/androidHostTest/kotlin/coil3/transition/CrossfadeTransitionTest.kt",
+        "line": 30,
+        "col": 8,
+        "kind": "SimpleRef",
+        "name": "transitionFactory"
+      },
+      {
+        "path": "coil-compose-core/src/androidDeviceTest/kotlin/coil3/compose/AsyncImagePainterTest.kt",
+        "line": 835,
+        "col": 24,
+        "kind": "MemberCall",
+        "name": "setContent"
+      },
+      {
+        "path": "coil-core/src/androidDeviceTest/kotlin/coil3/RealImageLoaderAndroidTest.kt",
+        "line": 260,
+        "col": 23,
+        "kind": "SimpleRef",
+        "name": "IMAGE"
+      },
+      {
+        "path": "coil-core/src/androidHostTest/kotlin/coil3/memory/MemoryCacheServiceTest.kt",
+        "line": 258,
+        "col": 53,
+        "kind": "MemberAccess",
+        "name": "RGBA_F16"
+      },
+      {
+        "path": "coil/src/androidHostTest/kotlin/coil3/SingletonImageLoaderAndroidTest.kt",
+        "line": 47,
+        "col": 33,
+        "kind": "SimpleRef",
+        "name": "context"
+      },
+      {
+        "path": "coil-compose-core/src/androidDeviceTest/kotlin/coil3/compose/AsyncImagePainterTest.kt",
+        "line": 913,
+        "col": 39,
+        "kind": "MemberAccess",
+        "name": "finishedRequests"
+      },
+      {
+        "path": "coil-core/src/commonMain/kotlin/coil3/memory/MemoryCache.kt",
+        "line": 128,
+        "col": 41,
+        "kind": "SimpleRef",
+        "name": "size"
+      },
+      {
+        "path": "coil-core/src/androidMain/kotlin/coil3/size/ScaleDrawable.kt",
+        "line": 35,
+        "col": 22,
+        "kind": "SimpleRef",
+        "name": "childDx"
+      },
+      {
+        "path": "coil-core/src/jsCommonTest/kotlin/coil3/decode/ImageSizeExtractionTest.kt",
+        "line": 87,
+        "col": 8,
+        "kind": "Call",
+        "name": "assertEquals"
+      },
+      {
+        "path": "coil-core/src/androidDeviceTest/kotlin/coil3/RealImageLoaderAndroidTest.kt",
+        "line": 277,
+        "col": 20,
+        "kind": "NamedArg",
+        "name": "onSuccess"
+      },
+      {
+        "path": "internal/benchmark/src/main/java/coil3/benchmark/MicrosTraceSectionMetric.kt",
+        "line": 47,
+        "col": 32,
+        "kind": "Call",
+        "name": "listOf"
+      },
+      {
+        "path": "coil-compose-core/src/nonAndroidMain/kotlin/coil3/compose/AsyncImagePainter.nonAndroid.kt",
+        "line": 18,
+        "col": 35,
+        "kind": "TypeRef",
+        "name": "Error"
+      },
+      {
+        "path": "internal/test-utils/src/nonAndroidMain/kotlin/coil3/test/utils/bitmaps.nonAndroid.kt",
+        "line": 11,
+        "col": 38,
+        "kind": "SimpleRef",
+        "name": "height"
+      },
+      {
+        "path": "coil-network-okhttp/src/commonMain/kotlin/coil3/network/okhttp/internal/CallFactoryNetworkClient.kt",
+        "line": 24,
+        "col": 23,
+        "kind": "MemberCall",
+        "name": "toNetworkResponse"
+      },
+      {
+        "path": "coil-network-ktor3/src/commonTest/kotlin/coil3/network/ktor3/KtorNetworkFetcherTest.kt",
+        "line": 26,
+        "col": 12,
+        "kind": "Call",
+        "name": "engine"
+      },
+      {
+        "path": "coil-core/src/commonMain/kotlin/coil3/request/ImageResult.kt",
+        "line": 70,
+        "col": 8,
+        "kind": "Call",
+        "name": "SuccessResult"
+      },
+      {
+        "path": "coil-lint/src/test/kotlin/coil3/lint/ErrorFunctionDetectorTest.kt",
+        "line": 12,
+        "col": 73,
+        "kind": "MemberAccess",
+        "name": "ISSUE"
+      },
+      {
+        "path": "coil-network-httpengine/src/androidMain/kotlin/coil3/network/httpengine/HttpEngineNetworkFetcher.kt",
+        "line": 67,
+        "col": 1,
+        "kind": "AnnotationRef",
+        "name": "RequiresExtension"
+      },
+      {
+        "path": "coil-network-httpengine/src/androidMain/kotlin/coil3/network/httpengine/HttpEngineNetworkFetcher.kt",
+        "line": 122,
+        "col": 19,
+        "kind": "SimpleRef",
+        "name": "Clock"
+      },
+      {
+        "path": "coil-core/src/commonMain/kotlin/coil3/request/ImageResult.kt",
+        "line": 104,
+        "col": 37,
+        "kind": "MemberAccess",
+        "name": "request"
+      },
+      {
+        "path": "coil-core/src/jsCommonMain/kotlin/coil3/decode/SkiaImageDecoder.jsCommon.kt",
+        "line": 82,
+        "col": 8,
+        "kind": "Call",
+        "name": "int16"
+      },
+      {
+        "path": "coil-core/src/androidHostTest/kotlin/coil3/memory/MemoryCacheServiceTest.kt",
+        "line": 203,
+        "col": 12,
+        "kind": "NamedArg",
+        "name": "request"
+      },
+      {
+        "path": "coil-network-core/src/commonTest/kotlin/coil3/network/ConcurrentRequestStrategyTest.kt",
+        "line": 257,
+        "col": 5,
+        "kind": "AnnotationRef",
+        "name": "Test"
+      },
+      {
+        "path": "coil-core/src/androidDeviceTest/kotlin/coil3/fetch/ContentUriFetcherTest.kt",
+        "line": 74,
+        "col": 18,
+        "kind": "SimpleRef",
+        "name": "ContentUris"
+      },
+      {
+        "path": "coil-video/src/androidTest/java/coil3/video/VideoFrameDecoderTest.kt",
+        "line": 250,
+        "col": 8,
+        "kind": "Call",
+        "name": "assumeTrue"
+      },
+      {
+        "path": "coil-core/src/commonMain/kotlin/coil3/intercept/EngineInterceptor.kt",
+        "line": 107,
+        "col": 17,
+        "kind": "TypeRef",
+        "name": "Options"
+      },
+      {
+        "path": "coil-core/src/androidDeviceTest/kotlin/coil3/decode/AndroidDecoderTest.kt",
+        "line": 392,
+        "col": 69,
+        "kind": "SimpleRef",
+        "name": "factory"
+      },
+      {
+        "path": "samples/shared/src/androidMain/kotlin/sample/common/AndroidResources.kt",
+        "line": 12,
+        "col": 41,
+        "kind": "TypeRef",
+        "name": "String"
+      },
+      {
+        "path": "coil-core/src/androidDeviceTest/kotlin/coil3/RealImageLoaderAndroidTest.kt",
+        "line": 184,
+        "col": 8,
+        "kind": "Call",
+        "name": "testEnqueue"
+      },
+      {
+        "path": "coil-core/src/commonMain/kotlin/coil3/disk/DiskLruCache.kt",
+        "line": 641,
+        "col": 24,
+        "kind": "SimpleRef",
+        "name": "entry"
+      },
+      {
+        "path": "coil-test/src/androidMain/kotlin/coil3/test/FakeImage.android.kt",
+        "line": 23,
+        "col": 37,
+        "kind": "TypeRef",
+        "name": "Canvas"
+      },
+      {
+        "path": "coil-core/src/commonMain/kotlin/coil3/ImageLoader.kt",
+        "line": 180,
+        "col": 33,
+        "kind": "MemberAccess",
+        "name": "defaults"
+      },
+      {
+        "path": "coil-core/src/androidDeviceTest/kotlin/coil3/transform/RoundedCornerTransformationTest.kt",
+        "line": 70,
+        "col": 42,
+        "kind": "MemberAccess",
+        "name": "size"
+      },
+      {
+        "path": "coil-compose-core/src/commonMain/kotlin/coil3/compose/internal/utils.kt",
+        "line": 213,
+        "col": 34,
+        "kind": "MemberCall",
+        "name": "toFloat"
+      },
+      {
+        "path": "coil-video/src/androidTest/java/coil3/video/VideoFrameDecoderTest.kt",
+        "line": 182,
+        "col": 12,
+        "kind": "NamedArg",
+        "name": "source"
+      },
+      {
+        "path": "coil-core/src/jvmCommonTest/kotlin/coil3/fetch/FileUriFetcherTest.kt",
+        "line": 58,
+        "col": 94,
+        "kind": "SimpleRef",
+        "name": "context"
+      },
+      {
+        "path": "coil-test/src/commonTest/kotlin/coil3/test/FakeImageLoaderEngineTest.kt",
+        "line": 114,
+        "col": 33,
+        "kind": "SimpleRef",
+        "name": "result"
+      },
+      {
+        "path": "coil-compose-core/src/commonMain/kotlin/coil3/compose/LocalAsyncImageModelEqualityDelegate.kt",
+        "line": 55,
+        "col": 54,
+        "kind": "MemberCall",
+        "name": "hashCode"
+      },
+      {
+        "path": "internal/test-utils/src/commonMain/kotlin/coil3/test/utils/AbstractNetworkFetcherTest.kt",
+        "line": 130,
+        "col": 45,
+        "kind": "SimpleRef",
+        "name": "it"
+      },
+      {
+        "path": "coil-network-httpengine/src/androidDeviceTest/kotlin/coil3/network/httpengine/HttpEngineNetworkFetcherTest.kt",
+        "line": 42,
+        "col": 18,
+        "kind": "MemberCall",
+        "name": "after"
+      },
+      {
+        "path": "coil-lint/src/main/kotlin/coil3/lint/ErrorFunctionDetector.kt",
+        "line": 30,
+        "col": 13,
+        "kind": "Call",
+        "name": "isInsideImageRequestBuilderLambda"
+      },
+      {
+        "path": "coil-core/src/commonMain/kotlin/coil3/decode/DecodeUtils.kt",
+        "line": 64,
+        "col": 26,
+        "kind": "Call",
+        "name": "maxOf"
+      },
+      {
+        "path": "coil-network-cache-control/src/commonTest/kotlin/coil3/network/cachecontrol/CacheControlCacheStrategyTest.kt",
+        "line": 439,
+        "col": 42,
+        "kind": "MemberAccess",
+        "name": "source"
+      },
+      {
+        "path": "coil-compose-core/src/androidDeviceTest/kotlin/coil3/compose/ImageLoaderIdlingResource.kt",
+        "line": 25,
+        "col": 11,
+        "kind": "AnnotationRef",
+        "name": "Volatile"
+      },
+      {
+        "path": "coil-compose-core/src/commonMain/kotlin/coil3/compose/SubcomposeAsyncImage.kt",
+        "line": 171,
+        "col": 22,
+        "kind": "MemberAccess",
+        "name": "model"
+      },
+      {
+        "path": "coil-core/src/commonTest/kotlin/coil3/disk/SimpleTestDispatcher.kt",
+        "line": 14,
+        "col": 23,
+        "kind": "Call",
+        "name": "SynchronizedObject"
+      },
+      {
+        "path": "coil-network-cache-control/src/commonTest/kotlin/coil3/network/cachecontrol/CacheControlCacheStrategyTest.kt",
+        "line": 439,
+        "col": 35,
+        "kind": "SimpleRef",
+        "name": "result"
+      },
+      {
+        "path": "coil-core/src/commonTest/kotlin/coil3/memory/WeakMemoryCacheTest.kt",
+        "line": 44,
+        "col": 29,
+        "kind": "SimpleRef",
+        "name": "weakMemoryCache"
+      },
+      {
+        "path": "coil-core/src/commonMain/kotlin/coil3/annotation/annotations.kt",
+        "line": 22,
+        "col": 15,
+        "kind": "NamedArg",
+        "name": "level"
+      },
+      {
+        "path": "coil-core/src/commonMain/kotlin/coil3/request/ImageRequest.kt",
+        "line": 488,
+        "col": 58,
+        "kind": "Call",
+        "name": "onStart"
+      },
+      {
+        "path": "coil-core/src/androidMain/kotlin/coil3/util/hardwareBitmaps.kt",
+        "line": 122,
+        "col": 29,
+        "kind": "Call",
+        "name": "arrayOf"
+      },
+      {
+        "path": "coil-core/src/androidHostTest/kotlin/coil3/memory/MemoryCacheServiceTest.kt",
+        "line": 531,
+        "col": 24,
+        "kind": "SimpleRef",
+        "name": "Dimension"
+      },
+      {
+        "path": "coil-network-httpengine/src/androidDeviceTest/kotlin/coil3/network/httpengine/HttpEngineNetworkClientTest.kt",
+        "line": 138,
+        "col": 16,
+        "kind": "SimpleRef",
+        "name": "test"
+      },
+      {
+        "path": "coil-compose-core/src/commonMain/kotlin/coil3/compose/internal/utils.kt",
+        "line": 163,
+        "col": 37,
+        "kind": "SimpleRef",
+        "name": "other"
+      },
+      {
+        "path": "coil-core/src/commonMain/kotlin/coil3/util/fileSystems.kt",
+        "line": 30,
+        "col": 8,
+        "kind": "SimpleRef",
+        "name": "mustCreate"
+      },
+      {
+        "path": "coil-core/src/androidDeviceTest/kotlin/coil3/util/SystemCallbacksTest.kt",
+        "line": 51,
+        "col": 13,
+        "kind": "MemberCall",
+        "name": "maxSizePercent"
+      },
+      {
+        "path": "coil-core/src/commonMain/kotlin/coil3/fetch/ByteArrayFetcher.kt",
+        "line": 16,
+        "col": 16,
+        "kind": "NamedArg",
+        "name": "source"
+      },
+      {
+        "path": "coil-lint/src/main/kotlin/coil3/lint/ErrorFunctionDetector.kt",
+        "line": 57,
+        "col": 12,
+        "kind": "SimpleRef",
+        "name": "method"
+      },
+      {
+        "path": "coil-gif/src/androidTest/java/coil3/gif/AnimatedAndNormalTransformationTest.kt",
+        "line": 63,
+        "col": 13,
+        "kind": "MemberCall",
+        "name": "data"
+      },
+      {
+        "path": "coil-core/src/nonAndroidMain/kotlin/coil3/Image.nonAndroid.kt",
+        "line": 79,
+        "col": 24,
+        "kind": "MemberCall",
+        "name": "coerceAtLeast"
+      },
+      {
+        "path": "coil-core/src/commonMain/kotlin/coil3/RealImageLoader.kt",
+        "line": 60,
+        "col": 78,
+        "kind": "MemberAccess",
+        "name": "logger"
+      },
+      {
+        "path": "coil-network-cache-control/src/commonTest/kotlin/coil3/network/cachecontrol/CacheControlCacheStrategyTest.kt",
+        "line": 89,
+        "col": 5,
+        "kind": "AnnotationRef",
+        "name": "Test"
+      },
+      {
+        "path": "coil-core/src/androidDeviceTest/kotlin/coil3/decode/AndroidDecoderTest.kt",
+        "line": 121,
+        "col": 61,
+        "kind": "MemberCall",
+        "name": "asDrawable"
+      },
+      {
+        "path": "coil-network-okhttp/src/commonMain/kotlin/coil3/network/okhttp/internal/CallFactoryNetworkClient.kt",
+        "line": 46,
+        "col": 25,
+        "kind": "SimpleRef",
+        "name": "receivedResponseAtMillis"
+      },
+      {
+        "path": "coil-network-cache-control/src/commonMain/kotlin/coil3/network/cachecontrol/CacheControlCacheStrategy.kt",
+        "line": 77,
+        "col": 37,
+        "kind": "SimpleRef",
+        "name": "CacheControl"
+      },
+      {
+        "path": "coil-network-core/src/commonTest/kotlin/coil3/network/NetworkFetcherTest.kt",
+        "line": 62,
+        "col": 5,
+        "kind": "AnnotationRef",
+        "name": "Test"
+      },
+      {
+        "path": "coil-core/src/commonTest/kotlin/coil3/RealImageLoaderTest.kt",
+        "line": 49,
+        "col": 17,
+        "kind": "MemberCall",
+        "name": "coroutineContext"
+      },
+      {
+        "path": "coil-core/src/commonMain/kotlin/coil3/request/imageRequests.kt",
+        "line": 91,
+        "col": 42,
+        "kind": "NamedArg",
+        "name": "default"
+      },
+      {
+        "path": "coil-core/src/androidDeviceTest/kotlin/coil3/decode/AndroidDecoderTest.kt",
+        "line": 194,
+        "col": 12,
+        "kind": "NamedArg",
+        "name": "assetName"
+      },
+      {
+        "path": "coil-core/src/commonTest/kotlin/coil3/disk/DiskLruCacheTest.kt",
+        "line": 895,
+        "col": 16,
+        "kind": "MemberCall",
+        "name": "setString"
+      },
+      {
+        "path": "coil-core/src/androidMain/kotlin/coil3/size/ScaleDrawable.kt",
+        "line": 79,
+        "col": 12,
+        "kind": "NamedArg",
+        "name": "dstWidth"
+      },
+      {
+        "path": "coil-core/src/commonMain/kotlin/coil3/ComponentRegistry.kt",
+        "line": 104,
+        "col": 16,
+        "kind": "TypeRef",
+        "name": "SourceFetchResult"
+      },
+      {
+        "path": "coil-core/src/androidMain/kotlin/coil3/transition/CrossfadeDrawable.kt",
+        "line": 121,
+        "col": 50,
+        "kind": "SimpleRef",
+        "name": "restart"
+      },
+      {
+        "path": "coil-network-httpengine/src/androidMain/kotlin/coil3/network/httpengine/internal/HttpEngineUrlRequestCallback.kt",
+        "line": 142,
+        "col": 37,
+        "kind": "NamedArg",
+        "name": "expect"
+      },
+      {
+        "path": "coil-network-httpengine/src/androidMain/kotlin/coil3/network/httpengine/internal/HttpEngineUrlRequestCallback.kt",
+        "line": 190,
+        "col": 8,
+        "kind": "SimpleRef",
+        "name": "channel"
+      },
+      {
+        "path": "coil-network-cache-control/src/commonTest/kotlin/coil3/network/cachecontrol/CacheControlCacheStrategyTest.kt",
+        "line": 306,
+        "col": 8,
+        "kind": "SimpleRef",
+        "name": "result"
+      },
+      {
+        "path": "coil-core/src/commonTest/kotlin/coil3/RealImageLoaderTest.kt",
+        "line": 44,
+        "col": 26,
+        "kind": "Call",
+        "name": "MutableStateFlow"
+      },
+      {
+        "path": "coil-core/src/commonTest/kotlin/coil3/disk/DiskLruCacheTest.kt",
+        "line": 1451,
+        "col": 27,
+        "kind": "MemberCall",
+        "name": "edit"
+      },
+      {
+        "path": "coil-network-httpengine/src/androidHostTest/kotlin/coil3/network/httpengine/CrossOriginHttpEngineRedirectPolicyTest.kt",
+        "line": 38,
+        "col": 42,
+        "kind": "NamedArg",
+        "name": "body"
+      },
+      {
+        "path": "coil-core/src/androidDeviceTest/kotlin/coil3/EventListenerTest.kt",
+        "line": 124,
+        "col": 49,
+        "kind": "MemberCall",
+        "name": "onError"
+      },
+      {
+        "path": "coil-compose-core/src/androidDeviceTest/kotlin/coil3/compose/utils.androidInstrumentedTest.kt",
+        "line": 117,
+        "col": 9,
+        "kind": "Call",
+        "name": "isWithinTolerance"
+      },
+      {
+        "path": "coil-network-httpengine/src/androidMain/kotlin/coil3/network/httpengine/internal/HttpEngineUrlRequestCallback.kt",
+        "line": 47,
+        "col": 27,
+        "kind": "MemberCall",
+        "name": "shouldFollowRedirect"
+      },
+      {
+        "path": "coil-core/src/commonMain/kotlin/coil3/request/ImageRequest.kt",
+        "line": 562,
+        "col": 25,
+        "kind": "TypeRef",
+        "name": "Scale"
+      },
+      {
+        "path": "coil-core/src/commonMain/kotlin/coil3/memory/MemoryCache.kt",
+        "line": 128,
+        "col": 17,
+        "kind": "MemberAccess",
+        "name": "maxSizeBytesFactory"
+      },
+      {
+        "path": "coil-compose-core/src/androidDeviceTest/kotlin/coil3/compose/AsyncImageTest.kt",
+        "line": 819,
+        "col": 21,
+        "kind": "MemberCall",
+        "name": "height"
+      },
+      {
+        "path": "coil-network-core/src/commonTest/kotlin/coil3/network/NetworkFetcherTest.kt",
+        "line": 68,
+        "col": 24,
+        "kind": "SimpleRef",
+        "name": "DiskCache"
+      },
+      {
+        "path": "coil-core/src/androidDeviceTest/kotlin/coil3/RealImageLoaderAndroidTest.kt",
+        "line": 191,
+        "col": 27,
+        "kind": "Call",
+        "name": "Size"
+      },
+      {
+        "path": "coil-compose-core/src/androidDeviceTest/kotlin/coil3/compose/AsyncImageTest.kt",
+        "line": 186,
+        "col": 8,
+        "kind": "Call",
+        "name": "waitForRequestComplete"
+      },
+      {
+        "path": "coil-core/src/commonMain/kotlin/coil3/RealImageLoader.kt",
+        "line": 167,
+        "col": 21,
+        "kind": "MemberCall",
+        "name": "getAndSet"
+      },
+      {
+        "path": "coil-core/src/androidHostTest/kotlin/coil3/request/ImageRequestTest.kt",
+        "line": 184,
+        "col": 8,
+        "kind": "Call",
+        "name": "assertEquals"
+      },
+      {
+        "path": "coil-core/src/androidMain/kotlin/coil3/request/imageRequests.android.kt",
+        "line": 253,
+        "col": 54,
+        "kind": "SimpleRef",
+        "name": "DeprecationLevel"
+      },
+      {
+        "path": "coil-network-core/src/commonMain/kotlin/coil3/network/NetworkFetcher.kt",
+        "line": 154,
+        "col": 60,
+        "kind": "TypeRef",
+        "name": "NetworkResponse"
+      },
+      {
+        "path": "coil-core/src/commonTest/kotlin/coil3/disk/DiskLruCacheTest.kt",
+        "line": 508,
+        "col": 8,
+        "kind": "Call",
+        "name": "createNewCache"
+      },
+      {
+        "path": "coil-core/src/androidDeviceTest/kotlin/coil3/fetch/ContentUriFetcherTest.kt",
+        "line": 64,
+        "col": 31,
+        "kind": "TypeRef",
+        "name": "ContentUriFetcher"
+      },
+      {
+        "path": "coil-core/src/commonMain/kotlin/coil3/request/ImageRequest.kt",
+        "line": 650,
+        "col": 31,
+        "kind": "TypeRef",
+        "name": "Image"
+      },
+      {
+        "path": "coil-network-core/src/commonMain/kotlin/coil3/network/NetworkFetcher.kt",
+        "line": 190,
+        "col": 40,
+        "kind": "SimpleRef",
+        "name": "diskCacheKey"
+      },
+      {
+        "path": "coil-video/src/main/java/coil3/video/MediaDataSourceFetcher.kt",
+        "line": 53,
+        "col": 16,
+        "kind": "SimpleRef",
+        "name": "position"
+      },
+      {
+        "path": "coil-core/src/androidDeviceTest/kotlin/coil3/request/DisposableTest.kt",
+        "line": 86,
+        "col": 35,
+        "kind": "MemberCall",
+        "name": "Builder"
+      },
+      {
+        "path": "coil-core/src/appleTest/kotlin/coil3/map/NSURLMapperTest.kt",
+        "line": 46,
+        "col": 65,
+        "kind": "MemberAccess",
+        "name": "INSTANCE"
+      },
+      {
+        "path": "coil-core/src/androidMain/kotlin/coil3/request/imageRequests.android.kt",
+        "line": 152,
+        "col": 62,
+        "kind": "Call",
+        "name": "apply"
+      },
+      {
+        "path": "samples/view/src/main/java/sample/view/ImageGridView.kt",
+        "line": 12,
+        "col": 18,
+        "kind": "TypeRef",
+        "name": "Int"
+      },
+      {
+        "path": "coil-core/src/commonMain/kotlin/coil3/intercept/EngineInterceptor.kt",
+        "line": 87,
+        "col": 30,
+        "kind": "SimpleRef",
+        "name": "request"
+      },
+      {
+        "path": "coil-core/src/commonTest/kotlin/coil3/disk/DiskLruCacheTest.kt",
+        "line": 1001,
+        "col": 5,
+        "kind": "AnnotationRef",
+        "name": "Test"
+      },
+      {
+        "path": "coil-network-cache-control/src/commonTest/kotlin/coil3/network/cachecontrol/CacheControlCacheStrategyTest.kt",
+        "line": 426,
+        "col": 8,
+        "kind": "SimpleRef",
+        "name": "diskCache"
+      },
+      {
+        "path": "coil-compose-core/src/commonMain/kotlin/coil3/compose/AsyncImagePainter.kt",
+        "line": 134,
+        "col": 18,
+        "kind": "Call",
+        "name": "requestOf"
+      },
+      {
+        "path": "coil-network-cache-control/src/commonTest/kotlin/coil3/network/cachecontrol/CacheControlCacheStrategyTest.kt",
+        "line": 77,
+        "col": 42,
+        "kind": "MemberAccess",
+        "name": "source"
+      },
+      {
+        "path": "coil-network-core/src/commonMain/kotlin/coil3/network/NetworkHeaders.kt",
+        "line": 38,
+        "col": 55,
+        "kind": "Call",
+        "name": "apply"
+      },
+      {
+        "path": "coil-core/src/androidMain/kotlin/coil3/transition/CrossfadeDrawable.kt",
+        "line": 286,
+        "col": 8,
+        "kind": "SimpleRef",
+        "name": "state"
+      },
+      {
+        "path": "coil-compose-core/src/androidDeviceTest/kotlin/coil3/compose/AsyncImageTest.kt",
+        "line": 786,
+        "col": 16,
+        "kind": "NamedArg",
+        "name": "model"
+      },
+      {
+        "path": "coil-core/src/androidHostTest/kotlin/coil3/request/RequestServiceTest.kt",
+        "line": 96,
+        "col": 8,
+        "kind": "Call",
+        "name": "assertEquals"
+      },
+      {
+        "path": "coil-core/src/androidHostTest/kotlin/coil3/request/ImageRequestTest.kt",
+        "line": 59,
+        "col": 8,
+        "kind": "Call",
+        "name": "assertSame"
+      },
+      {
+        "path": "coil-network-okhttp/src/commonMain/kotlin/coil3/network/okhttp/internal/CallFactoryNetworkClient.kt",
+        "line": 60,
+        "col": 11,
+        "kind": "SimpleRef",
+        "name": "headers"
+      },
+      {
+        "path": "coil-test/src/commonMain/kotlin/coil3/test/FakeImageLoaderEngine.kt",
+        "line": 70,
+        "col": 8,
+        "kind": "SimpleRef",
+        "name": "_results"
+      },
+      {
+        "path": "coil-video/src/main/java/coil3/video/VideoFrameDecoder.kt",
+        "line": 125,
+        "col": 16,
+        "kind": "SimpleRef",
+        "name": "retriever"
+      },
+      {
+        "path": "coil-core/src/commonTest/kotlin/coil3/memory/WeakMemoryCacheTest.kt",
+        "line": 66,
+        "col": 31,
+        "kind": "Call",
+        "name": "FakeImage"
+      },
+      {
+        "path": "coil-network-core/src/commonMain/kotlin/coil3/network/internal/utils.kt",
+        "line": 14,
+        "col": 13,
+        "kind": "TypeRef",
+        "name": "DiskCache"
+      },
+      {
+        "path": "coil-core/src/androidDeviceTest/kotlin/coil3/RealImageLoaderAndroidTest.kt",
+        "line": 144,
+        "col": 50,
+        "kind": "SimpleRef",
+        "name": "fileSystem"
+      },
+      {
+        "path": "coil-network-core/src/commonMain/kotlin/coil3/network/CacheNetworkResponse.kt",
+        "line": 15,
+        "col": 56,
+        "kind": "MemberCall",
+        "name": "toLong"
+      },
+      {
+        "path": "coil-core/src/androidHostTest/kotlin/coil3/request/RequestServiceTest.kt",
+        "line": 125,
+        "col": 70,
+        "kind": "Call",
+        "name": "Size"
+      },
+      {
+        "path": "coil-core/src/commonMain/kotlin/coil3/disk/DiskLruCache.kt",
+        "line": 430,
+        "col": 30,
+        "kind": "SimpleRef",
+        "name": "entry"
+      },
+      {
+        "path": "coil-compose-core/src/androidDeviceTest/kotlin/coil3/compose/AsyncImageTest.kt",
+        "line": 459,
+        "col": 61,
+        "kind": "SimpleRef",
+        "name": "state"
+      },
+      {
+        "path": "coil-core/src/androidDeviceTest/kotlin/coil3/ImageAndroidTest.kt",
+        "line": 20,
+        "col": 46,
+        "kind": "MemberCall",
+        "name": "apply"
+      },
+      {
+        "path": "coil-core/src/commonMain/kotlin/coil3/util/utils.kt",
+        "line": 37,
+        "col": 16,
+        "kind": "TypeRef",
+        "name": "RuntimeException"
+      },
+      {
+        "path": "coil-core/src/commonTest/kotlin/coil3/UriTest.kt",
+        "line": 62,
+        "col": 8,
+        "kind": "Call",
+        "name": "assertEquals"
+      },
+      {
+        "path": "coil-core/src/commonMain/kotlin/coil3/disk/DiskLruCache.kt",
+        "line": 276,
+        "col": 31,
+        "kind": "MemberCall",
+        "name": "getOrPut"
+      },
+      {
+        "path": "coil-core/src/commonMain/kotlin/coil3/util/LruCache.kt",
+        "line": 73,
+        "col": 41,
+        "kind": "SimpleRef",
+        "name": "value"
+      },
+      {
+        "path": "coil-core/src/commonMain/kotlin/coil3/disk/DiskLruCache.kt",
+        "line": 328,
+        "col": 29,
+        "kind": "SimpleRef",
+        "name": "appVersion"
+      },
+      {
+        "path": "coil-compose-core/src/commonMain/kotlin/coil3/compose/internal/utils.kt",
+        "line": 62,
+        "col": 18,
+        "kind": "TypeRef",
+        "name": "ContentScale"
+      },
+      {
+        "path": "coil-core/src/androidMain/kotlin/coil3/transition/CrossfadeDrawable.kt",
+        "line": 201,
+        "col": 8,
+        "kind": "SimpleRef",
+        "name": "start"
+      },
+      {
+        "path": "coil-core/src/commonTest/kotlin/coil3/disk/DiskLruCacheTest.kt",
+        "line": 943,
+        "col": 8,
+        "kind": "Call",
+        "name": "assertTrue"
+      },
+      {
+        "path": "internal/test-roborazzi/src/androidHostTest/kotlin/coil3/roborazzi/RoborazziComposeTestAndroid.kt",
+        "line": 25,
+        "col": 9,
+        "kind": "AnnotationRef",
+        "name": "Rule"
+      },
+      {
+        "path": "coil-core/src/commonMain/kotlin/coil3/ImageLoader.kt",
+        "line": 288,
+        "col": 25,
+        "kind": "TypeRef",
+        "name": "Image"
+      },
+      {
+        "path": "coil-core/src/commonTest/kotlin/coil3/map/PathMapperTest.kt",
+        "line": 34,
+        "col": 24,
+        "kind": "MemberCall",
+        "name": "toPath"
+      },
+      {
+        "path": "internal/benchmark/src/main/java/coil3/benchmark/BaselineProfileBenchmark.kt",
+        "line": 26,
+        "col": 40,
+        "kind": "SimpleRef",
+        "name": "BaselineProfileMode"
+      },
+      {
+        "path": "coil-core/src/commonMain/kotlin/coil3/Uri.kt",
+        "line": 15,
+        "col": 14,
+        "kind": "TypeRef",
+        "name": "String"
+      },
+      {
+        "path": "coil-network-core/src/commonMain/kotlin/coil3/network/NetworkClient.kt",
+        "line": 152,
+        "col": 45,
+        "kind": "TypeRef",
+        "name": "FileSystem"
+      },
+      {
+        "path": "samples/compose/src/commonMain/kotlin/sample/compose/App.kt",
+        "line": 146,
+        "col": 1,
+        "kind": "AnnotationRef",
+        "name": "Composable"
+      },
+      {
+        "path": "coil-core/src/commonTest/kotlin/coil3/util/LruMutableMapTest.kt",
+        "line": 10,
+        "col": 40,
+        "kind": "TypeRef",
+        "name": "Int"
+      },
+      {
+        "path": "coil-core/src/androidMain/kotlin/coil3/request/RequestService.android.kt",
+        "line": 124,
+        "col": 25,
+        "kind": "SimpleRef",
+        "name": "target"
+      },
+      {
+        "path": "coil-network-ktor3/src/commonMain/kotlin/coil3/network/ktor3/internal/utils.kt",
+        "line": 66,
+        "col": 18,
+        "kind": "SimpleRef",
+        "name": "key"
+      },
+      {
+        "path": "coil-core/src/commonMain/kotlin/coil3/disk/DiskLruCache.kt",
+        "line": 588,
+        "col": 12,
+        "kind": "SimpleRef",
+        "name": "entry"
+      },
+      {
+        "path": "coil-core/src/androidDeviceTest/kotlin/coil3/RealImageLoaderAndroidTest.kt",
+        "line": 341,
+        "col": 43,
+        "kind": "MemberCall",
+        "name": "pxOrElse"
+      },
+      {
+        "path": "coil-core/src/commonTest/kotlin/coil3/disk/DiskLruCacheTest.kt",
+        "line": 929,
+        "col": 8,
+        "kind": "SimpleRef",
+        "name": "snapshotB"
+      },
+      {
+        "path": "coil-core/src/jvmCommonTest/kotlin/coil3/fetch/JarFileFetcherTest.kt",
+        "line": 119,
+        "col": 50,
+        "kind": "Call",
+        "name": "emulateWindows"
+      },
+      {
+        "path": "coil-compose-core/src/commonMain/kotlin/coil3/compose/internal/utils.kt",
+        "line": 108,
+        "col": 25,
+        "kind": "TypeRef",
+        "name": "Loading"
+      },
+      {
+        "path": "coil-video/src/androidTest/java/coil3/video/VideoFrameDecoderTest.kt",
+        "line": 194,
+        "col": 31,
+        "kind": "MemberCall",
+        "name": "decodeBitmapAsset"
+      },
+      {
+        "path": "coil-core/src/androidMain/kotlin/coil3/request/imageRequests.android.kt",
+        "line": 239,
+        "col": 46,
+        "kind": "NamedArg",
+        "name": "level"
+      },
+      {
+        "path": "coil-core/src/androidHostTest/kotlin/coil3/drawable/CrossfadeDrawableTest.kt",
+        "line": 201,
+        "col": 12,
+        "kind": "NamedArg",
+        "name": "preferExactIntrinsicSize"
+      },
+      {
+        "path": "coil-core/src/commonMain/kotlin/coil3/disk/DiskLruCache.kt",
+        "line": 471,
+        "col": 35,
+        "kind": "SimpleRef",
+        "name": "newLength"
+      },
+      {
+        "path": "coil-compose-core/src/commonTest/kotlin/coil3/compose/ConstraintsSizeResolverTest.kt",
+        "line": 41,
+        "col": 16,
+        "kind": "Call",
+        "name": "Constraints"
+      },
+      {
+        "path": "coil-core/src/androidHostTest/kotlin/coil3/request/ImageRequestTest.kt",
+        "line": 69,
+        "col": 28,
+        "kind": "MemberAccess",
+        "name": "Key"
+      },
+      {
+        "path": "coil-core/src/androidDeviceTest/kotlin/coil3/decode/AndroidDecoderTest.kt",
+        "line": 247,
+        "col": 26,
+        "kind": "SimpleRef",
+        "name": "context"
+      },
+      {
+        "path": "internal/test-utils/src/jvmCommonMain/kotlin/coil3/test/utils/AbstractSvgDecoderTest.kt",
+        "line": 131,
+        "col": 26,
+        "kind": "MemberAccess",
+        "name": "isSampled"
+      },
+      {
+        "path": "samples/shared/src/commonMain/kotlin/sample/common/MainViewModel.kt",
+        "line": 33,
+        "col": 25,
+        "kind": "TypeRef",
+        "name": "MutableStateFlow"
+      },
+      {
+        "path": "internal/test-utils/src/jvmCommonMain/kotlin/coil3/test/utils/AbstractSvgDecoderTest.kt",
+        "line": 75,
+        "col": 20,
+        "kind": "SimpleRef",
+        "name": "Scale"
+      },
+      {
+        "path": "coil-compose-core/src/commonMain/kotlin/coil3/compose/internal/utils.kt",
+        "line": 133,
+        "col": 36,
+        "kind": "SimpleRef",
+        "name": "onLoading"
+      },
+      {
+        "path": "coil-svg/src/androidMain/kotlin/coil3/svg/internal/parseSvg.android.kt",
+        "line": 55,
+        "col": 28,
+        "kind": "Call",
+        "name": "RenderOptions"
+      },
+      {
+        "path": "coil-core/src/commonTest/kotlin/coil3/disk/DiskLruCacheTest.kt",
+        "line": 50,
+        "col": 54,
+        "kind": "MemberAccess",
+        "name": "JOURNAL_FILE"
+      },
+      {
+        "path": "coil-compose-core/src/commonMain/kotlin/coil3/compose/internal/utils.kt",
+        "line": 215,
+        "col": 85,
+        "kind": "Call",
+        "name": "block"
+      },
+      {
+        "path": "coil-core/src/commonTest/kotlin/coil3/decode/DataUriFetcherTest.kt",
+        "line": 27,
+        "col": 8,
+        "kind": "Call",
+        "name": "assertEquals"
+      },
+      {
+        "path": "coil-core/src/commonMain/kotlin/coil3/RealImageLoader.kt",
+        "line": 83,
+        "col": 37,
+        "kind": "SimpleRef",
+        "name": "REQUEST_TYPE_EXECUTE"
+      },
+      {
+        "path": "coil-core/src/androidMain/kotlin/coil3/fetch/ContentUriFetcher.kt",
+        "line": 45,
+        "col": 65,
+        "kind": "SimpleRef",
+        "name": "androidUri"
+      },
+      {
+        "path": "coil-core/src/commonTest/kotlin/coil3/memory/WeakMemoryCacheTest.kt",
+        "line": 178,
+        "col": 16,
+        "kind": "TypeRef",
+        "name": "RealWeakMemoryCache"
+      },
+      {
+        "path": "coil-compose-core/src/commonMain/kotlin/coil3/compose/AsyncImagePainter.kt",
+        "line": 342,
+        "col": 16,
+        "kind": "SimpleRef",
+        "name": "drawSizeFlow"
+      },
+      {
+        "path": "coil-network-httpengine/src/androidMain/kotlin/coil3/network/httpengine/HttpEngineNetworkFetcher.kt",
+        "line": 124,
+        "col": 25,
+        "kind": "TypeRef",
+        "name": "CacheStrategy"
+      },
+      {
+        "path": "coil-network-okhttp/src/commonTest/kotlin/coil3/network/okhttp/OkHttpNetworkFetcherTest.kt",
+        "line": 48,
+        "col": 43,
+        "kind": "SimpleRef",
+        "name": "path"
+      },
+      {
+        "path": "coil-compose-core/src/commonMain/kotlin/coil3/compose/internal/utils.kt",
+        "line": 127,
+        "col": 23,
+        "kind": "TypeRef",
+        "name": "Success"
+      },
+      {
+        "path": "coil-gif/src/androidTest/java/coil3/gif/AnimatedTransformationTest.kt",
+        "line": 87,
+        "col": 21,
+        "kind": "SimpleRef",
+        "name": "imageLoader"
+      },
+      {
+        "path": "coil-core/src/androidDeviceTest/kotlin/coil3/RealImageLoaderAndroidTest.kt",
+        "line": 426,
+        "col": 37,
+        "kind": "MemberAccess",
+        "name": "maxBitmapSize"
+      },
+      {
+        "path": "coil-core/src/commonMain/kotlin/coil3/intercept/RealInterceptorChain.kt",
+        "line": 28,
+        "col": 26,
+        "kind": "SimpleRef",
+        "name": "interceptors"
+      },
+      {
+        "path": "coil-network-httpengine/src/androidMain/kotlin/coil3/network/httpengine/internal/HttpEngineNetworkClient.kt",
+        "line": 24,
+        "col": 37,
+        "kind": "MemberAccess",
+        "name": "System"
+      },
+      {
+        "path": "coil-core/src/commonTest/kotlin/coil3/UriTest.kt",
+        "line": 15,
+        "col": 46,
+        "kind": "MemberAccess",
+        "name": "pathSegments"
+      },
+      {
+        "path": "internal/test-compose-ui-multiplatform/src/jvmTest/kotlin/coil3/test/composeuimultiplatform/ComposeUiResourcesTest.kt",
+        "line": 39,
+        "col": 22,
+        "kind": "SimpleRef",
+        "name": "ImageRequest"
+      },
+      {
+        "path": "internal/test-js-es-modules/src/jsTest/kotlin/coil3/test/esmodules/CoilCoreEsModulesTest.kt",
+        "line": 21,
+        "col": 37,
+        "kind": "MemberCall",
+        "name": "execute"
+      },
+      {
+        "path": "coil-gif/src/androidTest/java/coil3/gif/FallbackSourceTest.kt",
+        "line": 17,
+        "col": 25,
+        "kind": "SimpleRef",
+        "name": "buffer"
+      },
+      {
+        "path": "coil-core/src/commonMain/kotlin/coil3/util/utils.kt",
+        "line": 78,
+        "col": 35,
+        "kind": "TypeRef",
+        "name": "KClass"
+      },
+      {
+        "path": "coil-network-httpengine/src/androidMain/kotlin/coil3/network/httpengine/internal/utils.kt",
+        "line": 5,
+        "col": 63,
+        "kind": "Call",
+        "name": "Buffer"
+      },
+      {
+        "path": "coil-core/src/commonMain/kotlin/coil3/disk/DiskLruCache.kt",
+        "line": 284,
+        "col": 63,
+        "kind": "SimpleRef",
+        "name": "line"
+      },
+      {
+        "path": "coil-core/src/commonMain/kotlin/coil3/request/imageRequests.kt",
+        "line": 148,
+        "col": 12,
+        "kind": "SimpleRef",
+        "name": "allowConversionToBitmapKey"
+      },
+      {
+        "path": "coil-core/src/commonMain/kotlin/coil3/request/ImageResult.kt",
+        "line": 49,
+        "col": 22,
+        "kind": "TypeRef",
+        "name": "String"
+      },
+      {
+        "path": "coil-core/src/commonTest/kotlin/coil3/UriTest.kt",
+        "line": 231,
+        "col": 88,
+        "kind": "SimpleRef",
+        "name": "uri"
+      },
+      {
+        "path": "internal/test-utils/src/androidMain/kotlin/coil3/test/utils/bitmaps.android.kt",
+        "line": 47,
+        "col": 26,
+        "kind": "Call",
+        "name": "getPixels"
+      },
+      {
+        "path": "coil-core/src/androidHostTest/kotlin/coil3/memory/MemoryCacheServiceTest.kt",
+        "line": 285,
+        "col": 12,
+        "kind": "NamedArg",
+        "name": "size"
+      },
+      {
+        "path": "coil-compose-core/src/androidDeviceTest/kotlin/coil3/compose/AsyncImageTest.kt",
+        "line": 963,
+        "col": 12,
+        "kind": "SimpleRef",
+        "name": "observableValue"
+      },
+      {
+        "path": "coil-core/src/androidDeviceTest/kotlin/coil3/decode/AndroidDecoderTest.kt",
+        "line": 49,
+        "col": 9,
+        "kind": "AnnotationRef",
+        "name": "JvmStatic"
+      },
+      {
+        "path": "coil-core/src/commonMain/kotlin/coil3/Uri.kt",
+        "line": 145,
+        "col": 27,
+        "kind": "TypeRef",
+        "name": "String"
+      },
+      {
+        "path": "coil-svg/src/commonMain/kotlin/coil3/svg/SvgDecoder.kt",
+        "line": 141,
+        "col": 42,
+        "kind": "TypeRef",
+        "name": "Boolean"
+      },
+      {
+        "path": "coil-network-ktor2/src/commonTest/kotlin/coil3/network/ktor2/KtorNetworkFetcherTest.kt",
+        "line": 32,
+        "col": 48,
+        "kind": "SimpleRef",
+        "name": "client"
+      },
+      {
+        "path": "coil-core/src/androidHostTest/kotlin/coil3/memory/MemoryCacheServiceTest.kt",
+        "line": 486,
+        "col": 12,
+        "kind": "SimpleRef",
+        "name": "service"
+      },
+      {
+        "path": "coil-core/src/nonAndroidMain/kotlin/coil3/util/utils.nonAndroid.kt",
+        "line": 63,
+        "col": 12,
+        "kind": "NamedArg",
+        "name": "dstTop"
+      },
+      {
+        "path": "coil-compose-core/src/commonMain/kotlin/coil3/compose/internal/ContentPainterModifier.kt",
+        "line": 412,
+        "col": 31,
+        "kind": "SimpleRef",
+        "name": "hasFixedWidth"
+      },
+      {
+        "path": "coil-video/src/androidTest/java/coil3/video/VideoFrameDecoderTest.kt",
+        "line": 160,
+        "col": 40,
+        "kind": "MemberCall",
+        "name": "open"
+      },
+      {
+        "path": "coil-core/src/jsCommonTest/kotlin/coil3/decode/ImageSizeExtractionTest.kt",
+        "line": 104,
+        "col": 8,
+        "kind": "Call",
+        "name": "assertEquals"
+      },
+      {
+        "path": "coil-compose-core/src/commonMain/kotlin/coil3/compose/internal/DeferredDispatch.kt",
+        "line": 19,
+        "col": 46,
+        "kind": "MemberAccess",
+        "name": "dispatcher"
+      },
+      {
+        "path": "coil-core/src/commonMain/kotlin/coil3/disk/RealDiskCache.kt",
+        "line": 33,
+        "col": 15,
+        "kind": "SimpleRef",
+        "name": "cache"
+      },
+      {
+        "path": "coil-core/src/androidDeviceTest/kotlin/coil3/util/AssetContentProvider.kt",
+        "line": 29,
+        "col": 20,
+        "kind": "TypeRef",
+        "name": "Array"
+      },
+      {
+        "path": "coil-network-ktor2/src/commonMain/kotlin/coil3/network/ktor2/internal/utils.kt",
+        "line": 38,
+        "col": 59,
+        "kind": "TypeRef",
+        "name": "HttpRequestBuilder"
+      },
+      {
+        "path": "coil-core/src/commonTest/kotlin/coil3/disk/DiskLruCacheTest.kt",
+        "line": 1402,
+        "col": 8,
+        "kind": "Call",
+        "name": "assertNull"
+      },
+      {
+        "path": "coil-network-core/src/commonMain/kotlin/coil3/network/ConcurrentRequestStrategy.kt",
+        "line": 39,
+        "col": 1,
+        "kind": "AnnotationRef",
+        "name": "ExperimentalCoilApi"
+      },
+      {
+        "path": "coil-core/src/commonMain/kotlin/coil3/request/imageRequests.kt",
+        "line": 134,
+        "col": 11,
+        "kind": "SimpleRef",
+        "name": "allowConversionToBitmapKey"
+      },
+      {
+        "path": "coil-core/src/androidDeviceTest/kotlin/coil3/RealImageLoaderAndroidTest.kt",
+        "line": 449,
+        "col": 22,
+        "kind": "MemberAccess",
+        "name": "scaleType"
+      },
+      {
+        "path": "coil-core/src/commonMain/kotlin/coil3/util/mimeTypes.kt",
+        "line": 36,
+        "col": 4,
+        "kind": "Call",
+        "name": "put"
+      },
+      {
+        "path": "coil-network-core/src/commonMain/kotlin/coil3/network/NetworkHeaders.kt",
+        "line": 8,
+        "col": 1,
+        "kind": "AnnotationRef",
+        "name": "Poko"
+      },
+      {
+        "path": "coil-core/src/androidDeviceTest/kotlin/coil3/decode/AndroidDecoderTest.kt",
+        "line": 438,
+        "col": 17,
+        "kind": "TypeRef",
+        "name": "Decoder"
+      },
+      {
+        "path": "coil-core/src/androidHostTest/kotlin/coil3/request/ImageRequestTest.kt",
+        "line": 125,
+        "col": 5,
+        "kind": "AnnotationRef",
+        "name": "Test"
+      },
+      {
+        "path": "coil-core/src/commonMain/kotlin/coil3/disk/DiskLruCache.kt",
+        "line": 211,
+        "col": 24,
+        "kind": "SimpleRef",
+        "name": "journalFile"
+      },
+      {
+        "path": "coil-core/src/commonMain/kotlin/coil3/decode/DecodeUtils.kt",
+        "line": 71,
+        "col": 40,
+        "kind": "TypeRef",
+        "name": "Pixels"
+      },
+      {
+        "path": "coil-network-ktor3/src/commonMain/kotlin/coil3/network/ktor3/internal/utils.kt",
+        "line": 50,
+        "col": 11,
+        "kind": "SimpleRef",
+        "name": "buffer"
+      },
+      {
+        "path": "coil-compose-core/src/androidDeviceTest/kotlin/coil3/compose/AsyncImageTest.kt",
+        "line": 968,
+        "col": 49,
+        "kind": "MemberCall",
+        "name": "fetchAndIncrement"
+      },
+      {
+        "path": "internal/test-utils/src/jvmCommonMain/kotlin/coil3/test/utils/AbstractSvgDecoderTest.kt",
+        "line": 69,
+        "col": 5,
+        "kind": "AnnotationRef",
+        "name": "Test"
+      },
+      {
+        "path": "samples/shared/src/commonMain/kotlin/sample/common/MainViewModel.kt",
+        "line": 76,
+        "col": 50,
+        "kind": "MemberAccess",
+        "name": "path"
+      },
+      {
+        "path": "coil-compose-core/src/androidDeviceTest/kotlin/coil3/compose/AsyncImageTest.kt",
+        "line": 554,
+        "col": 35,
+        "kind": "SimpleRef",
+        "name": "expectedHeightPx"
+      },
+      {
+        "path": "coil/src/commonTest/kotlin/coil3/SingletonImageLoaderCommonTest.kt",
+        "line": 36,
+        "col": 19,
+        "kind": "SimpleRef",
+        "name": "imageLoader1"
+      },
+      {
+        "path": "coil-network-ktor2/src/commonMain/kotlin/coil3/network/ktor2/KtorNetworkFetcher.kt",
+        "line": 20,
+        "col": 54,
+        "kind": "SimpleRef",
+        "name": "DeprecationLevel"
+      },
+      {
+        "path": "coil-core/src/androidMain/kotlin/coil3/transition/Transition.kt",
+        "line": 20,
+        "col": 5,
+        "kind": "AnnotationRef",
+        "name": "MainThread"
+      },
+      {
+        "path": "coil-core/src/commonTest/kotlin/coil3/disk/DiskLruCacheTest.kt",
+        "line": 1382,
+        "col": 8,
+        "kind": "Call",
+        "name": "assertNull"
+      },
+      {
+        "path": "coil-core/src/commonMain/kotlin/coil3/disk/DiskLruCache.kt",
+        "line": 750,
+        "col": 33,
+        "kind": "MemberAccess",
+        "name": "key"
+      },
+      {
+        "path": "coil-compose-core/src/commonMain/kotlin/coil3/compose/ImagePainter.kt",
+        "line": 28,
+        "col": 33,
+        "kind": "MemberCall",
+        "name": "let"
+      },
+      {
+        "path": "coil-core/src/commonMain/kotlin/coil3/intercept/Interceptor.kt",
+        "line": 18,
+        "col": 18,
+        "kind": "TypeRef",
+        "name": "Size"
+      },
+      {
+        "path": "samples/shared/src/commonMain/kotlin/sample/common/MainViewModel.kt",
+        "line": 88,
+        "col": 28,
+        "kind": "MemberCall",
+        "name": "getValue"
+      },
+      {
+        "path": "coil-network-cache-control/src/commonMain/kotlin/coil3/network/cachecontrol/CacheControlCacheStrategy.kt",
+        "line": 92,
+        "col": 36,
+        "kind": "SimpleRef",
+        "name": "it"
+      },
+      {
+        "path": "coil-network-httpengine/src/androidMain/kotlin/coil3/network/httpengine/internal/HttpEngineUrlRequestCallback.kt",
+        "line": 151,
+        "col": 19,
+        "kind": "MemberCall",
+        "name": "exceptionOrNull"
+      },
+      {
+        "path": "coil-core/src/commonMain/kotlin/coil3/RealImageLoader.kt",
+        "line": 95,
+        "col": 22,
+        "kind": "SimpleRef",
+        "name": "initialRequest"
+      },
+      {
+        "path": "coil-core/src/commonMain/kotlin/coil3/decode/ImageSource.kt",
+        "line": 122,
+        "col": 45,
+        "kind": "SimpleRef",
+        "name": "lock"
+      },
+      {
+        "path": "coil-core/src/wasmJsMain/kotlin/coil3/util/utils.wasmJs.kt",
+        "line": 12,
+        "col": 14,
+        "kind": "MemberCall",
+        "name": "unsafeCast"
+      },
+      {
+        "path": "coil-core/src/commonTest/kotlin/coil3/disk/DiskLruCacheTest.kt",
+        "line": 1242,
+        "col": 68,
+        "kind": "MemberAccess",
+        "name": "MAX_VALUE"
+      },
+      {
+        "path": "coil-compose-core/src/commonMain/kotlin/coil3/compose/ConstraintsSizeResolver.kt",
+        "line": 54,
+        "col": 8,
+        "kind": "Call",
+        "name": "setConstraints"
+      },
+      {
+        "path": "coil-core/src/androidMain/kotlin/coil3/decode/BitmapFactoryDecoder.kt",
+        "line": 130,
+        "col": 12,
+        "kind": "NamedArg",
+        "name": "scale"
+      },
+      {
+        "path": "coil-network-ktor2/src/commonTest/kotlin/coil3/network/ktor2/internal/KtorNetworkFetcherServiceLoaderTest.kt",
+        "line": 12,
+        "col": 34,
+        "kind": "SimpleRef",
+        "name": "it"
+      },
+      {
+        "path": "coil-network-cache-control/src/commonMain/kotlin/coil3/network/cachecontrol/CacheControlCacheStrategy.kt",
+        "line": 90,
+        "col": 20,
+        "kind": "SimpleRef",
+        "name": "field"
+      },
+      {
+        "path": "coil-network-okhttp/src/commonMain/kotlin/coil3/network/okhttp/internal/calls.kt",
+        "line": 29,
+        "col": 8,
+        "kind": "SimpleRef",
+        "name": "continuation"
+      },
+      {
+        "path": "coil-video/src/androidTest/java/coil3/video/VideoFrameDecoderTest.kt",
+        "line": 85,
+        "col": 12,
+        "kind": "NamedArg",
+        "name": "options"
+      },
+      {
+        "path": "coil-core/src/androidDeviceTest/kotlin/coil3/RealImageLoaderAndroidTest.kt",
+        "line": 221,
+        "col": 20,
+        "kind": "Call",
+        "name": "ColorDrawable"
+      },
+      {
+        "path": "coil-network-cache-control/src/commonTest/kotlin/coil3/network/cachecontrol/CacheControlCacheStrategyTest.kt",
+        "line": 267,
+        "col": 30,
+        "kind": "SimpleRef",
+        "name": "url"
+      },
+      {
+        "path": "coil-core/src/commonMain/kotlin/coil3/RealImageLoader.kt",
+        "line": 233,
+        "col": 64,
+        "kind": "SimpleRef",
+        "name": "TAG"
+      },
+      {
+        "path": "coil-core/src/androidMain/kotlin/coil3/decode/ExifUtils.kt",
+        "line": 106,
+        "col": 36,
+        "kind": "MemberCall",
+        "name": "close"
+      },
+      {
+        "path": "coil-core/src/commonMain/kotlin/coil3/request/ImageRequest.kt",
+        "line": 379,
+        "col": 33,
+        "kind": "MemberAccess",
+        "name": "defined"
+      },
+      {
+        "path": "coil-core/src/nativeMain/kotlin/coil3/decode/SkiaImageDecoder.native.kt",
+        "line": 7,
+        "col": 44,
+        "kind": "SimpleRef",
+        "name": "bytes"
+      },
+      {
+        "path": "coil-core/src/androidHostTest/kotlin/coil3/memory/MemoryCacheServiceTest.kt",
+        "line": 90,
+        "col": 39,
+        "kind": "SimpleRef",
+        "name": "TEST_KEY"
+      },
+      {
+        "path": "coil-core/src/commonMain/kotlin/coil3/RealImageLoader.kt",
+        "line": 212,
+        "col": 16,
+        "kind": "MemberAccess",
+        "name": "logger"
+      },
+      {
+        "path": "coil-core/src/androidDeviceTest/kotlin/coil3/EventListenerTest.kt",
+        "line": 264,
+        "col": 40,
+        "kind": "TypeRef",
+        "name": "ImageRequest"
+      },
+      {
+        "path": "coil-core/src/commonMain/kotlin/coil3/intercept/EngineInterceptor.kt",
+        "line": 246,
+        "col": 20,
+        "kind": "SimpleRef",
+        "name": "TAG"
+      },
+      {
+        "path": "coil-core/src/commonMain/kotlin/coil3/intercept/RealInterceptorChain.kt",
+        "line": 42,
+        "col": 14,
+        "kind": "SimpleRef",
+        "name": "request"
+      },
+      {
+        "path": "coil-core/src/androidMain/kotlin/coil3/util/DrawableUtils.kt",
+        "line": 97,
+        "col": 40,
+        "kind": "SimpleRef",
+        "name": "DecodeUtils"
+      },
+      {
+        "path": "coil-network-core/src/commonMain/kotlin/coil3/network/imageRequests.kt",
+        "line": 14,
+        "col": 4,
+        "kind": "SimpleRef",
+        "name": "extras"
+      },
+      {
+        "path": "coil-compose-core/src/androidDeviceTest/kotlin/coil3/compose/AsyncImageTest.kt",
+        "line": 864,
+        "col": 61,
+        "kind": "SimpleRef",
+        "name": "dstHeight"
+      },
+      {
+        "path": "coil-test/src/commonMain/kotlin/coil3/test/FakeImageLoaderEngine.kt",
+        "line": 195,
+        "col": 26,
+        "kind": "SimpleRef",
+        "name": "image"
+      },
+      {
+        "path": "coil-gif/src/androidTest/java/coil3/gif/AnimatedAndNormalTransformationTest.kt",
+        "line": 88,
+        "col": 33,
+        "kind": "MemberAccess",
+        "name": "FillType"
+      },
+      {
+        "path": "coil-core/src/commonTest/kotlin/coil3/disk/DiskLruCacheTest.kt",
+        "line": 662,
+        "col": 12,
+        "kind": "Call",
+        "name": "assertValue"
+      },
+      {
+        "path": "coil-network-okhttp/src/androidDeviceTest/kotlin/coil3/network/okhttp/OkHttpAndroidTest.kt",
+        "line": 79,
+        "col": 15,
+        "kind": "MemberCall",
+        "name": "enqueueImage"
+      },
+      {
+        "path": "coil-core/src/androidDeviceTest/kotlin/coil3/EventListenerTest.kt",
+        "line": 269,
+        "col": 64,
+        "kind": "MemberCall",
+        "name": "call"
+      },
+      {
+        "path": "coil-core/src/commonMain/kotlin/coil3/request/RequestDelegate.kt",
+        "line": 31,
+        "col": 8,
+        "kind": "SimpleRef",
+        "name": "job"
+      },
+      {
+        "path": "coil-network-httpengine/src/androidMain/kotlin/coil3/network/httpengine/internal/HttpEngineNetworkClient.kt",
+        "line": 81,
+        "col": 44,
+        "kind": "TypeRef",
+        "name": "Exception"
+      },
+      {
+        "path": "coil-core/src/commonMain/kotlin/coil3/request/ImageRequest.kt",
+        "line": 430,
+        "col": 52,
+        "kind": "Call",
+        "name": "apply"
+      },
+      {
+        "path": "coil-core/src/commonMain/kotlin/coil3/memory/StrongMemoryCache.kt",
+        "line": 43,
+        "col": 30,
+        "kind": "Call",
+        "name": "emptySet"
+      },
+      {
+        "path": "coil-core/src/commonTest/kotlin/coil3/decode/BlackholeDecoderTest.kt",
+        "line": 15,
+        "col": 5,
+        "kind": "AnnotationRef",
+        "name": "Test"
+      },
+      {
+        "path": "coil-core/src/commonMain/kotlin/coil3/ComponentRegistry.kt",
+        "line": 108,
+        "col": 21,
+        "kind": "TypeRef",
+        "name": "Int"
+      },
+      {
+        "path": "coil-core/src/commonMain/kotlin/coil3/Extras.kt",
+        "line": 69,
+        "col": 40,
+        "kind": "MemberAccess",
+        "name": "data"
+      },
+      {
+        "path": "coil-compose-core/src/commonTest/kotlin/coil3/compose/ConstraintsSizeResolverTest.kt",
+        "line": 68,
+        "col": 16,
+        "kind": "Call",
+        "name": "Constraints"
+      },
+      {
+        "path": "coil-core/src/commonMain/kotlin/coil3/Uri.kt",
+        "line": 96,
+        "col": 14,
+        "kind": "TypeRef",
+        "name": "String"
+      },
+      {
+        "path": "coil-core/src/commonMain/kotlin/coil3/map/StringMapper.kt",
+        "line": 7,
+        "col": 44,
+        "kind": "TypeRef",
+        "name": "Options"
+      },
+      {
+        "path": "coil-core/src/androidMain/kotlin/coil3/request/RequestService.android.kt",
+        "line": 158,
+        "col": 34,
+        "kind": "MemberAccess",
+        "name": "Config"
+      },
+      {
+        "path": "coil-core/src/androidDeviceTest/kotlin/coil3/decode/AndroidDecoderTest.kt",
+        "line": 92,
+        "col": 12,
+        "kind": "NamedArg",
+        "name": "assetName"
+      },
+      {
+        "path": "coil-core/src/androidDeviceTest/kotlin/coil3/ImageAndroidTest.kt",
+        "line": 26,
+        "col": 19,
+        "kind": "SimpleRef",
+        "name": "bitmap"
+      },
+      {
+        "path": "coil-compose-core/src/androidDeviceTest/kotlin/coil3/compose/AsyncImagePainterTest.kt",
+        "line": 303,
+        "col": 26,
+        "kind": "Call",
+        "name": "rememberAsyncImagePainter"
+      },
+      {
+        "path": "coil-compose-core/src/commonMain/kotlin/coil3/compose/internal/utils.kt",
+        "line": 171,
+        "col": 22,
+        "kind": "SimpleRef",
+        "name": "result"
+      },
+      {
+        "path": "coil-network-core/src/commonTest/kotlin/coil3/network/ConcurrentRequestStrategyTest.kt",
+        "line": 115,
+        "col": 44,
+        "kind": "SimpleRef",
+        "name": "strategy"
+      },
+      {
+        "path": "coil-core/src/androidMain/kotlin/coil3/util/DrawableUtils.kt",
+        "line": 54,
+        "col": 12,
+        "kind": "NamedArg",
+        "name": "srcWidth"
+      },
+      {
+        "path": "coil-test/src/androidMain/kotlin/coil3/test/FakeImageLoaderEngine.android.kt",
+        "line": 13,
+        "col": 17,
+        "kind": "SimpleRef",
+        "name": "drawable"
+      },
+      {
+        "path": "coil-compose-core/src/androidDeviceTest/kotlin/coil3/compose/AsyncImageTest.kt",
+        "line": 331,
+        "col": 16,
+        "kind": "NamedArg",
+        "name": "modifier"
+      },
+      {
+        "path": "coil-compose-core/src/androidDeviceTest/kotlin/coil3/compose/AsyncImageTest.kt",
+        "line": 130,
+        "col": 38,
+        "kind": "SimpleRef",
+        "name": "Image"
+      },
+      {
+        "path": "coil-network-cache-control/src/commonTest/kotlin/coil3/network/cachecontrol/CacheControlCacheStrategyTest.kt",
+        "line": 206,
+        "col": 36,
+        "kind": "MemberCall",
+        "name": "use"
+      },
+      {
+        "path": "coil-core/src/androidDeviceTest/kotlin/coil3/decode/AndroidDecoderTest.kt",
+        "line": 94,
+        "col": 20,
+        "kind": "SimpleRef",
+        "name": "Scale"
+      },
+      {
+        "path": "coil-core/src/commonTest/kotlin/coil3/disk/DiskLruCacheTest.kt",
+        "line": 141,
+        "col": 12,
+        "kind": "Call",
+        "name": "assertEquals"
+      },
+      {
+        "path": "coil-core/src/androidHostTest/kotlin/coil3/drawable/CrossfadeDrawableTest.kt",
+        "line": 58,
+        "col": 41,
+        "kind": "SimpleRef",
+        "name": "start"
+      },
+      {
+        "path": "coil-core/src/commonMain/kotlin/coil3/intercept/EngineInterceptor.kt",
+        "line": 54,
+        "col": 29,
+        "kind": "MemberAccess",
+        "name": "size"
+      },
+      {
+        "path": "coil-network-httpengine/src/androidMain/kotlin/coil3/network/httpengine/CrossOriginHttpEngineRedirectPolicy.kt",
+        "line": 17,
+        "col": 15,
+        "kind": "Call",
+        "name": "mutableSetOf"
+      },
+      {
+        "path": "coil-core/src/commonMain/kotlin/coil3/ImageLoader.kt",
+        "line": 282,
+        "col": 47,
+        "kind": "NamedArg",
+        "name": "placeholderFactory"
+      },
+      {
+        "path": "coil-core/src/commonTest/kotlin/coil3/disk/DiskLruCacheTest.kt",
+        "line": 1762,
+        "col": 56,
+        "kind": "MemberCall",
+        "name": "buffer"
+      },
+      {
+        "path": "coil-core/src/commonMain/kotlin/coil3/Uri.kt",
+        "line": 290,
+        "col": 32,
+        "kind": "Call",
+        "name": "minOf"
+      },
+      {
+        "path": "coil-core/src/androidMain/kotlin/coil3/fetch/ContentUriFetcher.kt",
+        "line": 78,
+        "col": 41,
+        "kind": "MemberAccess",
+        "name": "AUTHORITY"
+      },
+      {
+        "path": "coil-compose-core/src/androidDeviceTest/kotlin/coil3/compose/AsyncImageTest.kt",
+        "line": 330,
+        "col": 12,
+        "kind": "Call",
+        "name": "Box"
+      },
+      {
+        "path": "coil-core/src/commonTest/kotlin/coil3/disk/DiskLruCacheTest.kt",
+        "line": 1670,
+        "col": 27,
+        "kind": "Call",
+        "name": "readUtf8Line"
+      },
+      {
+        "path": "coil-network-ktor3/src/wasmJsMain/kotlin/coil3/network/ktor3/internal/KtorNetworkFetcherServiceLoaderTarget.wasmJs.kt",
+        "line": 10,
+        "col": 14,
+        "kind": "TypeRef",
+        "name": "Any"
+      },
+      {
+        "path": "coil-network-okhttp/src/commonMain/kotlin/coil3/network/okhttp/OkHttpNetworkFetcher.kt",
+        "line": 36,
+        "col": 25,
+        "kind": "TypeRef",
+        "name": "CacheStrategy"
+      },
+      {
+        "path": "coil-compose-core/src/androidDeviceTest/kotlin/coil3/compose/AsyncImagePainterTest.kt",
+        "line": 462,
+        "col": 26,
+        "kind": "Call",
+        "name": "rememberAsyncImagePainter"
+      },
+      {
+        "path": "coil-compose-core/src/androidDeviceTest/kotlin/coil3/compose/utils.androidInstrumentedTest.kt",
+        "line": 68,
+        "col": 12,
+        "kind": "NamedArg",
+        "name": "srcHeight"
+      },
+      {
+        "path": "coil-core/src/androidMain/kotlin/coil3/fetch/ResourceUriFetcher.kt",
+        "line": 85,
+        "col": 46,
+        "kind": "SimpleRef",
+        "name": "SCHEME_ANDROID_RESOURCE"
+      },
+      {
+        "path": "coil-compose-core/src/commonMain/kotlin/coil3/compose/AsyncImagePainter.kt",
+        "line": 292,
+        "col": 26,
+        "kind": "SimpleRef",
+        "name": "contentScale"
+      },
+      {
+        "path": "coil-test/src/androidHostTest/kotlin/coil3/test/FakeImageLoaderEngineAndroidTest.kt",
+        "line": 22,
+        "col": 21,
+        "kind": "SimpleRef",
+        "name": "FakeImageLoaderEngine"
+      },
+      {
+        "path": "internal/test-utils/src/jvmCommonMain/kotlin/coil3/test/utils/AbstractSvgDecoderTest.kt",
+        "line": 139,
+        "col": 42,
+        "kind": "MemberCall",
+        "name": "source"
+      },
+      {
+        "path": "coil-network-httpengine/src/androidDeviceTest/kotlin/coil3/network/httpengine/HttpEngineNetworkClientTest.kt",
+        "line": 272,
+        "col": 33,
+        "kind": "Call",
+        "name": "assertFailsWith"
+      },
+      {
+        "path": "coil-core/src/nonAndroidMain/kotlin/coil3/Image.nonAndroid.kt",
+        "line": 68,
+        "col": 23,
+        "kind": "TypeRef",
+        "name": "Bitmap"
+      },
+      {
+        "path": "coil-compose-core/src/commonTest/kotlin/coil3/compose/ConstraintsSizeResolverTest.kt",
+        "line": 66,
+        "col": 38,
+        "kind": "MemberAccess",
+        "name": "isCancelled"
+      },
+      {
+        "path": "coil-core/src/androidMain/kotlin/coil3/RealImageLoader.android.kt",
+        "line": 41,
+        "col": 8,
+        "kind": "SimpleRef",
+        "name": "request"
+      },
+      {
+        "path": "coil-gif/src/main/java/coil3/gif/MovieDrawable.kt",
+        "line": 128,
+        "col": 12,
+        "kind": "Call",
+        "name": "scale"
+      },
+      {
+        "path": "coil-core/src/commonMain/kotlin/coil3/Uri.kt",
+        "line": 219,
+        "col": 20,
+        "kind": "SimpleRef",
+        "name": "fragmentStartIndex"
+      },
+      {
+        "path": "coil-core/src/androidDeviceTest/kotlin/coil3/RealImageLoaderAndroidTest.kt",
+        "line": 529,
+        "col": 17,
+        "kind": "TypeRef",
+        "name": "SuccessResult"
+      },
+      {
+        "path": "coil-core/src/androidDeviceTest/kotlin/coil3/request/DisposableTest.kt",
+        "line": 121,
+        "col": 35,
+        "kind": "MemberCall",
+        "name": "Builder"
+      },
+      {
+        "path": "coil-core/src/commonTest/kotlin/coil3/disk/DiskLruCacheTest.kt",
+        "line": 844,
+        "col": 8,
+        "kind": "Call",
+        "name": "assertEquals"
+      },
+      {
+        "path": "coil-network-core/src/commonTest/kotlin/coil3/network/ConcurrentRequestStrategyTest.kt",
+        "line": 317,
+        "col": 21,
+        "kind": "MemberCall",
+        "name": "apply"
+      },
+      {
+        "path": "coil-core/src/androidDeviceTest/kotlin/coil3/request/DisposableTest.kt",
+        "line": 153,
+        "col": 24,
+        "kind": "SimpleRef",
+        "name": "imageView"
+      },
+      {
+        "path": "coil-network-cache-control/src/commonMain/kotlin/coil3/network/cachecontrol/internal/CacheControl.kt",
+        "line": 75,
+        "col": 49,
+        "kind": "NamedArg",
+        "name": "ignoreCase"
+      },
+      {
+        "path": "coil-core/src/commonTest/kotlin/coil3/memory/WeakMemoryCacheTest.kt",
+        "line": 169,
+        "col": 33,
+        "kind": "SimpleRef",
+        "name": "image"
+      },
+      {
+        "path": "coil-core/src/commonTest/kotlin/coil3/intercept/RealInterceptorChainTest.kt",
+        "line": 93,
+        "col": 32,
+        "kind": "SimpleRef",
+        "name": "chain"
+      },
+      {
+        "path": "coil-core/src/commonMain/kotlin/coil3/request/ImageRequest.kt",
+        "line": 239,
+        "col": 64,
+        "kind": "MemberAccess",
+        "name": "placeholderFactory"
+      },
+      {
+        "path": "coil-core/src/commonMain/kotlin/coil3/request/imageRequests.kt",
+        "line": 137,
+        "col": 4,
+        "kind": "TypeRef",
+        "name": "ImageLoader"
+      },
+      {
+        "path": "coil-core/src/jsCommonTest/kotlin/coil3/fetch/BlobUriFetcherTest.kt",
+        "line": 32,
+        "col": 5,
+        "kind": "AnnotationRef",
+        "name": "Test"
+      },
+      {
+        "path": "coil-core/src/commonMain/kotlin/coil3/transform/Transformation.kt",
+        "line": 47,
+        "col": 29,
+        "kind": "TypeRef",
+        "name": "String"
+      },
+      {
+        "path": "samples/shared/src/commonMain/kotlin/sample/common/MainViewModel.kt",
+        "line": 47,
+        "col": 15,
+        "kind": "MemberAccess",
+        "name": "value"
+      },
+      {
+        "path": "coil-compose-core/src/androidDeviceTest/kotlin/coil3/compose/AsyncImagePainterTest.kt",
+        "line": 912,
+        "col": 24,
+        "kind": "SimpleRef",
+        "name": "requestTracker"
+      },
+      {
+        "path": "coil-network-core/src/commonMain/kotlin/coil3/network/CacheStrategy.kt",
+        "line": 85,
+        "col": 43,
+        "kind": "SimpleRef",
+        "name": "response"
+      },
+      {
+        "path": "coil-network-core/src/commonMain/kotlin/coil3/network/NetworkFetcher.kt",
+        "line": 296,
+        "col": 62,
+        "kind": "SimpleRef",
+        "name": "DeprecationLevel"
+      },
+      {
+        "path": "coil-core/src/androidHostTest/kotlin/coil3/drawable/CrossfadeDrawableTest.kt",
+        "line": 101,
+        "col": 44,
+        "kind": "SimpleRef",
+        "name": "end"
+      },
+      {
+        "path": "coil-svg/src/jsMain/kotlin/coil3/svg/internal/SvgDecoderServiceLoaderTarget.js.kt",
+        "line": 8,
+        "col": 1,
+        "kind": "AnnotationRef",
+        "name": "JsExport"
+      },
+      {
+        "path": "coil-core/src/androidHostTest/kotlin/coil3/memory/MemoryCacheServiceTest.kt",
+        "line": 359,
+        "col": 8,
+        "kind": "Call",
+        "name": "assertTrue"
+      },
+      {
+        "path": "coil-core/src/androidDeviceTest/kotlin/coil3/decode/AndroidDecoderTest.kt",
+        "line": 205,
+        "col": 44,
+        "kind": "SimpleRef",
+        "name": "result"
+      },
+      {
+        "path": "coil-compose-core/src/androidDeviceTest/kotlin/coil3/compose/AsyncImagePainterTest.kt",
+        "line": 664,
+        "col": 25,
+        "kind": "MemberCall",
+        "name": "fillMaxSize"
+      },
+      {
+        "path": "coil-core/src/androidDeviceTest/kotlin/coil3/fetch/FileUriFetcherTest.kt",
+        "line": 49,
+        "col": 5,
+        "kind": "AnnotationRef",
+        "name": "Test"
+      },
+      {
+        "path": "coil-network-okhttp/src/androidDeviceTest/kotlin/coil3/network/okhttp/OkHttpAndroidTest.kt",
+        "line": 69,
+        "col": 32,
+        "kind": "MemberAccess",
+        "name": "NETWORK"
+      },
+      {
+        "path": "coil-network-cache-control/src/commonTest/kotlin/coil3/network/cachecontrol/CacheControlCacheStrategyTest.kt",
+        "line": 225,
+        "col": 12,
+        "kind": "SimpleRef",
+        "name": "CacheNetworkResponse"
+      },
+      {
+        "path": "coil-compose-core/src/androidDeviceTest/kotlin/coil3/compose/AsyncImagePainterTest.kt",
+        "line": 492,
+        "col": 20,
+        "kind": "SimpleRef",
+        "name": "request"
+      },
+      {
+        "path": "coil-video/src/androidTest/java/coil3/video/MediaDataSourceFetcherTest.kt",
+        "line": 29,
+        "col": 29,
+        "kind": "MemberCall",
+        "name": "fetch"
+      },
+      {
+        "path": "coil-core/src/androidMain/kotlin/coil3/transform/transformations.kt",
+        "line": 24,
+        "col": 20,
+        "kind": "SimpleRef",
+        "name": "outputHeight"
+      },
+      {
+        "path": "coil-core/src/commonMain/kotlin/coil3/decode/DecodeUtils.kt",
+        "line": 153,
+        "col": 40,
+        "kind": "TypeRef",
+        "name": "Pixels"
+      },
+      {
+        "path": "coil-core/src/androidDeviceTest/kotlin/coil3/RealImageLoaderAndroidTest.kt",
+        "line": 478,
+        "col": 55,
+        "kind": "SimpleRef",
+        "name": "expectedHeight"
+      },
+      {
+        "path": "coil-network-core/src/commonMain/kotlin/coil3/network/NetworkFetcher.kt",
+        "line": 54,
+        "col": 8,
+        "kind": "NamedArg",
+        "name": "cacheStrategy"
+      },
+      {
+        "path": "coil-network-cache-control/src/commonMain/kotlin/coil3/network/cachecontrol/internal/utils.kt",
+        "line": 144,
+        "col": 37,
+        "kind": "MemberAccess",
+        "name": "FOUR_DIGITS"
+      },
+      {
+        "path": "samples/shared/src/commonMain/kotlin/sample/common/MainViewModel.kt",
+        "line": 59,
+        "col": 15,
+        "kind": "Call",
+        "name": "List"
+      },
+      {
+        "path": "coil-core/src/commonMain/kotlin/coil3/disk/DiskLruCache.kt",
+        "line": 263,
+        "col": 23,
+        "kind": "SimpleRef",
+        "name": "firstSpace"
+      },
+      {
+        "path": "coil-core/src/jvmCommonMain/kotlin/coil3/fetch/JarFileFetcher.kt",
+        "line": 18,
+        "col": 23,
+        "kind": "MemberAccess",
+        "name": "path"
+      },
+      {
+        "path": "coil-core/src/commonTest/kotlin/coil3/memory/WeakMemoryCacheTest.kt",
+        "line": 69,
+        "col": 31,
+        "kind": "Call",
+        "name": "FakeImage"
+      },
+      {
+        "path": "coil-compose-core/src/androidHostTest/kotlin/coil3/compose/CrossfadePainterTest.kt",
+        "line": 52,
+        "col": 26,
+        "kind": "MemberAccess",
+        "name": "Unspecified"
+      },
+      {
+        "path": "coil-compose-core/src/commonMain/kotlin/coil3/compose/internal/utils.kt",
+        "line": 235,
+        "col": 33,
+        "kind": "SimpleRef",
+        "name": "constraints"
+      },
+      {
+        "path": "coil-core/src/androidDeviceTest/kotlin/coil3/decode/AndroidDecoderTest.kt",
+        "line": 248,
+        "col": 23,
+        "kind": "Call",
+        "name": "Size"
+      },
+      {
+        "path": "coil-gif/src/main/java/coil3/gif/AnimatedTransformation.kt",
+        "line": 8,
+        "col": 1,
+        "kind": "AnnotationRef",
+        "name": "ExperimentalCoilApi"
+      },
+      {
+        "path": "coil-core/src/jsCommonMain/kotlin/coil3/decode/SkiaImageDecoder.jsCommon.kt",
+        "line": 81,
+        "col": 14,
+        "kind": "MemberAccess",
+        "name": "size"
+      },
+      {
+        "path": "coil-network-core/src/commonTest/kotlin/coil3/network/CacheNetworkResponseTest.kt",
+        "line": 33,
+        "col": 23,
+        "kind": "Call",
+        "name": "NetworkResponse"
+      },
+      {
+        "path": "coil-video/src/androidTest/java/coil3/video/VideoFrameDecoderTest.kt",
+        "line": 133,
+        "col": 21,
+        "kind": "Call",
+        "name": "ImageSource"
+      },
+      {
+        "path": "coil-core/src/commonTest/kotlin/coil3/intercept/RealInterceptorChainTest.kt",
+        "line": 129,
+        "col": 26,
+        "kind": "MemberAccess",
+        "name": "ORIGINAL"
+      },
+      {
+        "path": "coil-compose-core/src/androidDeviceTest/kotlin/coil3/compose/AsyncImageTest.kt",
+        "line": 279,
+        "col": 21,
+        "kind": "MemberCall",
+        "name": "fillMaxWidth"
+      },
+      {
+        "path": "coil-core/src/commonMain/kotlin/coil3/RealImageLoader.kt",
+        "line": 197,
+        "col": 22,
+        "kind": "SimpleRef",
+        "name": "result"
+      }
+    ],
+    "correctness_anchors": [
+      {
+        "path": "internal/test-utils/src/jvmCommonMain/kotlin/coil3/test/utils/AbstractSvgDecoderTest.kt",
+        "line": 60,
+        "col": 34,
+        "kind": "MemberCall",
+        "name": "create"
+      },
+      {
+        "path": "coil-core/src/androidMain/kotlin/coil3/decode/BitmapFactoryDecoder.kt",
+        "line": 53,
+        "col": 23,
+        "kind": "SimpleRef",
+        "name": "ExifUtils"
+      },
+      {
+        "path": "coil-compose-core/src/androidDeviceTest/kotlin/coil3/compose/AsyncImageTest.kt",
+        "line": 611,
+        "col": 13,
+        "kind": "MemberCall",
+        "name": "asImage"
+      },
+      {
+        "path": "coil-core/src/commonMain/kotlin/coil3/decode/ImageSource.kt",
+        "line": 2,
+        "col": 20,
+        "kind": "ImportRef",
+        "name": "ImageSource"
+      },
+      {
+        "path": "coil-core/src/androidMain/kotlin/coil3/decode/BitmapFactoryDecoder.kt",
+        "line": 79,
+        "col": 36,
+        "kind": "MemberAccess",
+        "name": "context"
+      },
+      {
+        "path": "coil-core/src/commonMain/kotlin/coil3/request/ImageRequest.kt",
+        "line": 9,
+        "col": 19,
+        "kind": "ImportRef",
+        "name": "Fetcher"
+      },
+      {
+        "path": "coil-core/src/commonMain/kotlin/coil3/util/LruCache.kt",
+        "line": 91,
+        "col": 23,
+        "kind": "Call",
+        "name": "sizeOf"
+      },
+      {
+        "path": "coil-compose-core/src/androidDeviceTest/kotlin/coil3/compose/AsyncImageTest.kt",
+        "line": 285,
+        "col": 31,
+        "kind": "SimpleRef",
+        "name": "displaySize"
+      },
+      {
+        "path": "coil-core/src/commonMain/kotlin/coil3/decode/DecodeUtils.kt",
+        "line": 193,
+        "col": 12,
+        "kind": "SimpleRef",
+        "name": "Scale"
+      },
+      {
+        "path": "coil-core/src/androidHostTest/kotlin/coil3/drawable/CrossfadeDrawableTest.kt",
+        "line": 191,
+        "col": 41,
+        "kind": "MemberCall",
+        "name": "toDrawable"
+      },
+      {
+        "path": "coil-core/src/androidDeviceTest/kotlin/coil3/fetch/FileUriFetcherTest.kt",
+        "line": 7,
+        "col": 13,
+        "kind": "ImportRef",
+        "name": "toUri"
+      },
+      {
+        "path": "coil-core/src/commonMain/kotlin/coil3/disk/DiskLruCache.kt",
+        "line": 607,
+        "col": 15,
+        "kind": "SimpleRef",
+        "name": "size"
+      },
+      {
+        "path": "coil-core/src/androidHostTest/kotlin/coil3/drawable/CrossfadeDrawableTest.kt",
+        "line": 7,
+        "col": 24,
+        "kind": "ImportRef",
+        "name": "RobolectricTest"
+      },
+      {
+        "path": "coil-core/src/commonMain/kotlin/coil3/ComponentRegistry.kt",
+        "line": 86,
+        "col": 34,
+        "kind": "SimpleRef",
+        "name": "fetcherFactories"
+      },
+      {
+        "path": "coil-core/src/commonTest/kotlin/coil3/disk/DiskLruCacheTest.kt",
+        "line": 646,
+        "col": 26,
+        "kind": "MemberCall",
+        "name": "remove"
+      },
+      {
+        "path": "coil-core/src/commonTest/kotlin/coil3/disk/DiskLruCacheTest.kt",
+        "line": 337,
+        "col": 20,
+        "kind": "SimpleRef",
+        "name": "fileSystem"
+      },
+      {
+        "path": "coil-core/src/androidHostTest/kotlin/coil3/request/RequestServiceTest.kt",
+        "line": 172,
+        "col": 22,
+        "kind": "SimpleRef",
+        "name": "ImageRequest"
+      },
+      {
+        "path": "coil-core/src/appleTest/kotlin/coil3/map/NSURLMapperTest.kt",
+        "line": 20,
+        "col": 38,
+        "kind": "Call",
+        "name": "Options"
+      },
+      {
+        "path": "coil-core/src/jsCommonTest/kotlin/coil3/decode/ImageSizeExtractionTest.kt",
+        "line": 77,
+        "col": 49,
+        "kind": "SimpleRef",
+        "name": "bmp"
+      },
+      {
+        "path": "coil-core/src/androidMain/kotlin/coil3/request/RequestService.android.kt",
+        "line": 86,
+        "col": 20,
+        "kind": "MemberCall",
+        "name": "precision"
+      },
+      {
+        "path": "coil-core/src/jsCommonMain/kotlin/coil3/decode/WebWorker.kt",
+        "line": 101,
+        "col": 34,
+        "kind": "Call",
+        "name": "blob"
+      },
+      {
+        "path": "coil-core/src/androidMain/kotlin/coil3/fetch/ContentUriFetcher.kt",
+        "line": 85,
+        "col": 29,
+        "kind": "MemberAccess",
+        "name": "size"
+      },
+      {
+        "path": "coil-core/src/androidHostTest/kotlin/coil3/drawable/CrossfadeDrawableTest.kt",
+        "line": 20,
+        "col": 20,
+        "kind": "Call",
+        "name": "TestBitmapDrawable"
+      },
+      {
+        "path": "coil-core/src/commonMain/kotlin/coil3/ComponentRegistry.kt",
+        "line": 148,
+        "col": 65,
+        "kind": "Call",
+        "name": "add"
+      },
+      {
+        "path": "coil-core/src/androidMain/kotlin/coil3/EventListener.kt",
+        "line": 33,
+        "col": 17,
+        "kind": "TypeRef",
+        "name": "ImageRequest"
+      },
+      {
+        "path": "coil-core/src/commonMain/kotlin/coil3/util/LruCache.kt",
+        "line": 18,
+        "col": 24,
+        "kind": "Call",
+        "name": "recomputeSize"
+      },
+      {
+        "path": "coil-core/src/androidMain/kotlin/coil3/request/RequestService.android.kt",
+        "line": 92,
+        "col": 61,
+        "kind": "TypeRef",
+        "name": "Options"
+      },
+      {
+        "path": "coil-core/src/androidHostTest/kotlin/coil3/memory/MemoryCacheServiceTest.kt",
+        "line": 303,
+        "col": 36,
+        "kind": "SimpleRef",
+        "name": "context"
+      },
+      {
+        "path": "coil-network-cache-control/src/commonTest/kotlin/coil3/network/cachecontrol/CacheControlCacheStrategyTest.kt",
+        "line": 90,
+        "col": 31,
+        "kind": "Call",
+        "name": "runTestAsync"
+      },
+      {
+        "path": "coil-compose-core/src/androidHostTest/kotlin/coil3/compose/CrossfadePainterTest.kt",
+        "line": 75,
+        "col": 34,
+        "kind": "Call",
+        "name": "CrossfadePainter"
+      },
+      {
+        "path": "coil-core/src/commonMain/kotlin/coil3/request/ImageRequest.kt",
+        "line": 382,
+        "col": 12,
+        "kind": "SimpleRef",
+        "name": "interceptorCoroutineContext"
+      },
+      {
+        "path": "coil-core/src/nonAndroidMain/kotlin/coil3/EventListener.kt",
+        "line": 7,
+        "col": 21,
+        "kind": "ImportRef",
+        "name": "ImageRequest"
+      },
+      {
+        "path": "coil-network-core/src/commonTest/kotlin/coil3/network/NetworkFetcherTest.kt",
+        "line": 87,
+        "col": 12,
+        "kind": "NamedArg",
+        "name": "options"
+      },
+      {
+        "path": "internal/test-roborazzi/src/androidHostTest/kotlin/coil3/roborazzi/RoborazziComposeTestAndroid.kt",
+        "line": 23,
+        "col": 36,
+        "kind": "SupertypeRef",
+        "name": "RobolectricTest"
+      },
+      {
+        "path": "coil-gif/src/androidTest/java/coil3/gif/AnimatedTransformationTest.kt",
+        "line": 7,
+        "col": 13,
+        "kind": "ImportRef",
+        "name": "asDrawable"
+      },
+      {
+        "path": "coil-core/src/commonTest/kotlin/coil3/disk/DiskLruCacheTest.kt",
+        "line": 761,
+        "col": 19,
+        "kind": "MemberCall",
+        "name": "setFaultyRename"
+      },
+      {
+        "path": "coil-gif/src/androidTest/java/coil3/gif/AnimatedTransformationTest.kt",
+        "line": 63,
+        "col": 40,
+        "kind": "MemberCall",
+        "name": "Builder"
+      },
+      {
+        "path": "coil-core/src/androidDeviceTest/kotlin/coil3/decode/AndroidDecoderTest.kt",
+        "line": 370,
+        "col": 35,
+        "kind": "Call",
+        "name": "Size"
+      },
+      {
+        "path": "coil-core/src/commonTest/kotlin/coil3/disk/DiskLruCacheTest.kt",
+        "line": 551,
+        "col": 8,
+        "kind": "Call",
+        "name": "set"
+      },
+      {
+        "path": "coil-compose-core/src/androidDeviceTest/kotlin/coil3/compose/AsyncImageTest.kt",
+        "line": 815,
+        "col": 8,
+        "kind": "SimpleRef",
+        "name": "composeTestRule"
+      },
+      {
+        "path": "coil-core/src/commonMain/kotlin/coil3/intercept/EngineInterceptor.kt",
+        "line": 99,
+        "col": 23,
+        "kind": "Call",
+        "name": "ErrorResult"
+      },
+      {
+        "path": "coil-network-httpengine/src/androidHostTest/kotlin/coil3/network/httpengine/CrossOriginHttpEngineRedirectPolicyTest.kt",
+        "line": 72,
+        "col": 47,
+        "kind": "MemberCall",
+        "name": "set"
+      },
+      {
+        "path": "coil-core/src/androidDeviceTest/kotlin/coil3/EventListenerTest.kt",
+        "line": 270,
+        "col": 60,
+        "kind": "TypeRef",
+        "name": "ErrorResult"
+      },
+      {
+        "path": "coil-core/src/commonMain/kotlin/coil3/memory/MemoryCacheService.kt",
+        "line": 236,
+        "col": 8,
+        "kind": "NamedArg",
+        "name": "diskCacheKey"
+      },
+      {
+        "path": "coil-core/src/commonTest/kotlin/coil3/disk/DiskLruCacheTest.kt",
+        "line": 811,
+        "col": 12,
+        "kind": "Call",
+        "name": "set"
+      },
+      {
+        "path": "coil-core/src/commonTest/kotlin/coil3/disk/DiskCacheTest.kt",
+        "line": 80,
+        "col": 40,
+        "kind": "MemberCall",
+        "name": "use"
+      },
+      {
+        "path": "coil-compose-core/src/androidDeviceTest/kotlin/coil3/compose/AsyncImageTest.kt",
+        "line": 41,
+        "col": 13,
+        "kind": "ImportRef",
+        "name": "Bitmap"
+      },
+      {
+        "path": "coil-network-okhttp/src/androidDeviceTest/kotlin/coil3/network/okhttp/OkHttpAndroidTest.kt",
+        "line": 71,
+        "col": 66,
+        "kind": "MemberAccess",
+        "name": "image"
+      },
+      {
+        "path": "coil-core/src/androidDeviceTest/kotlin/coil3/RealImageLoaderAndroidTest.kt",
+        "line": 436,
+        "col": 18,
+        "kind": "MemberAccess",
+        "name": "bitmap"
+      },
+      {
+        "path": "coil-compose-core/src/androidDeviceTest/kotlin/coil3/compose/AsyncImageTest.kt",
+        "line": 620,
+        "col": 37,
+        "kind": "MemberCall",
+        "name": "Builder"
+      },
+      {
+        "path": "coil-compose-core/src/androidDeviceTest/kotlin/coil3/compose/AsyncImageTest.kt",
+        "line": 595,
+        "col": 16,
+        "kind": "Call",
+        "name": "SubcomposeAsyncImageContent"
+      },
+      {
+        "path": "samples/view/src/main/java/sample/view/MainActivity.kt",
+        "line": 113,
+        "col": 26,
+        "kind": "MemberAccess",
+        "name": "assetType"
+      },
+      {
+        "path": "coil-core/src/androidMain/kotlin/coil3/request/RequestService.android.kt",
+        "line": 170,
+        "col": 30,
+        "kind": "MemberCall",
+        "name": "set"
+      },
+      {
+        "path": "coil-network-core/src/commonMain/kotlin/coil3/network/imageRequests.kt",
+        "line": 68,
+        "col": 26,
+        "kind": "SimpleRef",
+        "name": "Extras"
+      },
+      {
+        "path": "coil-network-core/src/commonMain/kotlin/coil3/network/NetworkFetcher.kt",
+        "line": 45,
+        "col": 28,
+        "kind": "TypeRef",
+        "name": "NetworkClient"
+      },
+      {
+        "path": "coil-core/src/androidDeviceTest/kotlin/coil3/decode/AndroidDecoderTest.kt",
+        "line": 69,
+        "col": 26,
+        "kind": "MemberAccess",
+        "name": "isSampled"
+      },
+      {
+        "path": "coil-core/src/androidMain/kotlin/coil3/request/RequestService.android.kt",
+        "line": 168,
+        "col": 70,
+        "kind": "MemberCall",
+        "name": "asMap"
+      },
+      {
+        "path": "coil-test/src/commonMain/kotlin/coil3/test/FakeImageLoaderEngine.kt",
+        "line": 53,
+        "col": 43,
+        "kind": "SimpleRef",
+        "name": "_results"
+      },
+      {
+        "path": "coil-core/src/commonTest/kotlin/coil3/disk/DiskLruCacheTest.kt",
+        "line": 1724,
+        "col": 38,
+        "kind": "SimpleRef",
+        "name": "cacheDir"
+      },
+      {
+        "path": "coil-compose/src/commonMain/kotlin/coil3/compose/SingletonAsyncImage.kt",
+        "line": 13,
+        "col": 21,
+        "kind": "ImportRef",
+        "name": "AsyncImagePainter"
+      }
+    ],
+    "completion_anchor_ranks": [
+      6,
+      1,
+      1,
+      2,
+      1,
+      1,
+      2,
+      0,
+      0,
+      0,
+      6,
+      1,
+      0,
+      4,
+      0,
+      1,
+      1,
+      0,
+      1,
+      2,
+      0,
+      1,
+      1,
+      0,
+      1,
+      2,
+      25,
+      1,
+      0,
+      2,
+      6,
+      0,
+      1,
+      1,
+      1,
+      1,
+      1,
+      0,
+      0,
+      1,
+      1,
+      1,
+      0,
+      0,
+      1,
+      2,
+      1,
+      1,
+      0,
+      1,
+      1,
+      1,
+      0,
+      0,
+      1,
+      1,
+      1,
+      1,
+      1,
+      0,
+      0,
+      2,
+      1,
+      1,
+      1,
+      1,
+      2,
+      0,
+      1,
+      1,
+      1,
+      0,
+      1,
+      12,
+      1,
+      1,
+      2,
+      0,
+      0,
+      24,
+      1,
+      1,
+      0,
+      2,
+      0,
+      1,
+      0,
+      0,
+      1,
+      0,
+      1,
+      0,
+      7,
+      2,
+      1,
+      1,
+      0,
+      0,
+      0,
+      0,
+      0,
+      1,
+      0,
+      1,
+      1,
+      1,
+      22,
+      1,
+      1,
+      3,
+      0,
+      0,
+      0,
+      3,
+      6,
+      0,
+      1,
+      0,
+      0,
+      1,
+      0,
+      0,
+      1,
+      1,
+      1,
+      10,
+      0,
+      0,
+      1,
+      1,
+      0,
+      0,
+      1,
+      1,
+      9,
+      1,
+      14,
+      1,
+      0,
+      0,
+      1,
+      0,
+      1,
+      1,
+      1,
+      0,
+      0,
+      4,
+      5,
+      4,
+      1,
+      4,
+      2,
+      0,
+      1,
+      1,
+      0,
+      1,
+      1,
+      1,
+      1,
+      1,
+      4,
+      0,
+      0,
+      2,
+      8,
+      4,
+      3,
+      1,
+      1,
+      0,
+      1,
+      1,
+      1,
+      0,
+      1,
+      1,
+      1,
+      1,
+      3,
+      0,
+      3,
+      1,
+      0,
+      2,
+      1,
+      4,
+      1,
+      2,
+      0,
+      1,
+      1,
+      1,
+      1,
+      1,
+      0,
+      0,
+      0,
+      0,
+      2,
+      0,
+      1,
+      1,
+      22,
+      7,
+      1,
+      1,
+      1,
+      1,
+      0,
+      6,
+      1,
+      0,
+      1,
+      1,
+      1,
+      3,
+      0,
+      1,
+      4,
+      2,
+      1,
+      0,
+      1,
+      1,
+      1,
+      0,
+      1,
+      2,
+      4,
+      1,
+      1,
+      1,
+      1,
+      0,
+      0,
+      1,
+      1,
+      0,
+      8,
+      0,
+      1,
+      1,
+      1,
+      1,
+      1,
+      0,
+      1,
+      1,
+      2,
+      0,
+      1,
+      1,
+      4,
+      0,
+      1,
+      0,
+      0,
+      0,
+      1,
+      1,
+      1,
+      1,
+      1,
+      1,
+      0,
+      1,
+      0,
+      3,
+      1,
+      5,
+      1,
+      0,
+      0,
+      0,
+      1,
+      0,
+      0,
+      1,
+      0,
+      1,
+      0,
+      1,
+      0,
+      5,
+      0,
+      1,
+      0,
+      2,
+      6,
+      1,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      3,
+      1,
+      6,
+      1,
+      0,
+      2,
+      0,
+      1,
+      0,
+      0,
+      0,
+      0,
+      1,
+      0,
+      2,
+      1,
+      1,
+      0,
+      1,
+      1,
+      2,
+      1,
+      0,
+      1,
+      2,
+      1,
+      1,
+      3,
+      1,
+      7,
+      2,
+      1,
+      1,
+      6,
+      1,
+      0,
+      3,
+      0,
+      1,
+      0,
+      1,
+      1,
+      0,
+      1,
+      1,
+      2,
+      1,
+      1,
+      1,
+      1,
+      1,
+      5,
+      1,
+      1,
+      7,
+      0,
+      1,
+      1,
+      1,
+      0,
+      1,
+      1,
+      4,
+      1,
+      0,
+      0,
+      1,
+      1,
+      1,
+      0,
+      1,
+      1,
+      5,
+      1,
+      0,
+      3,
+      1,
+      1,
+      1,
+      1,
+      2,
+      7,
+      1,
+      0,
+      1,
+      3,
+      0,
+      1,
+      1,
+      1,
+      0,
+      1,
+      1,
+      0,
+      1,
+      1,
+      0,
+      5,
+      1,
+      1,
+      2,
+      0
+    ],
     "machine": "aarch64/macos/Apple M1 Max"
   }
 }

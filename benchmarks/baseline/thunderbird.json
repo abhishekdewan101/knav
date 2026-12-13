@@ -3,28 +3,32 @@
   "machine": "aarch64/macos/Apple M1 Max",
   "report": {
     "root": "/Users/adewan/Documents/workspace/knav/.bench/corpus/thunderbird",
-    "modules": 157,
+    "modules": 158,
     "files": 4038,
-    "decls": 39665,
-    "binary_classes": 21356,
+    "decls": 39761,
+    "binary_classes": 21500,
     "android_resources": 72681,
-    "cold_index_ms": 2187.18,
-    "warm_index_ms": 725.15,
-    "rss_mb": 544.33,
+    "cold_index_ms": 2393.51,
+    "warm_index_ms": 873.33,
+    "rss_mb": 552.77,
+    "cold_peak_rss_mb": 448.8,
+    "warm_rss_mb": 552.77,
+    "post_churn_rss_mb": 757.97,
+    "rss_delta_mb": 205.2,
     "resolution": {
-      "total_occurrences": 434544,
-      "resolved_total": 394075,
-      "resolution_pct": 90.69,
-      "workspace_hits": 200810,
-      "local_hits": 73914,
-      "binary_hits": 111940,
+      "total_occurrences": 434601,
+      "resolved_total": 394214,
+      "resolution_pct": 90.71,
+      "workspace_hits": 200795,
+      "local_hits": 73942,
+      "binary_hits": 112066,
       "android_res_hits": 7411,
-      "type_refs_total": 66797,
-      "type_refs_resolved": 64029,
-      "calls_total": 58205,
-      "calls_resolved": 45747,
-      "member_refs_total": 97518,
-      "member_refs_resolved": 82814,
+      "type_refs_total": 68609,
+      "type_refs_resolved": 65816,
+      "calls_total": 58168,
+      "calls_resolved": 45771,
+      "member_refs_total": 97589,
+      "member_refs_resolved": 82843,
       "top_unresolved": [
         [
           "assertThat",
@@ -109,40 +113,40 @@
       ],
       "buckets": {
         "types": {
-          "total": 65574,
-          "resolved": 62876,
-          "pct": 95.89
+          "total": 67386,
+          "resolved": 64663,
+          "pct": 95.96
         },
         "calls": {
-          "total": 57519,
-          "resolved": 45061,
-          "pct": 78.34
+          "total": 57476,
+          "resolved": 45079,
+          "pct": 78.43
         },
         "members": {
-          "total": 97515,
-          "resolved": 82811,
-          "pct": 84.92
+          "total": 97586,
+          "resolved": 82840,
+          "pct": 84.89
         },
         "named_args": {
-          "total": 40404,
-          "resolved": 39139,
-          "pct": 96.87
+          "total": 40413,
+          "resolved": 39144,
+          "pct": 96.86
         },
         "refs": {
-          "total": 63526,
-          "resolved": 60962,
+          "total": 61706,
+          "resolved": 59216,
           "pct": 95.96
         },
         "imports": {
           "total": 35946,
-          "resolved": 29236,
-          "pct": 81.33
+          "resolved": 29254,
+          "pct": 81.38
         }
       },
       "score": {
         "score_version": 1,
-        "knav_score": 89.01,
-        "bottleneck": 78.34,
+        "knav_score": 89.04,
+        "bottleneck": 78.43,
         "bottleneck_bucket": "calls",
         "contributing_buckets": [
           "types",
@@ -151,13 +155,50 @@
           "named_args"
         ]
       },
+      "strict_buckets": {
+        "types": {
+          "total": 67386,
+          "resolved": 64320,
+          "pct": 95.45
+        },
+        "calls": {
+          "total": 57347,
+          "resolved": 44940,
+          "pct": 78.37
+        },
+        "members": {
+          "total": 97586,
+          "resolved": 78128,
+          "pct": 80.06
+        },
+        "named_args": {
+          "total": 40413,
+          "resolved": 38424,
+          "pct": 95.08
+        },
+        "refs": {
+          "total": 61706,
+          "resolved": 59187,
+          "pct": 95.92
+        },
+        "imports": {
+          "total": 35946,
+          "resolved": 29254,
+          "pct": 81.38
+        }
+      },
+      "strict_knav_score": 87.24,
+      "strict_bottleneck": 78.37,
+      "strict_bottleneck_bucket": "calls",
+      "lenient_only_count": 5956,
+      "lenient_strict_target_mismatch": 505,
       "dependency_unavailable": {
         "by_bucket": {
           "calls": 9962,
-          "imports": 4450,
+          "imports": 4446,
           "members": 1025,
-          "refs": 1646,
-          "types": 2601
+          "refs": 1620,
+          "types": 2622
         },
         "top_missing_packages": [
           [
@@ -523,110 +564,185 @@
     },
     "completion": {
       "queries": 400,
-      "top1_hits": 363,
-      "top5_hits": 367,
-      "any_hits": 367,
-      "top1_pct": 90.75,
-      "top5_pct": 91.75,
-      "any_pct": 91.75,
-      "mrr": 0.912,
+      "top1_hits": 176,
+      "top5_hits": 247,
+      "any_hits": 274,
+      "top1_pct": 44.0,
+      "top5_pct": 61.75,
+      "any_pct": 68.5,
+      "mrr": 0.522,
       "latency": {
         "count": 400,
-        "p50_ms": 0.985,
-        "p95_ms": 2.217,
-        "p99_ms": 3.696,
-        "max_ms": 10.683
+        "p50_ms": 1.141,
+        "p95_ms": 2.13,
+        "p99_ms": 2.489,
+        "max_ms": 10.271
       },
       "sample_misses": [
-        "Call:on (prefix=o)",
+        "SimpleRef:contentId (prefix=con)",
+        "SimpleRef:it (prefix=i)",
+        "Call:getBoolean (prefix=get)",
+        "MemberAccess:packageName (prefix=pac)",
         "MemberCall:isEqualTo (prefix=isE)",
-        "SimpleRef:stopPushing (prefix=sto)",
-        "MemberCall:isEqualTo (prefix=isE)",
-        "MemberCall:idle (prefix=id)",
-        "MemberCall:isEqualTo (prefix=isE)",
-        "MemberAccess:dp (prefix=d)",
-        "MemberCall:generateRandomCodeVerifier (prefix=gen)",
+        "Call:commandLine (prefix=com)",
+        "Call:afterEvaluate (prefix=aft)",
+        "Call:rootProject (prefix=roo)",
+        "NamedArg:k9 = (prefix=k)",
         "NamedArg:message = (prefix=mes)",
-        "MemberAccess:sentSpecialFolderOptions (prefix=sen)",
-        "MemberAccess:entries (prefix=ent)",
-        "NamedArg:items = (prefix=it)",
-        "MemberAccess:name (prefix=na)",
-        "MemberAccess:serverId (prefix=ser)",
-        "MemberCall:toPort (prefix=toP)"
+        "SimpleRef:contentPadding (prefix=con)",
+        "MemberCall:toMaterial3CardColors (prefix=toM)",
+        "NamedArg:dx = (prefix=d)",
+        "NamedArg:y1 = (prefix=y)",
+        "Call:lineToRelative (prefix=lin)"
       ],
       "rank_histogram": [
-        363,
-        3,
-        1,
-        0,
-        0
+        176,
+        45,
+        14,
+        5,
+        7
       ],
       "sample_rank_misses": [
-        "MemberCall:putAll (prefix=put, rank=2)",
-        "TypeRef:Settings (prefix=Set, rank=3)",
-        "Call:runTest (prefix=run, rank=2)",
-        "Call:Intent (prefix=Int, rank=2)"
-      ]
+        "NamedArg:id = (prefix=i, rank=2)",
+        "MemberCall:findById (prefix=fin, rank=2)",
+        "SimpleRef:currentMaxPushFolders (prefix=cur, rank=2)",
+        "Call:mutableListOf (prefix=mut, rank=3)",
+        "SimpleRef:FeatureFlagPluginExtension (prefix=Fea, rank=5)",
+        "MemberCall:isSymbolicLink (prefix=isS, rank=2)",
+        "TypeRef:ComponentConfig (prefix=Com, rank=4)",
+        "NamedArg:onValueChange = (prefix=onV, rank=2)",
+        "TypeRef:Logger (prefix=Log, rank=2)",
+        "TypeRef:FlagRegistryOverride (prefix=Fla, rank=2)",
+        "NamedArg:stateSaver = (prefix=sta, rank=4)",
+        "NamedArg:title = (prefix=ti, rank=5)",
+        "SimpleRef:AuthenticationType (prefix=Aut, rank=3)",
+        "Call:turbinesWithInitialStateCheck (prefix=tur, rank=2)",
+        "TypeRef:AccountSettingsNavigation (prefix=Acc, rank=2)"
+      ],
+      "zero_prefix_member": 4,
+      "zero_prefix_member_queries": 96,
+      "zero_prefix_member_pct": 4.17
     },
     "definition": {
       "count": 250,
-      "p50_ms": 0.038,
-      "p95_ms": 1.476,
-      "p99_ms": 2.496,
-      "max_ms": 2.857
+      "p50_ms": 0.047,
+      "p95_ms": 1.796,
+      "p99_ms": 4.219,
+      "max_ms": 7.547
     },
     "references": {
       "count": 200,
-      "p50_ms": 0.264,
-      "p95_ms": 3.997,
-      "p99_ms": 10.446,
-      "max_ms": 15.276
+      "p50_ms": 0.248,
+      "p95_ms": 2.988,
+      "p99_ms": 8.622,
+      "max_ms": 23.716
     },
     "hover": {
       "count": 250,
-      "p50_ms": 0.018,
-      "p95_ms": 0.289,
-      "p99_ms": 1.425,
-      "max_ms": 2.348
+      "p50_ms": 0.019,
+      "p95_ms": 0.21,
+      "p99_ms": 0.693,
+      "max_ms": 1.459
     },
     "workspace_symbol": {
       "count": 100,
-      "p50_ms": 0.522,
-      "p95_ms": 1.002,
-      "p99_ms": 1.146,
-      "max_ms": 1.391
+      "p50_ms": 0.462,
+      "p95_ms": 0.802,
+      "p99_ms": 0.917,
+      "max_ms": 0.92
     },
     "document_symbol": {
       "count": 100,
-      "p50_ms": 0.012,
-      "p95_ms": 0.048,
-      "p99_ms": 0.245,
-      "max_ms": 0.299
+      "p50_ms": 0.011,
+      "p95_ms": 0.197,
+      "p99_ms": 0.253,
+      "max_ms": 0.285
     },
     "incremental_edit": {
-      "count": 100,
-      "p50_ms": 0.339,
-      "p95_ms": 2.22,
-      "p99_ms": 3.44,
-      "max_ms": 5.149
+      "count": 10,
+      "p50_ms": 0.6,
+      "p95_ms": 3.138,
+      "p99_ms": 3.138,
+      "max_ms": 3.138
+    },
+    "incremental_decl_edit": {
+      "count": 13,
+      "p50_ms": 1.105,
+      "p95_ms": 4.87,
+      "p99_ms": 39.943,
+      "max_ms": 39.943
+    },
+    "semantic_tokens": {
+      "count": 20,
+      "p50_ms": 2.04,
+      "p95_ms": 21.555,
+      "p99_ms": 83.072,
+      "max_ms": 83.072
+    },
+    "inlay_hint": {
+      "count": 20,
+      "p50_ms": 1.115,
+      "p95_ms": 14.577,
+      "p99_ms": 44.027,
+      "max_ms": 44.027
+    },
+    "code_action": {
+      "count": 40,
+      "p50_ms": 1.878,
+      "p95_ms": 7.771,
+      "p99_ms": 8.001,
+      "max_ms": 8.001
+    },
+    "signature_help": {
+      "count": 25,
+      "p50_ms": 0.046,
+      "p95_ms": 0.09,
+      "p99_ms": 0.091,
+      "max_ms": 0.091
+    },
+    "rename": {
+      "count": 29,
+      "p50_ms": 0.922,
+      "p95_ms": 7.004,
+      "p99_ms": 8.264,
+      "max_ms": 8.264
     },
     "invariants": {
       "invariants": [
         {
           "id": "I1_strict_definition_roundtrip",
-          "passed": 60,
-          "total": 60,
-          "covered": 60,
+          "passed": 120,
+          "total": 120,
+          "covered": 120,
           "failures": [],
-          "notes": []
+          "notes": [
+            "I1: skipped AndroidNamespace targets: no hermetic oracle wired for that kind yet",
+            "I1: skipped NamedParam targets: no hermetic oracle wired for that kind yet",
+            "I1: skipped TypeParam targets: no hermetic oracle wired for that kind yet"
+          ]
         },
         {
           "id": "I2_reference_completeness",
-          "passed": 60,
+          "passed": 58,
           "total": 60,
           "covered": 60,
-          "failures": [],
-          "notes": []
+          "failures": [
+            "build-plugin/plugin/src/test/kotlin/net/thunderbird/gradle/plugin/featureflag/schema/SchemaValidatorTest.kt: `validate` missing=0 strict_false_negative=1 checked=152 first= first_fn=build-plugin/plugin/src/main/kotlin/net/thunderbird/gradle/plugin/featureflag/schema/SchemaValidator.kt:41:27 `validate`",
+            "legacy/ui/legacy/src/main/java/com/fsck/k9/ui/messagelist/LegacyMessageListFragment.kt: `messageListSettings` missing=0 strict_false_negative=1 checked=77 first= first_fn=core/preference/impl/src/commonMain/kotlin/net/thunderbird/core/preference/display/visualSettings/DefaultDisplayVisualSettingsPreferenceManager.kt:47:20 `messageListSettings`"
+          ],
+          "notes": [
+            "feature/mail/message/list/api/src/main/kotlin/net/thunderbird/feature/mail/message/list/ui/component/organism/NewMessageItem.kt: file cap reached (50 of 117 candidates) while checking `subject`",
+            "feature/account/settings/impl/src/test/kotlin/net/thunderbird/feature/account/settings/impl/ui/sendingMail/SendingMailSettingsViewModelTest.kt: file cap reached (50 of 112 candidates) while checking `authenticationType`",
+            "feature/account/server/settings/src/main/kotlin/net/thunderbird/feature/account/server/settings/ui/incoming/IncomingServerSettingsStateMapper.kt: file cap reached (50 of 269 candidates) while checking `type`",
+            "legacy/core/src/main/java/com/fsck/k9/preferences/PreferencesDiModule.kt: file cap reached (50 of 434 candidates) while checking `logger`",
+            "core/android/account/src/test/kotlin/net/thunderbird/core/android/account/LegacyAccountTest.kt: file cap reached (50 of 94 candidates) while checking `AuthType`",
+            "mail/protocols/smtp/src/test/java/com/fsck/k9/mail/transport/smtp/SmtpResponseParserTest.kt: file cap reached (50 of 385 candidates) while checking `message`",
+            "feature/migration/qrcode/src/test/kotlin/app/k9mail/feature/migration/qrcode/domain/usecase/QrCodePayloadReaderTest.kt: file cap reached (50 of 62 candidates) while checking `accountName`",
+            "feature/account/settings/impl/src/test/kotlin/net/thunderbird/feature/account/settings/impl/ui/fetchingMail/FetchingMailSettingsBuilderTest.kt: file cap reached (50 of 55 candidates) while checking `SettingValue`",
+            "legacy/ui/legacy/src/main/java/com/fsck/k9/ui/messageview/MessageViewRecipientFormatter.kt: file cap reached (50 of 213 candidates) while checking `LegacyAccount`",
+            "feature/debug-settings/src/main/kotlin/net/thunderbird/feature/debug/settings/ui/featureflag/DebugFeatureFlagSectionContract.kt: file cap reached (50 of 196 candidates) while checking `Event`",
+            "legacy/storage/src/test/java/com/fsck/k9/storage/migrations/MigrationTo91Test.kt: hit cap reached (500) while checking `database`"
+          ]
         },
         {
           "id": "I3_rename_contract",
@@ -638,27 +754,3664 @@
         },
         {
           "id": "I4_negative_control",
-          "passed": 32,
-          "total": 32,
-          "covered": 32,
+          "passed": 27,
+          "total": 27,
+          "covered": 27,
           "failures": [],
           "notes": []
         },
         {
           "id": "I5_utf16_position_roundtrip",
-          "passed": 9,
-          "total": 9,
-          "covered": 9,
+          "passed": 61,
+          "total": 61,
+          "covered": 61,
           "failures": [],
-          "notes": []
+          "notes": [
+            "app-common/src/main/kotlin/net/thunderbird/app/common/feature/mail/message/mapper/LegacyToDomainMessageMapper.kt:79:32 not renameable, handler round-trip skipped",
+            "cli/weblate-cli/src/main/kotlin/net/thunderbird/cli/weblate/command/CreateComponent.kt:64:8 not renameable, handler round-trip skipped",
+            "legacy/core/src/main/java/com/fsck/k9/controller/MessagingController.kt:1695:20 not renameable, handler round-trip skipped",
+            "legacy/ui/legacy/src/main/java/com/fsck/k9/ui/messageview/MessageContainerView.kt:183:21 not renameable, handler round-trip skipped",
+            "legacy/ui/legacy/src/main/java/com/fsck/k9/ui/messageview/RecipientNamesView.kt:135:28 not renameable, handler round-trip skipped",
+            "legacy/ui/legacy/src/test/java/com/fsck/k9/ui/messagelist/MessageListAdapterTest.kt:55:87 not renameable, handler round-trip skipped",
+            "mail/protocols/imap/src/test/java/com/fsck/k9/mail/store/imap/RealImapFolderTest.kt:1229:12 not renameable, handler round-trip skipped",
+            "mail/protocols/smtp/src/test/java/com/fsck/k9/mail/transport/smtp/SmtpResponseParserTest.kt:383:35 not renameable, handler round-trip skipped",
+            "plugins/openpgp-api-lib/openpgp-api/src/main/java/org/openintents/openpgp/util/OpenPgpApi.java:559:25 not renameable, handler round-trip skipped",
+            "plugins/openpgp-api-lib/openpgp-api/src/main/java/org/openintents/openpgp/util/OpenPgpKeyPreference.java:304:5 not renameable, handler round-trip skipped"
+          ]
         }
       ],
-      "lenient_strict_divergence": 0
+      "lenient_strict_divergence": 505
     },
     "seed": 0,
-    "sample_fingerprint": "3010734ead2de581",
-    "completion_fingerprint": "f0398fa2121c897a",
-    "correctness_fingerprint": "042b7e92adf3e669",
+    "sample_fingerprint": "565510d4f0d89732",
+    "completion_fingerprint": "f2b2ee84008cd543",
+    "correctness_fingerprint": "cdd6317762181fc5",
+    "completion_anchors": [
+      {
+        "path": "feature/account/setup/src/main/kotlin/app/k9mail/feature/account/setup/ui/options/sync/SyncOptionsContent.kt",
+        "line": 54,
+        "col": 12,
+        "kind": "NamedArg",
+        "name": "contentPadding"
+      },
+      {
+        "path": "legacy/ui/legacy/src/test/java/com/fsck/k9/ui/settings/account/AccountSettingsDataStoreNotificationChannelTest.kt",
+        "line": 89,
+        "col": 8,
+        "kind": "SimpleRef",
+        "name": "testSubject"
+      },
+      {
+        "path": "legacy/storage/src/test/java/com/fsck/k9/storage/messages/DeleteMessageOperationsTest.kt",
+        "line": 130,
+        "col": 8,
+        "kind": "Call",
+        "name": "assertThat"
+      },
+      {
+        "path": "feature/notification/api/src/commonMain/kotlin/net/thunderbird/feature/notification/api/ui/host/InAppNotificationHostStateHolder.kt",
+        "line": 92,
+        "col": 8,
+        "kind": "SimpleRef",
+        "name": "data"
+      },
+      {
+        "path": "legacy/ui/legacy/src/main/java/com/fsck/k9/fragment/ConfirmationDialogFragment.java",
+        "line": 32,
+        "col": 34,
+        "kind": "SimpleRef",
+        "name": "title"
+      },
+      {
+        "path": "core/featureflag/src/commonTest/kotlin/net/thunderbird/core/featureflag/provider/RuntimeDebugOverrideFeatureFlagProviderTest.kt",
+        "line": 168,
+        "col": 47,
+        "kind": "MemberAccess",
+        "name": "overrides"
+      },
+      {
+        "path": "legacy/core/src/main/java/com/fsck/k9/message/MessageBuilder.java",
+        "line": 473,
+        "col": 47,
+        "kind": "TypeRef",
+        "name": "InsertableHtmlContent"
+      },
+      {
+        "path": "legacy/ui/legacy/src/test/java/com/fsck/k9/message/PgpMessageBuilderTest.kt",
+        "line": 276,
+        "col": 52,
+        "kind": "Call",
+        "name": "any"
+      },
+      {
+        "path": "core/featureflag/src/commonMain/kotlin/net/thunderbird/core/featureflag/ui/RemoteFeatureFlagScreen.kt",
+        "line": 56,
+        "col": 18,
+        "kind": "TypeRef",
+        "name": "Boolean"
+      },
+      {
+        "path": "legacy/core/src/main/java/com/fsck/k9/message/html/TextToHtml.kt",
+        "line": 134,
+        "col": 24,
+        "kind": "SimpleRef",
+        "name": "html"
+      },
+      {
+        "path": "legacy/ui/legacy/src/test/java/com/fsck/k9/message/PgpMessageBuilderTest.kt",
+        "line": 249,
+        "col": 65,
+        "kind": "MemberAccess",
+        "name": "ENC_QUOTED_PRINTABLE"
+      },
+      {
+        "path": "feature/account/settings/impl/src/test/kotlin/net/thunderbird/feature/account/settings/impl/ui/sendingMail/SendingMailSettingsViewModelTest.kt",
+        "line": 94,
+        "col": 12,
+        "kind": "NamedArg",
+        "name": "isDefaultQuotedTextShown"
+      },
+      {
+        "path": "core/ui/theme/manager/src/main/java/net/thunderbird/core/ui/theme/manager/ThemeManager.kt",
+        "line": 87,
+        "col": 28,
+        "kind": "NamedArg",
+        "name": "messageViewTheme"
+      },
+      {
+        "path": "legacy/ui/legacy/src/test/java/com/fsck/k9/ui/crypto/MessageCryptoHelperTest.java",
+        "line": 330,
+        "col": 38,
+        "kind": "MemberCall",
+        "name": "onCryptoOperationsFinished"
+      },
+      {
+        "path": "feature/account/common/src/test/kotlin/app/k9mail/feature/account/common/domain/entity/ConnectionSecurityTest.kt",
+        "line": 66,
+        "col": 23,
+        "kind": "SimpleRef",
+        "name": "connectionSecurity"
+      },
+      {
+        "path": "legacy/ui/legacy/src/main/java/com/fsck/k9/ui/compose/QuotedMessagePresenter.java",
+        "line": 106,
+        "col": 8,
+        "kind": "TypeRef",
+        "name": "String"
+      },
+      {
+        "path": "legacy/core/src/main/java/com/fsck/k9/message/MessageBuilder.java",
+        "line": 174,
+        "col": 29,
+        "kind": "SimpleRef",
+        "name": "SimpleMessageFormat"
+      },
+      {
+        "path": "feature/funding/googleplay/src/test/kotlin/net/thunderbird/feature/funding/googleplay/domain/entity/ContributionPreselectionTest.kt",
+        "line": 52,
+        "col": 41,
+        "kind": "NamedArg",
+        "name": "isRecurring"
+      },
+      {
+        "path": "legacy/core/src/test/java/com/fsck/k9/mailstore/LocalStoreTest.java",
+        "line": 40,
+        "col": 39,
+        "kind": "Call",
+        "name": "LocalBodyPart"
+      },
+      {
+        "path": "feature/migration/qrcode/src/main/kotlin/app/k9mail/feature/migration/qrcode/payload/QrCodePayloadAdapter.kt",
+        "line": 79,
+        "col": 12,
+        "kind": "SimpleRef",
+        "name": "accountName"
+      },
+      {
+        "path": "feature/autodiscovery/autoconfig/src/test/kotlin/app/k9mail/autodiscovery/autoconfig/ProviderAutoconfigUrlProviderTest.kt",
+        "line": 36,
+        "col": 40,
+        "kind": "SimpleRef",
+        "name": "it"
+      },
+      {
+        "path": "legacy/core/src/test/java/com/fsck/k9/message/extractors/AttachmentInfoExtractorTest.java",
+        "line": 96,
+        "col": 8,
+        "kind": "SimpleRef",
+        "name": "part"
+      },
+      {
+        "path": "library/pii-safe/compiler-plugin/src/test/resources/fixtures/Interpolation.fixture.kt",
+        "line": 13,
+        "col": 19,
+        "kind": "Call",
+        "name": "message"
+      },
+      {
+        "path": "ui-utils/linear-layout-manager/src/main/java/app/k9mail/ui/utils/linearlayoutmanager/LinearLayoutManager.java",
+        "line": 2349,
+        "col": 72,
+        "kind": "SimpleRef",
+        "name": "previousEndMargin"
+      },
+      {
+        "path": "legacy/ui/legacy/src/main/java/com/fsck/k9/activity/MessageCompose.java",
+        "line": 252,
+        "col": 66,
+        "kind": "SimpleRef",
+        "name": "DI"
+      },
+      {
+        "path": "legacy/ui/legacy/src/main/java/com/fsck/k9/ui/messageview/AttachmentListModalBottomSheet.kt",
+        "line": 128,
+        "col": 34,
+        "kind": "MemberAccess",
+        "name": "colors"
+      },
+      {
+        "path": "legacy/core/src/main/java/com/fsck/k9/message/extractors/TextPartFinder.kt",
+        "line": 32,
+        "col": 35,
+        "kind": "MemberAccess",
+        "name": "bodyParts"
+      },
+      {
+        "path": "legacy/ui/legacy/src/main/java/com/fsck/k9/ui/messageview/MessageContainerView.kt",
+        "line": 614,
+        "col": 49,
+        "kind": "SimpleRef",
+        "name": "Menu"
+      },
+      {
+        "path": "feature/account/settings/impl/src/main/kotlin/net/thunderbird/feature/account/settings/impl/ui/sendingMail/SendingMailSettingsBuilder.kt",
+        "line": 88,
+        "col": 47,
+        "kind": "SimpleRef",
+        "name": "SettingValue"
+      },
+      {
+        "path": "legacy/storage/src/test/java/com/fsck/k9/storage/messages/DeleteMessageOperationsTest.kt",
+        "line": 186,
+        "col": 19,
+        "kind": "SimpleRef",
+        "name": "message1"
+      },
+      {
+        "path": "legacy/core/src/test/java/com/fsck/k9/message/MessageBuilderTest.java",
+        "line": 348,
+        "col": 30,
+        "kind": "SimpleRef",
+        "name": "contentId"
+      },
+      {
+        "path": "library/token-auto-complete/src/test/java/com/tokenautocomplete/TokenCompleteTextViewStateRestoreTest.java",
+        "line": 155,
+        "col": 8,
+        "kind": "Call",
+        "name": "assertEquals"
+      },
+      {
+        "path": "build-plugin/plugin/src/test/kotlin/net/thunderbird/gradle/plugin/featureflag/validator/CatalogValidatorTest.kt",
+        "line": 445,
+        "col": 12,
+        "kind": "NamedArg",
+        "name": "k9"
+      },
+      {
+        "path": "legacy/core/src/main/java/com/fsck/k9/preferences/upgrader/CombinedSettingsUpgraderTo98.kt",
+        "line": 14,
+        "col": 43,
+        "kind": "MemberAccess",
+        "name": "settings"
+      },
+      {
+        "path": "legacy/storage/src/main/java/com/fsck/k9/storage/migrations/MigrationTo90.kt",
+        "line": 127,
+        "col": 5,
+        "kind": "AnnotationRef",
+        "name": "Language"
+      },
+      {
+        "path": "feature/account/server/validation/src/main/kotlin/app/k9mail/feature/account/server/validation/ui/ServerValidationStateMapper.kt",
+        "line": 9,
+        "col": 8,
+        "kind": "NamedArg",
+        "name": "isSuccess"
+      },
+      {
+        "path": "feature/search/impl-legacy/src/commonTest/kotlin/net/thunderbird/feature/search/legacy/LocalMessageSearchTest.kt",
+        "line": 154,
+        "col": 20,
+        "kind": "MemberCall",
+        "name": "and"
+      },
+      {
+        "path": "feature/changelog/internal/src/test/kotlin/net/thunderbird/feature/changelog/internal/ChangelogVersionHistoryTest.kt",
+        "line": 85,
+        "col": 12,
+        "kind": "NamedArg",
+        "name": "firstVersionCode"
+      },
+      {
+        "path": "core/validation/src/commonMain/kotlin/net/thunderbird/core/validation/input/IntegerInputField.kt",
+        "line": 16,
+        "col": 12,
+        "kind": "NamedArg",
+        "name": "isValid"
+      },
+      {
+        "path": "feature/mail/message/list/internal/src/debug/kotlin/net/thunderbird/feature/mail/message/list/internal/ui/renderer/statepreview/MessageListScreenSelectingMessagesStatePreviewParams.kt",
+        "line": 59,
+        "col": 6,
+        "kind": "MemberCall",
+        "name": "WithContent"
+      },
+      {
+        "path": "feature/funding/googleplay/src/test/kotlin/net/thunderbird/feature/funding/googleplay/ui/contribution/list/ContributionListSliceTest.kt",
+        "line": 31,
+        "col": 44,
+        "kind": "SimpleRef",
+        "name": "AVAILABLE_CONTRIBUTIONS"
+      },
+      {
+        "path": "components/ui/catalog/src/main/kotlin/net/thunderbird/components/ui/catalog/ui/page/common/PagedContent.kt",
+        "line": 57,
+        "col": 46,
+        "kind": "NamedArg",
+        "name": "modifier"
+      },
+      {
+        "path": "feature/account/settings/impl/src/test/kotlin/net/thunderbird/feature/account/settings/impl/domain/usecase/GetAccountProfileTest.kt",
+        "line": 20,
+        "col": 41,
+        "kind": "MemberCall",
+        "name": "create"
+      },
+      {
+        "path": "feature/changelog/internal/src/main/kotlin/net/thunderbird/feature/changelog/internal/ui/ChangelogScreen.kt",
+        "line": 243,
+        "col": 35,
+        "kind": "TypeRef",
+        "name": "List"
+      },
+      {
+        "path": "feature/migration/qrcode/src/main/kotlin/app/k9mail/feature/migration/qrcode/ui/QrCodeScannerActivityContract.kt",
+        "line": 13,
+        "col": 41,
+        "kind": "TypeRef",
+        "name": "Int"
+      },
+      {
+        "path": "feature/funding/googleplay/src/test/kotlin/net/thunderbird/feature/funding/googleplay/data/ContributionRepositoryTest.kt",
+        "line": 57,
+        "col": 92,
+        "kind": "SimpleRef",
+        "name": "expectedOutcome"
+      },
+      {
+        "path": "feature/account/settings/impl/src/main/kotlin/net/thunderbird/feature/account/settings/impl/ui/fetchingMail/FetchingMailSettingsOptionsMapper.kt",
+        "line": 158,
+        "col": 46,
+        "kind": "MemberAccess",
+        "name": "account_settings_options_mail_check_frequency_12hour"
+      },
+      {
+        "path": "legacy/ui/legacy/src/main/java/com/fsck/k9/view/MessageHeader.java",
+        "line": 257,
+        "col": 12,
+        "kind": "SimpleRef",
+        "name": "dateView"
+      },
+      {
+        "path": "feature/account/setup/src/main/kotlin/app/k9mail/feature/account/setup/ui/autodiscovery/view/AutoDiscoveryServerSettingsView.kt",
+        "line": 111,
+        "col": 19,
+        "kind": "SimpleRef",
+        "name": "text"
+      },
+      {
+        "path": "core/ui/compose/common/src/test/kotlin/app/k9mail/core/ui/compose/common/text/AnnotatedStringsTest.kt",
+        "line": 22,
+        "col": 28,
+        "kind": "MemberAccess",
+        "name": "length"
+      },
+      {
+        "path": "mail/protocols/imap/src/test/java/com/fsck/k9/mail/store/imap/RealImapFolderTest.kt",
+        "line": 419,
+        "col": 31,
+        "kind": "SimpleRef",
+        "name": "Capabilities"
+      },
+      {
+        "path": "feature/mail/message/list/api/src/main/kotlin/net/thunderbird/feature/mail/message/list/ui/component/organism/NewMessageItem.kt",
+        "line": 55,
+        "col": 25,
+        "kind": "SimpleRef",
+        "name": "prefix"
+      },
+      {
+        "path": "library/pii-safe/compiler-plugin/src/test/resources/fixtures/PiiInsideMap.fixture.kt",
+        "line": 14,
+        "col": 30,
+        "kind": "TypeRef",
+        "name": "LogTag"
+      },
+      {
+        "path": "core/featureflag/src/commonMain/kotlin/net/thunderbird/core/featureflag/ui/RemoteFeatureFlagScreen.kt",
+        "line": 172,
+        "col": 30,
+        "kind": "SimpleRef",
+        "name": "onEnableChange"
+      },
+      {
+        "path": "mail/protocols/smtp/src/test/java/com/fsck/k9/mail/transport/smtp/SmtpResponseParserTest.kt",
+        "line": 504,
+        "col": 38,
+        "kind": "MemberCall",
+        "name": "containsExactly"
+      },
+      {
+        "path": "feature/account/settings/impl/src/test/kotlin/net/thunderbird/feature/account/settings/impl/domain/usecase/UpdateSearchSettingsTest.kt",
+        "line": 137,
+        "col": 20,
+        "kind": "NamedArg",
+        "name": "avatarMonogram"
+      },
+      {
+        "path": "legacy/core/src/main/java/com/fsck/k9/notification/NotificationChannelManager.kt",
+        "line": 155,
+        "col": 29,
+        "kind": "SimpleRef",
+        "name": "accountId"
+      },
+      {
+        "path": "build-plugin/plugin/src/test/kotlin/net/thunderbird/gradle/plugin/featureflag/FeatureFlagRootPluginTest.kt",
+        "line": 49,
+        "col": 53,
+        "kind": "SimpleRef",
+        "name": "FeatureFlagPluginExtension"
+      },
+      {
+        "path": "core/preference/api/src/commonMain/kotlin/net/thunderbird/core/preference/notification/NotificationPreference.kt",
+        "line": 31,
+        "col": 42,
+        "kind": "TypeRef",
+        "name": "LockScreenNotificationVisibility"
+      },
+      {
+        "path": "legacy/ui/legacy/src/main/java/com/fsck/k9/activity/setup/AccountSetupCompositionViewModel.kt",
+        "line": 66,
+        "col": 16,
+        "kind": "SimpleRef",
+        "name": "account"
+      },
+      {
+        "path": "plugins/openpgp-api-lib/openpgp-api/src/main/java/org/openintents/openpgp/util/OpenPgpUtils.java",
+        "line": 51,
+        "col": 32,
+        "kind": "SimpleRef",
+        "name": "PGP_SIGNED_MESSAGE"
+      },
+      {
+        "path": "feature/mail/message/list/internal/src/test/kotlin/net/thunderbird/feature/mail/message/list/internal/ui/state/sideeffect/ui/SetMessageActiveSideEffectTest.kt",
+        "line": 65,
+        "col": 40,
+        "kind": "MemberCall",
+        "name": "WarmingUp"
+      },
+      {
+        "path": "legacy/core/src/main/java/com/fsck/k9/helper/SingleLiveEvent.java",
+        "line": 66,
+        "col": 16,
+        "kind": "MemberCall",
+        "name": "set"
+      },
+      {
+        "path": "legacy/ui/legacy/src/main/java/com/fsck/k9/ui/compose/QuotedMessagePresenter.java",
+        "line": 145,
+        "col": 36,
+        "kind": "MemberCall",
+        "name": "getQuotedText"
+      },
+      {
+        "path": "legacy/core/src/test/java/com/fsck/k9/message/html/HtmlConverterTest.kt",
+        "line": 387,
+        "col": 19,
+        "kind": "SimpleRef",
+        "name": "result"
+      },
+      {
+        "path": "mail/protocols/imap/src/main/java/com/fsck/k9/mail/store/imap/RealImapStore.kt",
+        "line": 252,
+        "col": 56,
+        "kind": "Call",
+        "name": "createImapConnection"
+      },
+      {
+        "path": "legacy/core/src/test/java/com/fsck/k9/mailstore/DefaultSpecialFolderUpdaterTest.kt",
+        "line": 102,
+        "col": 50,
+        "kind": "MemberCall",
+        "name": "isEqualTo"
+      },
+      {
+        "path": "app-common/src/test/kotlin/net/thunderbird/app/common/feature/funding/configstore/FundingConfigMigrationTest.kt",
+        "line": 112,
+        "col": 8,
+        "kind": "Call",
+        "name": "assertThat"
+      },
+      {
+        "path": "build-plugin/plugin/src/test/kotlin/net/thunderbird/gradle/plugin/quality/spotless/WriteMarkdownSymlinksTest.kt",
+        "line": 105,
+        "col": 29,
+        "kind": "MemberCall",
+        "name": "readString"
+      },
+      {
+        "path": "legacy/ui/legacy/src/main/java/com/fsck/k9/ui/settings/export/SettingsExportViewModel.kt",
+        "line": 175,
+        "col": 53,
+        "kind": "TypeRef",
+        "name": "Bundle"
+      },
+      {
+        "path": "legacy/core/src/main/java/com/fsck/k9/preferences/upgrader/CombinedSettingsUpgraderTo96.kt",
+        "line": 50,
+        "col": 23,
+        "kind": "MemberAccess",
+        "name": "NONE"
+      },
+      {
+        "path": "feature/funding/googleplay/src/main/kotlin/net/thunderbird/feature/funding/googleplay/ui/contribution/image/HearthSunburst.kt",
+        "line": 131,
+        "col": 12,
+        "kind": "Call",
+        "name": "curveTo"
+      },
+      {
+        "path": "feature/mail/message/list/internal/src/test/kotlin/net/thunderbird/feature/mail/message/list/internal/ui/state/sideeffect/LoadFolderInformationSideEffectTest.kt",
+        "line": 126,
+        "col": 40,
+        "kind": "MemberCall",
+        "name": "WarmingUp"
+      },
+      {
+        "path": "core/featureflag/src/commonTest/kotlin/net/thunderbird/core/featureflag/data/RemoteFeatureFlagCatalogDataSourceTest.kt",
+        "line": 208,
+        "col": 78,
+        "kind": "MemberCall",
+        "name": "isEqualTo"
+      },
+      {
+        "path": "legacy/mailstore/src/main/java/app/k9mail/legacy/mailstore/MessageStore.kt",
+        "line": 231,
+        "col": 40,
+        "kind": "TypeRef",
+        "name": "Long"
+      },
+      {
+        "path": "feature/autodiscovery/service/src/test/kotlin/app/k9mail/autodiscovery/service/PriorityParallelRunnerTest.kt",
+        "line": 170,
+        "col": 49,
+        "kind": "MemberCall",
+        "name": "toHostname"
+      },
+      {
+        "path": "feature/account/oauth/src/main/kotlin/app/k9mail/feature/account/oauth/data/AuthorizationRepository.kt",
+        "line": 61,
+        "col": 36,
+        "kind": "MemberCall",
+        "name": "Failure"
+      },
+      {
+        "path": "core/android/common/src/test/kotlin/net/thunderbird/core/android/common/contact/AndroidContactPermissionResolverTest.kt",
+        "line": 36,
+        "col": 16,
+        "kind": "MemberCall",
+        "name": "shadowOf"
+      },
+      {
+        "path": "legacy/ui/legacy/src/test/java/com/fsck/k9/ui/messageview/RecipientLayoutCreatorTest.kt",
+        "line": 135,
+        "col": 12,
+        "kind": "NamedArg",
+        "name": "recipientNames"
+      },
+      {
+        "path": "legacy/mailstore/src/main/java/app/k9mail/legacy/mailstore/folder/DefaultFolderDetailsRepository.kt",
+        "line": 58,
+        "col": 36,
+        "kind": "SimpleRef",
+        "name": "folder"
+      },
+      {
+        "path": "legacy/core/src/test/java/com/fsck/k9/message/html/EmailSectionExtractorTest.kt",
+        "line": 136,
+        "col": 12,
+        "kind": "Call",
+        "name": "assertThat"
+      },
+      {
+        "path": "legacy/ui/legacy/src/main/java/com/fsck/k9/ui/messagelist/LegacyMessageListFragment.kt",
+        "line": 1217,
+        "col": 8,
+        "kind": "SimpleRef",
+        "name": "menu"
+      },
+      {
+        "path": "feature/mail/message/list/api/src/debug/kotlin/net/thunderbird/feature/mail/message/list/ui/component/organism/UnreadMessageItemPreview.kt",
+        "line": 166,
+        "col": 20,
+        "kind": "NamedArg",
+        "name": "displayName"
+      },
+      {
+        "path": "feature/account/settings/impl/src/main/kotlin/net/thunderbird/feature/account/settings/impl/ui/fetchingMail/FetchingMailSettingsContent.kt",
+        "line": 116,
+        "col": 34,
+        "kind": "MemberCall",
+        "name": "OnLocalFolderSizeChange"
+      },
+      {
+        "path": "legacy/storage/src/test/java/com/fsck/k9/preferences/migration/StorageMigrationTo22Test.kt",
+        "line": 149,
+        "col": 28,
+        "kind": "MemberCall",
+        "name": "insertValue"
+      },
+      {
+        "path": "legacy/core/src/main/java/com/fsck/k9/provider/AttachmentTempFileProvider.java",
+        "line": 72,
+        "col": 53,
+        "kind": "MemberCall",
+        "name": "sha1"
+      },
+      {
+        "path": "legacy/ui/legacy/src/main/java/com/fsck/k9/ui/settings/account/AccountSettingsFragment.kt",
+        "line": 112,
+        "col": 33,
+        "kind": "SimpleRef",
+        "name": "account"
+      },
+      {
+        "path": "legacy/ui/legacy/src/main/java/com/fsck/k9/ui/messageview/MessageViewFragment.kt",
+        "line": 970,
+        "col": 82,
+        "kind": "SimpleRef",
+        "name": "message"
+      },
+      {
+        "path": "feature/migration/qrcode/src/test/kotlin/app/k9mail/feature/migration/qrcode/payload/QrCodePayloadMapperTest.kt",
+        "line": 49,
+        "col": 21,
+        "kind": "SimpleRef",
+        "name": "mapper"
+      },
+      {
+        "path": "components/ui/bolt/src/commonMain/kotlin/net/thunderbird/components/ui/bolt/organism/SubtitleTopAppBar.kt",
+        "line": 79,
+        "col": 45,
+        "kind": "MemberAccess",
+        "name": "Menu"
+      },
+      {
+        "path": "legacy/core/src/test/java/com/fsck/k9/helper/ReplyToParserTest.java",
+        "line": 55,
+        "col": 46,
+        "kind": "SimpleRef",
+        "name": "result"
+      },
+      {
+        "path": "feature/mail/message/list/internal/src/test/kotlin/net/thunderbird/feature/mail/message/list/internal/ui/state/sideeffect/LoadFolderInformationSideEffectTest.kt",
+        "line": 343,
+        "col": 23,
+        "kind": "Call",
+        "name": "RecordingSuspendFunction"
+      },
+      {
+        "path": "feature/account/server/settings/src/test/kotlin/net/thunderbird/feature/account/server/settings/ui/outgoing/OutgoingServerSettingsViewModelTest.kt",
+        "line": 69,
+        "col": 23,
+        "kind": "Call",
+        "name": "turbinesWithInitialStateCheck"
+      },
+      {
+        "path": "components/ui/bolt/src/commonTest/kotlin/net/thunderbird/components/ui/bolt/atom/textfield/TextFieldOutlinedKtTest.kt",
+        "line": 39,
+        "col": 16,
+        "kind": "NamedArg",
+        "name": "onValueChange"
+      },
+      {
+        "path": "components/ui/bolt/src/commonMain/kotlin/net/thunderbird/components/ui/bolt/atom/button/ButtonOutlined.kt",
+        "line": 44,
+        "col": 25,
+        "kind": "SimpleRef",
+        "name": "contentPadding"
+      },
+      {
+        "path": "core/common/src/commonMain/kotlin/net/thunderbird/core/common/state/debug/StatePrettyPrinter.kt",
+        "line": 97,
+        "col": 48,
+        "kind": "TypeRef",
+        "name": "TState"
+      },
+      {
+        "path": "feature/funding/common/src/main/kotlin/net/thunderbird/feature/funding/common/ui/FundingReminderContainerFragment.kt",
+        "line": 30,
+        "col": 64,
+        "kind": "MemberAccess",
+        "name": "funding_reminder_appeal_content"
+      },
+      {
+        "path": "legacy/core/src/test/java/com/fsck/k9/mailstore/MessageListRepositoryTest.kt",
+        "line": 93,
+        "col": 8,
+        "kind": "SimpleRef",
+        "name": "messageListRepository"
+      },
+      {
+        "path": "app-k9mail/src/test/kotlin/app/k9mail/FundingReminderAppearanceTest.kt",
+        "line": 25,
+        "col": 28,
+        "kind": "MemberAccess",
+        "name": "packageName"
+      },
+      {
+        "path": "core/common/src/commonTest/kotlin/net/thunderbird/core/common/state/builder/StateMachineBuilderKtTest.kt",
+        "line": 178,
+        "col": 31,
+        "kind": "TypeRef",
+        "name": "Event"
+      },
+      {
+        "path": "feature/migration/qrcode/src/test/kotlin/app/k9mail/feature/migration/qrcode/payload/QrCodePayloadValidatorTest.kt",
+        "line": 333,
+        "col": 24,
+        "kind": "NamedArg",
+        "name": "authenticationType"
+      },
+      {
+        "path": "feature/widget/unread/src/main/kotlin/app/k9mail/feature/widget/unread/UnreadWidgetChooseAccountResultContract.kt",
+        "line": 10,
+        "col": 55,
+        "kind": "TypeRef",
+        "name": "Unit"
+      },
+      {
+        "path": "feature/autodiscovery/autoconfig/src/main/kotlin/app/k9mail/autodiscovery/autoconfig/MxLookupAutoconfigDiscovery.kt",
+        "line": 76,
+        "col": 25,
+        "kind": "NamedArg",
+        "name": "tag"
+      },
+      {
+        "path": "feature/account/avatar/impl/src/main/kotlin/net/thunderbird/feature/account/avatar/ui/Avatar.kt",
+        "line": 43,
+        "col": 29,
+        "kind": "TypeRef",
+        "name": "Monogram"
+      },
+      {
+        "path": "feature/mail/message/list/internal/src/debug/kotlin/net/thunderbird/feature/mail/message/list/internal/ui/dialog/EmailCantBeArchivedDialogButtonsPreview.kt",
+        "line": 30,
+        "col": 8,
+        "kind": "NamedArg",
+        "name": "scrimPadding"
+      },
+      {
+        "path": "feature/mail/message/list/api/src/main/kotlin/net/thunderbird/feature/mail/message/list/ui/component/organism/MessageItemDefaults.kt",
+        "line": 180,
+        "col": 24,
+        "kind": "TypeRef",
+        "name": "Color"
+      },
+      {
+        "path": "core/ui/setting/impl-dialog/src/debug/kotlin/net/thunderbird/core/ui/setting/dialog/ui/components/common/IconViewPreview.kt",
+        "line": 25,
+        "col": 1,
+        "kind": "AnnotationRef",
+        "name": "Composable"
+      },
+      {
+        "path": "legacy/logging/src/commonMain/kotlin/net/thunderbird/legacy/logging/Log.kt",
+        "line": 112,
+        "col": 32,
+        "kind": "TypeRef",
+        "name": "String"
+      },
+      {
+        "path": "plugins/openpgp-api-lib/openpgp-api/src/main/java/org/openintents/openpgp/OpenPgpSignatureResult.java",
+        "line": 181,
+        "col": 29,
+        "kind": "SimpleRef",
+        "name": "OpenPgpUtils"
+      },
+      {
+        "path": "feature/mail/message/list/api/src/main/kotlin/net/thunderbird/feature/mail/message/list/ui/component/molecule/MessageBodyContent.kt",
+        "line": 105,
+        "col": 49,
+        "kind": "MemberAccess",
+        "name": "ATTACHMENT_ICON_INLINE_COMPOSABLE_ID"
+      },
+      {
+        "path": "feature/mail/message/list/api/src/debug/kotlin/net/thunderbird/feature/mail/message/list/ui/component/organism/UnreadMessageItemPreview.kt",
+        "line": 24,
+        "col": 4,
+        "kind": "NamedArg",
+        "name": "collection"
+      },
+      {
+        "path": "legacy/core/src/main/java/com/fsck/k9/notification/SummaryNotificationCreator.kt",
+        "line": 60,
+        "col": 44,
+        "kind": "MemberAccess",
+        "name": "CATEGORY_EMAIL"
+      },
+      {
+        "path": "core/common/src/commonMain/kotlin/net/thunderbird/core/common/state/debug/StatePrettyPrinter.kt",
+        "line": 72,
+        "col": 12,
+        "kind": "TypeRef",
+        "name": "Logger"
+      },
+      {
+        "path": "legacy/ui/legacy/src/main/java/com/fsck/k9/ui/compose/IntentDataMapper.kt",
+        "line": 65,
+        "col": 52,
+        "kind": "SimpleRef",
+        "name": "action"
+      },
+      {
+        "path": "legacy/core/src/test/java/com/fsck/k9/crypto/MessageCryptoStructureDetectorTest.java",
+        "line": 276,
+        "col": 36,
+        "kind": "SimpleRef",
+        "name": "MessageCryptoStructureDetector"
+      },
+      {
+        "path": "legacy/ui/legacy/src/main/java/com/fsck/k9/ui/settings/account/OpenPgpAppSelectDialog.java",
+        "line": 150,
+        "col": 20,
+        "kind": "TypeRef",
+        "name": "Intent"
+      },
+      {
+        "path": "legacy/common/src/test/java/com/fsck/k9/account/DefaultDeletePolicyProviderTest.kt",
+        "line": 36,
+        "col": 8,
+        "kind": "Call",
+        "name": "assertFailure"
+      },
+      {
+        "path": "backend/imap/src/main/java/com/fsck/k9/backend/imap/ImapBackendPusher.kt",
+        "line": 79,
+        "col": 39,
+        "kind": "SimpleRef",
+        "name": "currentMaxPushFolders"
+      },
+      {
+        "path": "feature/debug-settings/src/main/kotlin/net/thunderbird/feature/debug/settings/ui/notification/DebugNotificationSectionViewModel.kt",
+        "line": 308,
+        "col": 68,
+        "kind": "TypeRef",
+        "name": "ImmutableList"
+      },
+      {
+        "path": "legacy/core/src/main/java/com/fsck/k9/notification/CoreNotificationDiModule.kt",
+        "line": 192,
+        "col": 4,
+        "kind": "Call",
+        "name": "factory"
+      },
+      {
+        "path": "backend/imap/src/test/java/com/fsck/k9/backend/imap/BackendIdleRefreshManagerTest.kt",
+        "line": 59,
+        "col": 44,
+        "kind": "MemberCall",
+        "name": "isEqualTo"
+      },
+      {
+        "path": "feature/funding/googleplay/src/test/kotlin/net/thunderbird/feature/funding/googleplay/ui/contribution/fake/FakeContributionViewModel.kt",
+        "line": 19,
+        "col": 25,
+        "kind": "SimpleRef",
+        "name": "PurchaseSliceContract"
+      },
+      {
+        "path": "mail/protocols/imap/src/test/java/com/fsck/k9/mail/store/imap/RealImapStoreTest.kt",
+        "line": 263,
+        "col": 17,
+        "kind": "Call",
+        "name": "hasCapability"
+      },
+      {
+        "path": "feature/account/settings/impl/src/main/kotlin/net/thunderbird/feature/account/settings/impl/ui/readingMail/ReadingMailSettingsContent.kt",
+        "line": 97,
+        "col": 11,
+        "kind": "TypeRef",
+        "name": "SettingValue"
+      },
+      {
+        "path": "feature/migration/qrcode/src/main/kotlin/app/k9mail/feature/migration/qrcode/domain/entity/AccountData.kt",
+        "line": 8,
+        "col": 24,
+        "kind": "TypeRef",
+        "name": "Int"
+      },
+      {
+        "path": "feature/account/setup/src/test/kotlin/app/k9mail/feature/account/setup/ui/specialfolders/SpecialFoldersViewModelTest.kt",
+        "line": 205,
+        "col": 27,
+        "kind": "Call",
+        "name": "State"
+      },
+      {
+        "path": "legacy/ui/legacy/src/main/java/com/fsck/k9/activity/misc/Attachment.kt",
+        "line": 75,
+        "col": 8,
+        "kind": "NamedArg",
+        "name": "name"
+      },
+      {
+        "path": "cli/weblate-cli/src/main/kotlin/net/thunderbird/cli/weblate/api/ComponentPatch.kt",
+        "line": 29,
+        "col": 16,
+        "kind": "TypeRef",
+        "name": "ComponentConfig"
+      },
+      {
+        "path": "legacy/ui/legacy/src/test/java/com/fsck/k9/FakeLegacyAccount.kt",
+        "line": 28,
+        "col": 8,
+        "kind": "NamedArg",
+        "name": "profile"
+      },
+      {
+        "path": "legacy/storage/src/test/java/com/fsck/k9/storage/messages/MoveMessageOperationsTest.kt",
+        "line": 224,
+        "col": 27,
+        "kind": "MemberAccess",
+        "name": "replyToList"
+      },
+      {
+        "path": "feature/account/setup/src/main/kotlin/app/k9mail/feature/account/setup/ui/autodiscovery/AccountAutoDiscoveryContent.kt",
+        "line": 86,
+        "col": 66,
+        "kind": "MemberAccess",
+        "name": "isNextButtonVisible"
+      },
+      {
+        "path": "legacy/core/src/main/java/com/fsck/k9/mailstore/AutoExpandFolderBackendFoldersRefreshListener.kt",
+        "line": 38,
+        "col": 34,
+        "kind": "MemberCall",
+        "name": "copy"
+      },
+      {
+        "path": "legacy/logging/src/commonTest/kotlin/net/thunderbird/legacy/logging/LogTest.kt",
+        "line": 247,
+        "col": 16,
+        "kind": "NamedArg",
+        "name": "level"
+      },
+      {
+        "path": "components/ui/catalog/src/main/kotlin/net/thunderbird/components/ui/catalog/ui/page/atom/items/TypographyItems.kt",
+        "line": 143,
+        "col": 40,
+        "kind": "Call",
+        "name": "defaultItemPadding"
+      },
+      {
+        "path": "core/ui/setting/impl-dialog/src/main/kotlin/net/thunderbird/core/ui/setting/dialog/ui/components/dialog/value/TextDialogView.kt",
+        "line": 38,
+        "col": 43,
+        "kind": "NamedArg",
+        "name": "stateSaver"
+      },
+      {
+        "path": "legacy/core/src/main/java/com/fsck/k9/preferences/SettingsExporter.kt",
+        "line": 207,
+        "col": 62,
+        "kind": "SimpleRef",
+        "name": "key"
+      },
+      {
+        "path": "quality/konsist/src/test/kotlin/net/thunderbird/quality/testing/ValidateTestAssertions.kt",
+        "line": 9,
+        "col": 8,
+        "kind": "Call",
+        "name": "assertNoForbiddenImports"
+      },
+      {
+        "path": "legacy/core/src/main/java/com/fsck/k9/controller/MessagingController.kt",
+        "line": 1048,
+        "col": 47,
+        "kind": "SimpleRef",
+        "name": "accountId"
+      },
+      {
+        "path": "legacy/storage/src/main/java/com/fsck/k9/storage/messages/UpdateFolderOperations.kt",
+        "line": 52,
+        "col": 77,
+        "kind": "SimpleRef",
+        "name": "moreMessages"
+      },
+      {
+        "path": "components/ui/catalog/src/main/kotlin/net/thunderbird/components/ui/catalog/ui/page/molecule/items/TabRowItems.kt",
+        "line": 149,
+        "col": 41,
+        "kind": "SimpleRef",
+        "name": "tab"
+      },
+      {
+        "path": "legacy/core/src/main/java/com/fsck/k9/notification/NotificationConfigurationConverter.kt",
+        "line": 28,
+        "col": 54,
+        "kind": "MemberAccess",
+        "name": "sound"
+      },
+      {
+        "path": "feature/navigation/drawer/dropdown/src/test/kotlin/net/thunderbird/feature/navigation/drawer/dropdown/ui/DrawerViewModelTest.kt",
+        "line": 404,
+        "col": 28,
+        "kind": "Call",
+        "name": "requireNotNull"
+      },
+      {
+        "path": "legacy/ui/legacy/src/main/java/com/fsck/k9/ui/messagelist/MessageListItemMapper.kt",
+        "line": 69,
+        "col": 63,
+        "kind": "SimpleRef",
+        "name": "messageId"
+      },
+      {
+        "path": "feature/account/settings/impl/src/main/kotlin/net/thunderbird/feature/account/settings/FeatureAccountSettingsDiModule.kt",
+        "line": 45,
+        "col": 11,
+        "kind": "TypeRef",
+        "name": "AccountSettingsNavigation"
+      },
+      {
+        "path": "legacy/core/src/test/java/com/fsck/k9/message/html/HtmlConverterTest.kt",
+        "line": 624,
+        "col": 46,
+        "kind": "SimpleRef",
+        "name": "input"
+      },
+      {
+        "path": "legacy/ui/legacy/src/test/java/com/fsck/k9/ui/settings/AboutViewModelTest.kt",
+        "line": 58,
+        "col": 12,
+        "kind": "NamedArg",
+        "name": "url"
+      },
+      {
+        "path": "legacy/ui/legacy/src/test/java/com/fsck/k9/ui/messagelist/MessageListAdapterTest.kt",
+        "line": 579,
+        "col": 48,
+        "kind": "SimpleRef",
+        "name": "actual"
+      },
+      {
+        "path": "feature/account/common/src/main/kotlin/app/k9mail/feature/account/common/ui/WizardNavigationBar.kt",
+        "line": 63,
+        "col": 33,
+        "kind": "SimpleRef",
+        "name": "state"
+      },
+      {
+        "path": "core/common/src/commonMain/kotlin/net/thunderbird/core/common/net/tls/CertificateBlocklist.kt",
+        "line": 27,
+        "col": 75,
+        "kind": "MemberCall",
+        "name": "decodeHex"
+      },
+      {
+        "path": "legacy/ui/legacy/src/main/java/com/fsck/k9/activity/MessageCompose.java",
+        "line": 394,
+        "col": 46,
+        "kind": "Call",
+        "name": "get"
+      },
+      {
+        "path": "feature/account/setup/src/test/kotlin/app/k9mail/feature/account/setup/ui/autodiscovery/AccountAutoDiscoveryStateMapperKtTest.kt",
+        "line": 192,
+        "col": 31,
+        "kind": "SimpleRef",
+        "name": "AUTO_DISCOVERY_HOSTNAME"
+      },
+      {
+        "path": "feature/account/settings/impl/src/test/kotlin/net/thunderbird/feature/account/settings/impl/ui/fetchingMail/FetchingMailSettingsBuilderTest.kt",
+        "line": 218,
+        "col": 21,
+        "kind": "SimpleRef",
+        "name": "settings"
+      },
+      {
+        "path": "feature/mail/message/list/internal/src/main/kotlin/net/thunderbird/feature/mail/message/list/internal/ui/component/organism/MessageListSwipeableItem.kt",
+        "line": 84,
+        "col": 8,
+        "kind": "SimpleRef",
+        "name": "SwipeAction"
+      },
+      {
+        "path": "components/ui/testing/src/commonTest/kotlin/net/thunderbird/components/ui/testing/ValidateComposeUiTestHarnessMainDispatcher.kt",
+        "line": 33,
+        "col": 19,
+        "kind": "SimpleRef",
+        "name": "result"
+      },
+      {
+        "path": "legacy/ui/legacy/src/test/java/com/fsck/k9/ui/helper/RelativeDateTimeFormatterTest.kt",
+        "line": 182,
+        "col": 43,
+        "kind": "SimpleRef",
+        "name": "time"
+      },
+      {
+        "path": "legacy/core/src/test/java/com/fsck/k9/notification/NotificationDataStoreTest.kt",
+        "line": 190,
+        "col": 61,
+        "kind": "Call",
+        "name": "createNotificationContent"
+      },
+      {
+        "path": "core/common/src/commonMain/kotlin/net/thunderbird/core/common/mail/EmailAddressParser.kt",
+        "line": 86,
+        "col": 25,
+        "kind": "SimpleRef",
+        "name": "DQUOTE"
+      },
+      {
+        "path": "feature/mail/message/list/internal/src/main/kotlin/net/thunderbird/feature/mail/message/list/internal/domain/usecase/CreateArchiveFolder.kt",
+        "line": 64,
+        "col": 16,
+        "kind": "Call",
+        "name": "emit"
+      },
+      {
+        "path": "ui-utils/linear-layout-manager/src/main/java/app/k9mail/ui/utils/linearlayoutmanager/LinearLayoutManager.java",
+        "line": 858,
+        "col": 20,
+        "kind": "SimpleRef",
+        "name": "anchorInfo"
+      },
+      {
+        "path": "legacy/mailstore/src/test/java/app/k9mail/legacy/mailstore/folder/DefaultFolderDetailsRepositoryTest.kt",
+        "line": 97,
+        "col": 30,
+        "kind": "TypeRef",
+        "name": "Outcome"
+      },
+      {
+        "path": "feature/thundermail/internal/src/test/kotlin/net/thunderbird/feature/thundermail/internal/common/domain/CreateAccountStateUseCaseTest.kt",
+        "line": 295,
+        "col": 31,
+        "kind": "MemberCall",
+        "name": "let"
+      },
+      {
+        "path": "core/featureflag/src/commonTest/kotlin/net/thunderbird/core/featureflag/provider/BundledCatalogFeatureFlagProviderTest.kt",
+        "line": 53,
+        "col": 38,
+        "kind": "Call",
+        "name": "listOf"
+      },
+      {
+        "path": "feature/settings/import/src/main/kotlin/app/k9mail/feature/settings/import/ui/AuthViewModel.kt",
+        "line": 115,
+        "col": 20,
+        "kind": "NamedArg",
+        "name": "errorMessage"
+      },
+      {
+        "path": "feature/account/core/src/commonTest/kotlin/net/thunderbird/feature/account/core/data/DefaultAccountProfileRepositoryTest.kt",
+        "line": 30,
+        "col": 12,
+        "kind": "Call",
+        "name": "assertThat"
+      },
+      {
+        "path": "components/ui/catalog/src/main/kotlin/net/thunderbird/components/ui/catalog/ui/page/organism/items/banners/BannerInlineItems.kt",
+        "line": 63,
+        "col": 32,
+        "kind": "MemberCall",
+        "name": "padding"
+      },
+      {
+        "path": "feature/account/settings/impl/src/test/kotlin/net/thunderbird/feature/account/settings/impl/domain/usecase/UpdateSendingMailSettingsTest.kt",
+        "line": 185,
+        "col": 17,
+        "kind": "MemberCall",
+        "name": "UpdateAlwaysShowCcBcc"
+      },
+      {
+        "path": "core/common/src/commonTest/kotlin/net/thunderbird/core/common/mail/EmailAddressParserTest.kt",
+        "line": 160,
+        "col": 5,
+        "kind": "AnnotationRef",
+        "name": "Test"
+      },
+      {
+        "path": "core/common/src/commonMain/kotlin/net/thunderbird/core/common/cache/TimeLimitedCache.kt",
+        "line": 12,
+        "col": 57,
+        "kind": "Call",
+        "name": "mutableMapOf"
+      },
+      {
+        "path": "mail/common/src/main/java/com/fsck/k9/mail/Multipart.java",
+        "line": 17,
+        "col": 13,
+        "kind": "MemberCall",
+        "name": "setParent"
+      },
+      {
+        "path": "ui-utils/linear-layout-manager/src/main/java/app/k9mail/ui/utils/linearlayoutmanager/LinearLayoutManager.java",
+        "line": 303,
+        "col": 8,
+        "kind": "SimpleRef",
+        "name": "mReverseLayout"
+      },
+      {
+        "path": "build-plugin/plugin/src/test/kotlin/net/thunderbird/gradle/plugin/quality/spotless/WriteMarkdownSymlinksTest.kt",
+        "line": 41,
+        "col": 25,
+        "kind": "MemberCall",
+        "name": "isSymbolicLink"
+      },
+      {
+        "path": "mail/protocols/imap/src/main/java/com/fsck/k9/mail/store/imap/RealImapFolder.kt",
+        "line": 786,
+        "col": 36,
+        "kind": "MemberCall",
+        "name": "setFlag"
+      },
+      {
+        "path": "legacy/core/src/main/java/com/fsck/k9/controller/push/PushController.kt",
+        "line": 337,
+        "col": 30,
+        "kind": "SimpleRef",
+        "name": "accounts"
+      },
+      {
+        "path": "legacy/ui/legacy/src/main/java/com/fsck/k9/ui/settings/notificationactions/NotificationActionsReorderController.kt",
+        "line": 171,
+        "col": 36,
+        "kind": "Call",
+        "name": "moveRenderedItem"
+      },
+      {
+        "path": "legacy/core/src/main/java/com/fsck/k9/message/html/HttpUriParser.kt",
+        "line": 27,
+        "col": 30,
+        "kind": "MemberAccess",
+        "name": "length"
+      },
+      {
+        "path": "components/ui/bolt/src/commonMain/kotlin/net/thunderbird/components/ui/bolt/template/LazyColumnWithHeaderFooter.kt",
+        "line": 97,
+        "col": 20,
+        "kind": "Call",
+        "name": "TextBodyLarge"
+      },
+      {
+        "path": "feature/notification/impl/src/androidMain/kotlin/net/thunderbird/feature/notification/impl/ui/action/DefaultSystemNotificationActionCreator.kt",
+        "line": 23,
+        "col": 32,
+        "kind": "MemberAccess",
+        "name": "systemNotificationIcon"
+      },
+      {
+        "path": "mail/protocols/imap/src/test/java/com/fsck/k9/mail/store/imap/RealImapFolderTest.kt",
+        "line": 1670,
+        "col": 8,
+        "kind": "Call",
+        "name": "whenever"
+      },
+      {
+        "path": "legacy/storage/src/test/java/com/fsck/k9/storage/messages/RetrieveMessageListOperationsTest.kt",
+        "line": 200,
+        "col": 46,
+        "kind": "MemberCall",
+        "name": "containsExactly"
+      },
+      {
+        "path": "legacy/storage/src/main/java/com/fsck/k9/preferences/migration/StorageMigrationTo12.kt",
+        "line": 36,
+        "col": 43,
+        "kind": "SimpleRef",
+        "name": "ImapStoreUriDecoder"
+      },
+      {
+        "path": "components/ui/bolt/src/commonMain/kotlin/net/thunderbird/components/ui/bolt/organism/BasicDialog.kt",
+        "line": 73,
+        "col": 20,
+        "kind": "TypeRef",
+        "name": "String"
+      },
+      {
+        "path": "legacy/ui/legacy/src/main/java/com/fsck/k9/ui/settings/SettingsListFragment.kt",
+        "line": 186,
+        "col": 18,
+        "kind": "MemberCall",
+        "name": "makeText"
+      },
+      {
+        "path": "feature/mail/message/list/internal/src/test/kotlin/net/thunderbird/feature/mail/message/list/internal/ui/state/machine/BaseMessageListStateMachineTest.kt",
+        "line": 97,
+        "col": 72,
+        "kind": "SimpleRef",
+        "name": "SwipeAction"
+      },
+      {
+        "path": "ui-utils/linear-layout-manager/src/main/java/app/k9mail/ui/utils/linearlayoutmanager/LinearLayoutManager.java",
+        "line": 2043,
+        "col": 43,
+        "kind": "SimpleRef",
+        "name": "targetPos"
+      },
+      {
+        "path": "legacy/core/src/main/java/com/fsck/k9/controller/MessagingController.kt",
+        "line": 1667,
+        "col": 20,
+        "kind": "MemberCall",
+        "name": "setFlag"
+      },
+      {
+        "path": "feature/navigation/drawer/dropdown/src/main/kotlin/net/thunderbird/feature/navigation/drawer/dropdown/ui/DrawerViewModel.kt",
+        "line": 294,
+        "col": 23,
+        "kind": "MemberCall",
+        "name": "launch"
+      },
+      {
+        "path": "core/common/src/commonTest/kotlin/net/thunderbird/core/common/state/StateMachineTest.kt",
+        "line": 492,
+        "col": 25,
+        "kind": "MemberCall",
+        "name": "process"
+      },
+      {
+        "path": "mail/common/src/main/java/com/fsck/k9/mail/message/MessageHeaderParser.kt",
+        "line": 44,
+        "col": 50,
+        "kind": "MemberAccess",
+        "name": "UTF_8"
+      },
+      {
+        "path": "feature/mail/message/list/api/src/main/kotlin/net/thunderbird/feature/mail/message/list/ui/component/organism/MessageItem.kt",
+        "line": 205,
+        "col": 32,
+        "kind": "SimpleRef",
+        "name": "Arrangement"
+      },
+      {
+        "path": "mail/protocols/imap/src/test/java/com/fsck/k9/mail/store/imap/RealImapStoreTest.kt",
+        "line": 406,
+        "col": 32,
+        "kind": "Call",
+        "name": "createMockConnection"
+      },
+      {
+        "path": "legacy/ui/legacy/src/main/java/com/fsck/k9/fragment/ConfirmationDialogFragment.java",
+        "line": 86,
+        "col": 30,
+        "kind": "MemberCall",
+        "name": "doNegativeClick"
+      },
+      {
+        "path": "feature/account/settings/impl/src/main/kotlin/net/thunderbird/feature/account/settings/impl/ui/sendingMail/SendingMailSettingsScreen.kt",
+        "line": 30,
+        "col": 36,
+        "kind": "Call",
+        "name": "koinInject"
+      },
+      {
+        "path": "legacy/core/src/main/java/com/fsck/k9/controller/MessagingController.kt",
+        "line": 1749,
+        "col": 15,
+        "kind": "MemberCall",
+        "name": "error"
+      },
+      {
+        "path": "legacy/mailstore/src/main/java/app/k9mail/legacy/mailstore/MessageStore.kt",
+        "line": 30,
+        "col": 35,
+        "kind": "TypeRef",
+        "name": "Long"
+      },
+      {
+        "path": "legacy/ui/legacy/src/main/java/com/fsck/k9/activity/MessageCompose.java",
+        "line": 1609,
+        "col": 8,
+        "kind": "TypeRef",
+        "name": "String"
+      },
+      {
+        "path": "components/ui/bolt/src/commonTest/kotlin/net/thunderbird/components/ui/bolt/atom/textfield/TextFieldOutlinedSelectTest.kt",
+        "line": 20,
+        "col": 33,
+        "kind": "SimpleRef",
+        "name": "value"
+      },
+      {
+        "path": "mail/common/src/main/java/com/fsck/k9/mail/internet/FlowedMessageUtils.kt",
+        "line": 22,
+        "col": 64,
+        "kind": "SimpleRef",
+        "name": "lineStartIndex"
+      },
+      {
+        "path": "feature/mail/account/fake/src/commonMain/kotlin/net/thunderbird/feature/mail/account/fake/FakeAccountManager.kt",
+        "line": 27,
+        "col": 37,
+        "kind": "TypeRef",
+        "name": "AccountId"
+      },
+      {
+        "path": "legacy/core/src/main/java/com/fsck/k9/notification/NotificationActionIntents.kt",
+        "line": 45,
+        "col": 68,
+        "kind": "MemberCall",
+        "name": "toString"
+      },
+      {
+        "path": "mail/common/src/main/java/com/fsck/k9/mail/filter/SignSafeOutputStream.java",
+        "line": 84,
+        "col": 31,
+        "kind": "TypeRef",
+        "name": "IOException"
+      },
+      {
+        "path": "legacy/core/src/main/java/com/fsck/k9/mailstore/SaveMessageDataCreator.kt",
+        "line": 43,
+        "col": 23,
+        "kind": "SimpleRef",
+        "name": "date"
+      },
+      {
+        "path": "legacy/ui/legacy/src/main/java/com/fsck/k9/activity/MessageCompose.java",
+        "line": 347,
+        "col": 57,
+        "kind": "MemberCall",
+        "name": "getMessageComposeThemeResourceId"
+      },
+      {
+        "path": "mail/common/src/test/java/com/fsck/k9/mail/filter/PeekableInputStreamTest.kt",
+        "line": 170,
+        "col": 8,
+        "kind": "Call",
+        "name": "assertThat"
+      },
+      {
+        "path": "feature/debug-settings/src/main/kotlin/net/thunderbird/feature/debug/settings/ui/SecretDebugSettingsScreen.kt",
+        "line": 67,
+        "col": 49,
+        "kind": "MemberAccess",
+        "name": "Notification"
+      },
+      {
+        "path": "feature/account/avatar/impl/src/main/kotlin/net/thunderbird/feature/account/avatar/ui/AvatarMonogram.kt",
+        "line": 19,
+        "col": 11,
+        "kind": "TypeRef",
+        "name": "Color"
+      },
+      {
+        "path": "plugins/openpgp-api-lib/openpgp-api/src/main/java/org/openintents/openpgp/util/OpenPgpApi.java",
+        "line": 530,
+        "col": 12,
+        "kind": "SimpleRef",
+        "name": "writeSidePfd"
+      },
+      {
+        "path": "feature/account/server/settings/src/main/kotlin/net/thunderbird/feature/account/server/settings/ui/outgoing/content/OutgoingFormItems.kt",
+        "line": 87,
+        "col": 53,
+        "kind": "MemberCall",
+        "name": "toResourceString"
+      },
+      {
+        "path": "feature/search/impl-legacy/src/commonMain/kotlin/net/thunderbird/feature/search/legacy/LocalMessageSearch.kt",
+        "line": 123,
+        "col": 13,
+        "kind": "SimpleRef",
+        "name": "node"
+      },
+      {
+        "path": "feature/funding/googleplay/src/main/kotlin/net/thunderbird/feature/funding/googleplay/ui/contribution/ContributionError.kt",
+        "line": 24,
+        "col": 1,
+        "kind": "AnnotationRef",
+        "name": "Composable"
+      },
+      {
+        "path": "feature/account/settings/impl/src/test/kotlin/net/thunderbird/feature/account/settings/impl/domain/usecase/UpdateReadEmailSettingsTest.kt",
+        "line": 163,
+        "col": 20,
+        "kind": "NamedArg",
+        "name": "name"
+      },
+      {
+        "path": "core/preference/impl/src/commonMain/kotlin/net/thunderbird/core/preference/interaction/DefaultInteractionSettingsPreferenceManager.kt",
+        "line": 53,
+        "col": 12,
+        "kind": "SimpleRef",
+        "name": "InteractionSettingKey"
+      },
+      {
+        "path": "feature/mail/message/list/internal/src/test/kotlin/net/thunderbird/feature/mail/message/list/internal/ui/state/sideeffect/ChangeSortCriteriaSideEffectTest.kt",
+        "line": 89,
+        "col": 12,
+        "kind": "NamedArg",
+        "name": "updateSortCriteria"
+      },
+      {
+        "path": "legacy/common/src/main/java/com/fsck/k9/backends/AndroidAlarmManager.kt",
+        "line": 37,
+        "col": 31,
+        "kind": "MemberAccess",
+        "name": "packageName"
+      },
+      {
+        "path": "feature/notification/impl/src/commonTest/kotlin/net/thunderbird/feature/notification/impl/receiver/DefaultInAppNotificationStreamTest.kt",
+        "line": 21,
+        "col": 51,
+        "kind": "NamedArg",
+        "name": "dispatcher"
+      },
+      {
+        "path": "legacy/core/src/main/java/com/fsck/k9/controller/push/PushController.kt",
+        "line": 245,
+        "col": 12,
+        "kind": "SimpleRef",
+        "name": "alarmPermissionMissing"
+      },
+      {
+        "path": "feature/mail/message/list/internal/src/test/kotlin/net/thunderbird/feature/mail/message/list/internal/domain/usecase/GetSortCriteriaPerAccountTest.kt",
+        "line": 54,
+        "col": 23,
+        "kind": "SimpleRef",
+        "name": "DomainSortType"
+      },
+      {
+        "path": "mail/protocols/imap/src/main/java/com/fsck/k9/mail/store/imap/RealImapFolder.kt",
+        "line": 935,
+        "col": 26,
+        "kind": "MemberCall",
+        "name": "getNumber"
+      },
+      {
+        "path": "build-plugin/plugin/src/main/kotlin/net/thunderbird/gradle/plugin/quality/detekt/DetektPlugin.kt",
+        "line": 29,
+        "col": 12,
+        "kind": "Call",
+        "name": "afterEvaluate"
+      },
+      {
+        "path": "legacy/ui/legacy/src/main/java/com/fsck/k9/activity/AlternateRecipientAdapter.java",
+        "line": 218,
+        "col": 36,
+        "kind": "TypeRef",
+        "name": "Recipient"
+      },
+      {
+        "path": "feature/account/storage/legacy/src/main/kotlin/net/thunderbird/feature/account/storage/legacy/LegacyAccountStorageHandler.kt",
+        "line": 447,
+        "col": 25,
+        "kind": "MemberCall",
+        "name": "add"
+      },
+      {
+        "path": "feature/funding/common/src/main/kotlin/net/thunderbird/feature/funding/common/ui/reminder/FundingReminder.kt",
+        "line": 57,
+        "col": 20,
+        "kind": "SimpleRef",
+        "name": "result"
+      },
+      {
+        "path": "legacy/ui/legacy/src/main/java/com/fsck/k9/view/RecipientSelectView.java",
+        "line": 624,
+        "col": 32,
+        "kind": "MemberAccess",
+        "name": "id"
+      },
+      {
+        "path": "legacy/core/src/test/java/com/fsck/k9/mailstore/MessageViewInfoExtractorTest.java",
+        "line": 564,
+        "col": 42,
+        "kind": "Call",
+        "name": "multipart"
+      },
+      {
+        "path": "mail/protocols/smtp/src/main/java/com/fsck/k9/mail/transport/smtp/SmtpResponse.kt",
+        "line": 50,
+        "col": 12,
+        "kind": "Call",
+        "name": "append"
+      },
+      {
+        "path": "legacy/core/src/test/java/com/fsck/k9/sasl/OAuthBearerTest.kt",
+        "line": 40,
+        "col": 50,
+        "kind": "MemberCall",
+        "name": "isEqualTo"
+      },
+      {
+        "path": "legacy/storage/src/test/java/com/fsck/k9/storage/messages/DeleteMessageOperationsTest.kt",
+        "line": 196,
+        "col": 22,
+        "kind": "SimpleRef",
+        "name": "sqliteDatabase"
+      },
+      {
+        "path": "feature/mail/message/list/internal/src/debug/kotlin/net/thunderbird/feature/mail/message/list/internal/ui/renderer/statepreview/MessageListScreenLoadingMessagesStatePreviewParams.kt",
+        "line": 85,
+        "col": 15,
+        "kind": "TypeRef",
+        "name": "NotificationIconResourceProvider"
+      },
+      {
+        "path": "plugins/openpgp-api-lib/openpgp-api/src/main/java/org/openintents/openpgp/OpenPgpSignatureResult.java",
+        "line": 192,
+        "col": 33,
+        "kind": "SimpleRef",
+        "name": "primaryUserId"
+      },
+      {
+        "path": "legacy/storage/src/main/java/com/fsck/k9/preferences/migration/StorageMigrationTo30.kt",
+        "line": 14,
+        "col": 20,
+        "kind": "TypeRef",
+        "name": "SQLiteDatabase"
+      },
+      {
+        "path": "mail/common/src/main/java/com/fsck/k9/mail/internet/MessageIdParser.kt",
+        "line": 93,
+        "col": 15,
+        "kind": "Call",
+        "name": "peek"
+      },
+      {
+        "path": "feature/navigation/drawer/dropdown/src/main/kotlin/net/thunderbird/feature/navigation/drawer/dropdown/ui/account/CalculateAccountColorRoles.kt",
+        "line": 21,
+        "col": 18,
+        "kind": "SimpleRef",
+        "name": "LocalContext"
+      },
+      {
+        "path": "legacy/core/src/main/java/com/fsck/k9/preferences/SettingsExporter.kt",
+        "line": 181,
+        "col": 23,
+        "kind": "MemberCall",
+        "name": "endTag"
+      },
+      {
+        "path": "legacy/storage/src/main/java/com/fsck/k9/storage/migrations/MigrationTo64.kt",
+        "line": 5,
+        "col": 5,
+        "kind": "AnnotationRef",
+        "name": "JvmStatic"
+      },
+      {
+        "path": "benchmarks/src/main/kotlin/net/thunderbird/benchmarks/common/BaseStartupBenchmarks.kt",
+        "line": 74,
+        "col": 26,
+        "kind": "SimpleRef",
+        "name": "StartupMode"
+      },
+      {
+        "path": "legacy/storage/src/test/java/com/fsck/k9/storage/messages/UpdateFolderOperationsTest.kt",
+        "line": 131,
+        "col": 68,
+        "kind": "NamedArg",
+        "name": "moreMessages"
+      },
+      {
+        "path": "legacy/core/src/main/java/com/fsck/k9/preferences/Settings.java",
+        "line": 419,
+        "col": 34,
+        "kind": "TypeRef",
+        "name": "String"
+      },
+      {
+        "path": "legacy/ui/legacy/src/main/java/com/fsck/k9/ui/messagelist/debug/AuthDebugActions.kt",
+        "line": 34,
+        "col": 24,
+        "kind": "SimpleRef",
+        "name": "accountManager"
+      },
+      {
+        "path": "core/featureflag/src/commonTest/kotlin/net/thunderbird/core/featureflag/provider/RuntimeDebugOverrideFeatureFlagProviderTest.kt",
+        "line": 64,
+        "col": 20,
+        "kind": "NamedArg",
+        "name": "overrides"
+      },
+      {
+        "path": "legacy/core/src/test/java/com/fsck/k9/notification/AccountNotificationIdRegistryTest.kt",
+        "line": 111,
+        "col": 19,
+        "kind": "SimpleRef",
+        "name": "firstAccountIds"
+      },
+      {
+        "path": "legacy/core/src/main/java/com/fsck/k9/mailstore/MessageRepository.kt",
+        "line": 47,
+        "col": 60,
+        "kind": "TypeRef",
+        "name": "MessageDate"
+      },
+      {
+        "path": "build-plugin/plugin/src/test/kotlin/net/thunderbird/gradle/plugin/featureflag/FeatureFlagRootPluginTest.kt",
+        "line": 31,
+        "col": 26,
+        "kind": "Call",
+        "name": "rootProject"
+      },
+      {
+        "path": "feature/account/server/settings/src/main/kotlin/net/thunderbird/feature/account/server/settings/ui/outgoing/OutgoingServerSettingsViewModel.kt",
+        "line": 76,
+        "col": 23,
+        "kind": "Call",
+        "name": "listOf"
+      },
+      {
+        "path": "legacy/ui/legacy/src/main/java/com/fsck/k9/ui/crypto/MessageCryptoHelper.java",
+        "line": 662,
+        "col": 53,
+        "kind": "MemberAccess",
+        "name": "PGP_SIGNED"
+      },
+      {
+        "path": "feature/changelog/internal/src/main/kotlin/net/thunderbird/feature/changelog/internal/ChangelogProvider.kt",
+        "line": 45,
+        "col": 22,
+        "kind": "MemberCall",
+        "name": "onFailure"
+      },
+      {
+        "path": "legacy/ui/legacy/src/main/java/com/fsck/k9/activity/compose/SaveMessageTask.java",
+        "line": 32,
+        "col": 14,
+        "kind": "TypeRef",
+        "name": "Void"
+      },
+      {
+        "path": "legacy/storage/src/test/java/com/fsck/k9/storage/messages/ThreadMessageOperationsTest.kt",
+        "line": 56,
+        "col": 37,
+        "kind": "MemberCall",
+        "name": "readThreads"
+      },
+      {
+        "path": "legacy/ui/legacy/src/main/java/com/fsck/k9/activity/compose/RecipientMvpView.kt",
+        "line": 273,
+        "col": 42,
+        "kind": "TypeRef",
+        "name": "Boolean"
+      },
+      {
+        "path": "components/ui/bolt/src/commonTest/kotlin/net/thunderbird/components/ui/bolt/molecule/swipe/SwipeableRowTest.kt",
+        "line": 229,
+        "col": 28,
+        "kind": "Call",
+        "name": "onNodeWithTag"
+      },
+      {
+        "path": "feature/account/storage/legacy/src/main/kotlin/net/thunderbird/feature/account/storage/legacy/LegacyAccountStorageHandler.kt",
+        "line": 201,
+        "col": 12,
+        "kind": "NamedArg",
+        "name": "sortAscending"
+      },
+      {
+        "path": "core/ui/setting/impl-dialog/src/test/kotlin/net/thunderbird/core/ui/setting/dialog/ui/components/dialog/value/TextDialogViewTest.kt",
+        "line": 79,
+        "col": 12,
+        "kind": "NamedArg",
+        "name": "title"
+      },
+      {
+        "path": "feature/thundermail/internal/src/main/kotlin/net/thunderbird/feature/thundermail/internal/common/FeatureThundermailCommonDiModule.kt",
+        "line": 20,
+        "col": 34,
+        "kind": "TypeRef",
+        "name": "ViewModel"
+      },
+      {
+        "path": "legacy/ui/legacy/src/main/java/com/fsck/k9/ui/crypto/MessageCryptoHelper.java",
+        "line": 408,
+        "col": 43,
+        "kind": "SimpleRef",
+        "name": "dataSource"
+      },
+      {
+        "path": "feature/notification/testing/src/commonMain/kotlin/net/thunderbird/feature/notification/testing/fake/FakeNotificationManager.kt",
+        "line": 22,
+        "col": 39,
+        "kind": "TypeRef",
+        "name": "Notification"
+      },
+      {
+        "path": "feature/settings/import/src/main/kotlin/app/k9mail/feature/settings/import/ui/PasswordPromptDialogFragment.kt",
+        "line": 30,
+        "col": 36,
+        "kind": "MemberCall",
+        "name": "getString"
+      },
+      {
+        "path": "mail/common/src/main/java/com/fsck/k9/mail/internet/DecoderUtil.kt",
+        "line": 144,
+        "col": 19,
+        "kind": "SimpleRef",
+        "name": "encoding"
+      },
+      {
+        "path": "backend/imap/src/main/java/com/fsck/k9/backend/imap/ImapSync.kt",
+        "line": 653,
+        "col": 32,
+        "kind": "Call",
+        "name": "mutableListOf"
+      },
+      {
+        "path": "components/ui/bolt/src/commonMain/kotlin/net/thunderbird/components/ui/bolt/atom/tab/TabPrimary.kt",
+        "line": 164,
+        "col": 21,
+        "kind": "SimpleRef",
+        "name": "badgeCount"
+      },
+      {
+        "path": "feature/mail/message/reader/impl/src/commonMain/kotlin/net/thunderbird/feature/mail/message/reader/impl/css/factory/DefaultPlainTextMessagePreElementCssStyleProviderFactory.kt",
+        "line": 11,
+        "col": 15,
+        "kind": "Call",
+        "name": "DefaultPlainTextMessagePreElementCssStyleProvider"
+      },
+      {
+        "path": "feature/funding/common/src/main/kotlin/net/thunderbird/feature/funding/common/ui/reminder/FundingReminder.kt",
+        "line": 53,
+        "col": 34,
+        "kind": "MemberCall",
+        "name": "setFragmentResultListener"
+      },
+      {
+        "path": "legacy/core/src/main/java/com/fsck/k9/message/quote/TextQuoteCreator.kt",
+        "line": 79,
+        "col": 16,
+        "kind": "Call",
+        "name": "append"
+      },
+      {
+        "path": "legacy/ui/legacy/src/main/java/com/fsck/k9/ui/messagelist/LegacyMessageListFragment.kt",
+        "line": 269,
+        "col": 35,
+        "kind": "TypeRef",
+        "name": "Boolean"
+      },
+      {
+        "path": "feature/mail/message/list/internal/src/debug/kotlin/net/thunderbird/feature/mail/message/list/internal/ui/dialog/SetupArchiveFolderDialogPreview.kt",
+        "line": 41,
+        "col": 4,
+        "kind": "Call",
+        "name": "ThunderbirdBoltTheme"
+      },
+      {
+        "path": "core/ui/contract/src/commonTest/kotlin/net/thunderbird/core/ui/contract/mvi/BaseViewModelTest.kt",
+        "line": 104,
+        "col": 8,
+        "kind": "SimpleRef",
+        "name": "testSubject"
+      },
+      {
+        "path": "app-common/src/test/kotlin/net/thunderbird/app/common/account/data/DefaultLegacyAccountManagerTest.kt",
+        "line": 251,
+        "col": 31,
+        "kind": "MemberCall",
+        "name": "findById"
+      },
+      {
+        "path": "feature/navigation/drawer/dropdown/src/test/kotlin/net/thunderbird/feature/navigation/drawer/dropdown/ui/common/DisplayAccountUtilsTest.kt",
+        "line": 57,
+        "col": 19,
+        "kind": "SimpleRef",
+        "name": "avatar"
+      },
+      {
+        "path": "legacy/ui/legacy/src/main/java/com/fsck/k9/ui/managefolders/ManageFoldersFragment.kt",
+        "line": 103,
+        "col": 49,
+        "kind": "TypeRef",
+        "name": "List"
+      },
+      {
+        "path": "app-common/src/main/kotlin/net/thunderbird/app/common/feature/mail/message/mapper/LegacyToDomainMessageMapper.kt",
+        "line": 217,
+        "col": 32,
+        "kind": "SimpleRef",
+        "name": "contentId"
+      },
+      {
+        "path": "app-common/src/main/kotlin/net/thunderbird/app/common/feature/mail/message/mapper/LegacyToDomainMessageMapper.kt",
+        "line": 143,
+        "col": 79,
+        "kind": "SimpleRef",
+        "name": "it"
+      },
+      {
+        "path": "mail/protocols/smtp/src/test/java/com/fsck/k9/mail/transport/smtp/SmtpResponseParserTest.kt",
+        "line": 479,
+        "col": 5,
+        "kind": "AnnotationRef",
+        "name": "Test"
+      },
+      {
+        "path": "feature/mail/message/list/api/src/debug/kotlin/net/thunderbird/feature/mail/message/list/ui/component/organism/UnreadMessageItemPreview.kt",
+        "line": 278,
+        "col": 16,
+        "kind": "NamedArg",
+        "name": "threadCount"
+      },
+      {
+        "path": "legacy/core/src/main/java/com/fsck/k9/message/MessageBuilder.java",
+        "line": 393,
+        "col": 37,
+        "kind": "TypeRef",
+        "name": "Address"
+      },
+      {
+        "path": "app-common/src/test/kotlin/net/thunderbird/app/common/account/DefaultAccountDefaultsProviderTest.kt",
+        "line": 177,
+        "col": 17,
+        "kind": "Call",
+        "name": "getBoolean"
+      },
+      {
+        "path": "feature/notification/api/src/commonTest/kotlin/net/thunderbird/feature/notification/api/ui/host/InAppNotificationHostStateHolderTest.kt",
+        "line": 947,
+        "col": 22,
+        "kind": "Call",
+        "name": "setOf"
+      },
+      {
+        "path": "legacy/ui/legacy/src/main/java/com/fsck/k9/ui/choosefolder/ChooseFolderActivity.kt",
+        "line": 248,
+        "col": 9,
+        "kind": "AnnotationRef",
+        "name": "JvmStatic"
+      },
+      {
+        "path": "legacy/core/src/main/java/com/fsck/k9/crypto/MessageCryptoStructureDetector.java",
+        "line": 112,
+        "col": 23,
+        "kind": "TypeRef",
+        "name": "Part"
+      },
+      {
+        "path": "build-plugin/plugin/src/test/kotlin/net/thunderbird/gradle/plugin/featureflag/validator/CatalogValidatorTest.kt",
+        "line": 98,
+        "col": 12,
+        "kind": "NamedArg",
+        "name": "message"
+      },
+      {
+        "path": "legacy/core/src/test/java/com/fsck/k9/mailstore/DefaultSpecialFolderUpdaterTest.kt",
+        "line": 66,
+        "col": 72,
+        "kind": "MemberAccess",
+        "name": "DRAFTS"
+      },
+      {
+        "path": "feature/notification/api/src/jvmTest/java/net/thunderbird/feature/notification/api/sender/compat/NotificationSenderCompatJavaTest.java",
+        "line": 87,
+        "col": 54,
+        "kind": "AnnotationRef",
+        "name": "NotNull"
+      },
+      {
+        "path": "feature/mail/message/list/internal/src/debug/kotlin/net/thunderbird/feature/mail/message/list/internal/ui/renderer/statepreview/MessageListScreenSearchingMessagesStatePreviewParams.kt",
+        "line": 69,
+        "col": 22,
+        "kind": "SimpleRef",
+        "name": "MessageListScreenSearchingMessagesStatePreviewParamsProvider"
+      },
+      {
+        "path": "components/ui/bolt/src/commonMain/kotlin/net/thunderbird/components/ui/bolt/atom/icon/outlined/OutlinedReplayAll.kt",
+        "line": 37,
+        "col": 12,
+        "kind": "Call",
+        "name": "lineToRelative"
+      },
+      {
+        "path": "mail/protocols/smtp/src/test/java/com/fsck/k9/mail/transport/smtp/SmtpTransportTest.kt",
+        "line": 788,
+        "col": 22,
+        "kind": "Call",
+        "name": "createDefaultMessage"
+      },
+      {
+        "path": "legacy/ui/legacy/src/main/java/com/fsck/k9/activity/MessageHomeActivity.kt",
+        "line": 1323,
+        "col": 61,
+        "kind": "MemberAccess",
+        "name": "messageViewPostMarkAsUnreadNavigation"
+      },
+      {
+        "path": "ui-utils/linear-layout-manager/src/main/java/app/k9mail/ui/utils/linearlayoutmanager/LinearLayoutManager.java",
+        "line": 1456,
+        "col": 17,
+        "kind": "SimpleRef",
+        "name": "layoutChunkResult"
+      },
+      {
+        "path": "legacy/ui/legacy/src/main/java/com/fsck/k9/ui/settings/AboutFragment.kt",
+        "line": 266,
+        "col": 22,
+        "kind": "Call",
+        "name": "painterResource"
+      },
+      {
+        "path": "core/featureflag/src/commonMain/kotlin/net/thunderbird/core/featureflag/serialization/FlagRegistryOverrideSerializer.kt",
+        "line": 28,
+        "col": 48,
+        "kind": "TypeRef",
+        "name": "FlagRegistryOverride"
+      },
+      {
+        "path": "legacy/storage/src/test/java/com/fsck/k9/storage/migrations/MigrationTo87Test.kt",
+        "line": 95,
+        "col": 39,
+        "kind": "NamedArg",
+        "name": "name"
+      },
+      {
+        "path": "feature/account/server/validation/src/main/kotlin/app/k9mail/feature/account/server/validation/ui/ServerValidationStringMapper.kt",
+        "line": 39,
+        "col": 33,
+        "kind": "MemberAccess",
+        "name": "string"
+      },
+      {
+        "path": "legacy/core/src/test/java/com/fsck/k9/preferences/upgrader/ServerSettingsUpgraderTo92Test.kt",
+        "line": 22,
+        "col": 8,
+        "kind": "SimpleRef",
+        "name": "upgrader"
+      },
+      {
+        "path": "core/featureflag/src/commonMain/kotlin/net/thunderbird/core/featureflag/ui/component/molecule/FeatureFlagItem.kt",
+        "line": 78,
+        "col": 75,
+        "kind": "SimpleRef",
+        "name": "description"
+      },
+      {
+        "path": "core/preference/impl/src/commonTest/kotlin/net/thunderbird/core/preference/DefaultPreferenceChangeBrokerTest.kt",
+        "line": 81,
+        "col": 8,
+        "kind": "SimpleRef",
+        "name": "broker"
+      },
+      {
+        "path": "mail/common/src/main/java/com/fsck/k9/mail/filter/Base64.java",
+        "line": 242,
+        "col": 31,
+        "kind": "SimpleRef",
+        "name": "lineSeparator"
+      },
+      {
+        "path": "feature/account/settings/impl/src/test/kotlin/net/thunderbird/feature/account/settings/impl/domain/usecase/UpdateSendingMailSettingsTest.kt",
+        "line": 35,
+        "col": 12,
+        "kind": "NamedArg",
+        "name": "id"
+      },
+      {
+        "path": "legacy/ui/legacy/src/main/java/com/fsck/k9/ui/settings/account/NotificationSoundPreference.kt",
+        "line": 28,
+        "col": 45,
+        "kind": "SimpleRef",
+        "name": "defStyleRes"
+      },
+      {
+        "path": "components/ui/bolt/src/commonMain/kotlin/net/thunderbird/components/ui/bolt/organism/banner/inline/BannerInlineNotificationCard.kt",
+        "line": 376,
+        "col": 20,
+        "kind": "NamedArg",
+        "name": "horizontal"
+      },
+      {
+        "path": "feature/account/server/validation/src/test/kotlin/app/k9mail/feature/account/server/validation/ui/BaseServerValidationViewModelTest.kt",
+        "line": 132,
+        "col": 27,
+        "kind": "SimpleRef",
+        "name": "loadingState"
+      },
+      {
+        "path": "feature/funding/googleplay/src/main/kotlin/net/thunderbird/feature/funding/googleplay/data/remote/bilingclient/BillingClient.kt",
+        "line": 94,
+        "col": 29,
+        "kind": "Call",
+        "name": "ContributionId"
+      },
+      {
+        "path": "legacy/core/src/test/java/com/fsck/k9/notification/SingleMessageNotificationDataCreatorTest.kt",
+        "line": 320,
+        "col": 18,
+        "kind": "MemberCall",
+        "name": "update"
+      },
+      {
+        "path": "legacy/ui/legacy/src/main/java/com/fsck/k9/ui/messageview/MessageContainerView.kt",
+        "line": 376,
+        "col": 13,
+        "kind": "MemberCall",
+        "name": "add"
+      },
+      {
+        "path": "feature/account/setup/src/test/kotlin/app/k9mail/feature/account/setup/domain/usecase/ValidateEmailAddressTest.kt",
+        "line": 72,
+        "col": 52,
+        "kind": "TypeRef",
+        "name": "NotAllowed"
+      },
+      {
+        "path": "feature/account/storage/legacy/src/test/kotlin/net/thunderbird/feature/account/storage/legacy/LegacyAccountStorageHandlerTest.kt",
+        "line": 45,
+        "col": 8,
+        "kind": "NamedArg",
+        "name": "profileDtoStorageHandler"
+      },
+      {
+        "path": "feature/navigation/drawer/dropdown/src/main/kotlin/net/thunderbird/feature/navigation/drawer/dropdown/ui/DrawerViewModel.kt",
+        "line": 236,
+        "col": 61,
+        "kind": "MemberAccess",
+        "name": "hasAutoExpandFolder"
+      },
+      {
+        "path": "feature/mail/message/list/api/src/main/kotlin/net/thunderbird/feature/mail/message/list/ui/component/molecule/MessageItemAvatarCircle.kt",
+        "line": 53,
+        "col": 42,
+        "kind": "SimpleRef",
+        "name": "colors"
+      },
+      {
+        "path": "components/ui/catalog/src/main/kotlin/net/thunderbird/components/ui/catalog/ui/page/organism/items/AppBarItems.kt",
+        "line": 61,
+        "col": 16,
+        "kind": "NamedArg",
+        "name": "onBackClick"
+      },
+      {
+        "path": "legacy/ui/legacy/src/main/java/com/fsck/k9/ui/messageview/RecipientLayoutCreator.kt",
+        "line": 92,
+        "col": 12,
+        "kind": "SimpleRef",
+        "name": "totalWidth"
+      },
+      {
+        "path": "components/ui/bolt/src/commonMain/kotlin/net/thunderbird/components/ui/bolt/atom/icon/outlined/OutlinedFingerprintIcon.kt",
+        "line": 472,
+        "col": 16,
+        "kind": "NamedArg",
+        "name": "y1"
+      },
+      {
+        "path": "legacy/ui/legacy/src/test/java/com/fsck/k9/ui/messageview/SaveAttachmentMimeTypeTest.kt",
+        "line": 40,
+        "col": 19,
+        "kind": "SimpleRef",
+        "name": "result"
+      },
+      {
+        "path": "library/token-auto-complete/src/main/java/com/tokenautocomplete/TokenCompleteTextView.java",
+        "line": 494,
+        "col": 42,
+        "kind": "MemberCall",
+        "name": "onCreateInputConnection"
+      },
+      {
+        "path": "mail/protocols/imap/src/test/java/com/fsck/k9/mail/store/imap/NamespaceResponseTest.java",
+        "line": 23,
+        "col": 8,
+        "kind": "Call",
+        "name": "assertEquals"
+      },
+      {
+        "path": "feature/notification/api/src/commonMain/kotlin/net/thunderbird/feature/notification/api/ui/host/InAppNotificationHostStateHolder.kt",
+        "line": 76,
+        "col": 20,
+        "kind": "MemberCall",
+        "name": "transformIfDifferent"
+      },
+      {
+        "path": "components/ui/bolt/src/commonMain/kotlin/net/thunderbird/components/ui/bolt/atom/card/CardOutlined.kt",
+        "line": 40,
+        "col": 28,
+        "kind": "MemberCall",
+        "name": "toMaterial3CardColors"
+      },
+      {
+        "path": "components/ui/bolt/src/commonMain/kotlin/net/thunderbird/components/ui/bolt/organism/SubtitleTopAppBar.kt",
+        "line": 37,
+        "col": 25,
+        "kind": "SimpleRef",
+        "name": "Modifier"
+      },
+      {
+        "path": "legacy/ui/legacy/src/main/java/com/fsck/k9/activity/MessageHomeActivity.kt",
+        "line": 1198,
+        "col": 39,
+        "kind": "MemberAccess",
+        "name": "backStackEntryCount"
+      },
+      {
+        "path": "feature/mail/message/list/internal/src/test/kotlin/net/thunderbird/feature/mail/message/list/internal/ui/state/sideeffect/ui/SetMessageActiveSideEffectTest.kt",
+        "line": 64,
+        "col": 54,
+        "kind": "SimpleRef",
+        "name": "message"
+      },
+      {
+        "path": "core/common/src/commonTest/kotlin/net/thunderbird/core/common/cache/ExpiringCacheTest.kt",
+        "line": 50,
+        "col": 20,
+        "kind": "SimpleRef",
+        "name": "KEY"
+      },
+      {
+        "path": "components/ui/bolt/src/commonMain/kotlin/net/thunderbird/components/ui/bolt/atom/icon/outlined/OutlinedWorkIcon.kt",
+        "line": 91,
+        "col": 38,
+        "kind": "NamedArg",
+        "name": "dy"
+      },
+      {
+        "path": "mail/protocols/pop3/src/test/java/com/fsck/k9/mail/store/pop3/MockPop3Server.java",
+        "line": 299,
+        "col": 16,
+        "kind": "SimpleRef",
+        "name": "waitForConnectionClosed"
+      },
+      {
+        "path": "legacy/core/src/main/java/com/fsck/k9/message/extractors/PreviewTextExtractor.kt",
+        "line": 67,
+        "col": 44,
+        "kind": "SimpleRef",
+        "name": "strippedText"
+      },
+      {
+        "path": "feature/mail/message/list/internal/src/main/kotlin/net/thunderbird/feature/mail/message/list/internal/ui/component/template/MessageList.kt",
+        "line": 100,
+        "col": 1,
+        "kind": "AnnotationRef",
+        "name": "Composable"
+      },
+      {
+        "path": "feature/notification/api/src/commonTest/kotlin/net/thunderbird/feature/notification/api/ui/host/InAppNotificationHostStateHolderTest.kt",
+        "line": 850,
+        "col": 12,
+        "kind": "NamedArg",
+        "name": "inAppNotificationStyle"
+      },
+      {
+        "path": "build-plugin/plugin/src/main/kotlin/net/thunderbird/gradle/plugin/app/badging/GenerateBadgingTask.kt",
+        "line": 36,
+        "col": 12,
+        "kind": "Call",
+        "name": "commandLine"
+      },
+      {
+        "path": "mail/common/src/main/java/com/fsck/k9/mail/internet/Headers.kt",
+        "line": 26,
+        "col": 40,
+        "kind": "TypeRef",
+        "name": "String"
+      },
+      {
+        "path": "mail/protocols/smtp/src/main/java/com/fsck/k9/mail/transport/smtp/SmtpTransport.kt",
+        "line": 731,
+        "col": 78,
+        "kind": "TypeRef",
+        "name": "String"
+      },
+      {
+        "path": "feature/account/settings/impl/src/main/kotlin/net/thunderbird/feature/account/settings/impl/ui/general/GeneralSettingsBuilder.kt",
+        "line": 279,
+        "col": 32,
+        "kind": "SimpleRef",
+        "name": "Event"
+      },
+      {
+        "path": "legacy/ui/legacy/src/main/java/com/fsck/k9/ui/messagelist/MessageListFragment.kt",
+        "line": 1428,
+        "col": 38,
+        "kind": "TypeRef",
+        "name": "MessageReference"
+      },
+      {
+        "path": "ui-utils/item-touch-helper/src/main/java/app/k9mail/ui/utils/itemtouchhelper/ItemTouchHelper.java",
+        "line": 1200,
+        "col": 50,
+        "kind": "SimpleRef",
+        "name": "LEFT"
+      },
+      {
+        "path": "feature/notification/api/src/androidHostTest/kotlin/net/thunderbird/feature/notification/api/ui/BannerGlobalNotificationHostTest.kt",
+        "line": 262,
+        "col": 13,
+        "kind": "MemberCall",
+        "name": "onChildren"
+      },
+      {
+        "path": "ui-utils/linear-layout-manager/src/main/java/app/k9mail/ui/utils/linearlayoutmanager/LinearLayoutManager.java",
+        "line": 1818,
+        "col": 70,
+        "kind": "SimpleRef",
+        "name": "child"
+      },
+      {
+        "path": "core/configstore/api/src/commonTest/kotlin/net/thunderbird/core/configstore/TestConfigDefinition.kt",
+        "line": 7,
+        "col": 93,
+        "kind": "TypeRef",
+        "name": "ConfigMigrationResult"
+      },
+      {
+        "path": "legacy/core/src/main/java/com/fsck/k9/controller/MessagingControllerWrapper.kt",
+        "line": 83,
+        "col": 18,
+        "kind": "TypeRef",
+        "name": "List"
+      },
+      {
+        "path": "legacy/common/src/main/java/com/fsck/k9/backends/RealOAuth2TokenProvider.kt",
+        "line": 70,
+        "col": 16,
+        "kind": "SimpleRef",
+        "name": "authService"
+      },
+      {
+        "path": "feature/mail/message/list/internal/src/test/kotlin/net/thunderbird/feature/mail/message/list/internal/domain/usecase/BuildSwipeActionsTest.kt",
+        "line": 163,
+        "col": 27,
+        "kind": "MemberCall",
+        "name": "to"
+      },
+      {
+        "path": "mail/protocols/smtp/src/test/java/com/fsck/k9/mail/transport/smtp/SmtpResponseParserTest.kt",
+        "line": 216,
+        "col": 26,
+        "kind": "MemberAccess",
+        "name": "logEntries"
+      },
+      {
+        "path": "legacy/ui/legacy/src/main/java/com/fsck/k9/view/ToolableViewAnimator.java",
+        "line": 70,
+        "col": 12,
+        "kind": "Call",
+        "name": "isInEditMode"
+      },
+      {
+        "path": "components/ui/catalog/src/main/kotlin/net/thunderbird/components/ui/catalog/ui/page/molecule/items/SwipeableRowItems.kt",
+        "line": 108,
+        "col": 16,
+        "kind": "NamedArg",
+        "name": "threshold"
+      },
+      {
+        "path": "feature/mail/message/list/api/src/debug/kotlin/net/thunderbird/feature/mail/message/list/ui/component/organism/MessageItemPreview.kt",
+        "line": 220,
+        "col": 49,
+        "kind": "MemberAccess",
+        "name": "defaultContentPadding"
+      },
+      {
+        "path": "ui-utils/linear-layout-manager/src/main/java/app/k9mail/ui/utils/linearlayoutmanager/LinearLayoutManager.java",
+        "line": 1548,
+        "col": 12,
+        "kind": "SimpleRef",
+        "name": "result"
+      },
+      {
+        "path": "feature/notification/api/src/commonTest/kotlin/net/thunderbird/feature/notification/api/ui/style/SystemNotificationStyleTest.kt",
+        "line": 27,
+        "col": 22,
+        "kind": "SimpleRef",
+        "name": "title"
+      },
+      {
+        "path": "mail/common/src/test/java/com/fsck/k9/mail/internet/MimeHeaderEncoderTest.kt",
+        "line": 42,
+        "col": 19,
+        "kind": "SimpleRef",
+        "name": "result"
+      },
+      {
+        "path": "legacy/ui/legacy/src/main/java/com/fsck/k9/ui/settings/account/OpenPgpAppSelectDialog.java",
+        "line": 245,
+        "col": 12,
+        "kind": "SimpleRef",
+        "name": "builder"
+      },
+      {
+        "path": "components/ui/bolt/src/commonMain/kotlin/net/thunderbird/components/ui/bolt/molecule/ContentLoadingErrorView.kt",
+        "line": 74,
+        "col": 28,
+        "kind": "TypeRef",
+        "name": "Boolean"
+      },
+      {
+        "path": "feature/mail/message/list/internal/src/test/kotlin/net/thunderbird/feature/mail/message/list/internal/ui/state/machine/BaseMessageListStateMachineTest.kt",
+        "line": 196,
+        "col": 8,
+        "kind": "NamedArg",
+        "name": "starred"
+      },
+      {
+        "path": "feature/account/setup/src/test/kotlin/app/k9mail/feature/account/setup/FeatureAccountSetupDiModuleTest.kt",
+        "line": 45,
+        "col": 39,
+        "kind": "MemberAccess",
+        "name": "State"
+      },
+      {
+        "path": "components/ui/bolt/src/commonMain/kotlin/net/thunderbird/components/ui/bolt/organism/BasicDialog.kt",
+        "line": 244,
+        "col": 33,
+        "kind": "MemberCall",
+        "name": "background"
+      },
+      {
+        "path": "legacy/ui/legacy/src/main/java/com/fsck/k9/view/MessageCryptoDisplayStatus.kt",
+        "line": 63,
+        "col": 25,
+        "kind": "MemberAccess",
+        "name": "string"
+      },
+      {
+        "path": "legacy/ui/legacy/src/main/java/com/fsck/k9/ui/settings/account/VibrationDialogFragment.kt",
+        "line": 183,
+        "col": 83,
+        "kind": "TypeRef",
+        "name": "Int"
+      },
+      {
+        "path": "legacy/ui/legacy/src/main/java/com/fsck/k9/ui/compose/QuotedMessagePresenter.java",
+        "line": 164,
+        "col": 27,
+        "kind": "SimpleRef",
+        "name": "BundleCompat"
+      },
+      {
+        "path": "app-common/src/main/kotlin/net/thunderbird/app/common/feature/funding/AppCommonFeatureFundingDiModule.kt",
+        "line": 19,
+        "col": 12,
+        "kind": "NamedArg",
+        "name": "id"
+      },
+      {
+        "path": "components/ui/bolt/src/commonMain/kotlin/net/thunderbird/components/ui/bolt/organism/banner/inline/SuccessBannerInlineNotificationCard.kt",
+        "line": 63,
+        "col": 1,
+        "kind": "AnnotationRef",
+        "name": "Composable"
+      },
+      {
+        "path": "legacy/ui/legacy/src/main/java/com/fsck/k9/activity/compose/MessageActions.kt",
+        "line": 60,
+        "col": 12,
+        "kind": "Call",
+        "name": "putExtra"
+      },
+      {
+        "path": "feature/mail/message/list/internal/src/test/kotlin/net/thunderbird/feature/mail/message/list/internal/ui/state/machine/MessageListStateMachineTest.kt",
+        "line": 354,
+        "col": 21,
+        "kind": "MemberCall",
+        "name": "prop"
+      },
+      {
+        "path": "core/featureflag/src/commonTest/kotlin/net/thunderbird/core/featureflag/provider/BundledCatalogFeatureFlagProviderTest.kt",
+        "line": 182,
+        "col": 46,
+        "kind": "MemberCall",
+        "name": "toFlagRegistry"
+      },
+      {
+        "path": "feature/mail/message/list/internal/src/main/kotlin/net/thunderbird/feature/mail/message/list/internal/ui/state/machine/SetupGlobalState.kt",
+        "line": 19,
+        "col": 13,
+        "kind": "TypeRef",
+        "name": "StateMachineBuilder"
+      },
+      {
+        "path": "mail/common/src/main/java/com/fsck/k9/mail/internet/MimeParameterDecoder.kt",
+        "line": 148,
+        "col": 20,
+        "kind": "SimpleRef",
+        "name": "parameters"
+      },
+      {
+        "path": "legacy/ui/legacy/src/main/java/com/fsck/k9/ui/settings/SettingsListFragment.kt",
+        "line": 45,
+        "col": 109,
+        "kind": "TypeRef",
+        "name": "View"
+      },
+      {
+        "path": "core/common/src/commonMain/kotlin/net/thunderbird/core/common/state/builder/StateMachineBuilder.kt",
+        "line": 122,
+        "col": 8,
+        "kind": "SimpleRef",
+        "name": "initialState"
+      },
+      {
+        "path": "library/pii-safe/compiler-plugin/src/test/kotlin/net/thunderbird/piisafe/compiler/fir/checkers/HasPiiPropagationCheckerTest.kt",
+        "line": 38,
+        "col": 45,
+        "kind": "MemberCall",
+        "name": "first"
+      },
+      {
+        "path": "legacy/storage/src/test/java/com/fsck/k9/storage/messages/SaveMessageOperationsTest.kt",
+        "line": 201,
+        "col": 12,
+        "kind": "Call",
+        "name": "assertThat"
+      },
+      {
+        "path": "legacy/ui/legacy/src/main/java/com/fsck/k9/ui/messageview/RecipientNamesView.kt",
+        "line": 56,
+        "col": 21,
+        "kind": "MemberAccess",
+        "name": "text"
+      },
+      {
+        "path": "feature/account/settings/impl/src/main/kotlin/net/thunderbird/feature/account/settings/impl/ui/fetchingMail/FetchingMailSettingsViewModel.kt",
+        "line": 25,
+        "col": 44,
+        "kind": "TypeRef",
+        "name": "UseCase"
+      },
+      {
+        "path": "feature/funding/googleplay/src/test/kotlin/net/thunderbird/feature/funding/googleplay/ui/reminder/FragmentLifecycleObserverRecreateTest.kt",
+        "line": 28,
+        "col": 16,
+        "kind": "SimpleRef",
+        "name": "dialogShown"
+      },
+      {
+        "path": "feature/account/settings/impl/src/test/kotlin/net/thunderbird/feature/account/settings/impl/ui/fetchingMail/FetchingMailSettingsViewModelTest.kt",
+        "line": 263,
+        "col": 27,
+        "kind": "Call",
+        "name": "defaultState"
+      },
+      {
+        "path": "legacy/core/src/test/java/com/fsck/k9/notification/SingleMessageNotificationDataCreatorTest.kt",
+        "line": 223,
+        "col": 24,
+        "kind": "SimpleRef",
+        "name": "accountId"
+      },
+      {
+        "path": "feature/account/settings/impl/src/main/kotlin/net/thunderbird/feature/account/settings/impl/ui/fetchingMail/FetchingMailSettingsViewModel.kt",
+        "line": 216,
+        "col": 16,
+        "kind": "SimpleRef",
+        "name": "viewModelScope"
+      },
+      {
+        "path": "feature/account/server/settings/src/test/kotlin/net/thunderbird/feature/account/server/settings/ui/common/ProtectedPasswordInputKtTest.kt",
+        "line": 63,
+        "col": 16,
+        "kind": "NamedArg",
+        "name": "password"
+      },
+      {
+        "path": "components/ui/catalog/src/main/kotlin/net/thunderbird/components/ui/catalog/ui/common/ThemeTopAppBar.kt",
+        "line": 28,
+        "col": 30,
+        "kind": "SimpleRef",
+        "name": "MaterialIcons"
+      },
+      {
+        "path": "mail/protocols/smtp/src/test/java/com/fsck/k9/mail/transport/smtp/SmtpTransportTest.kt",
+        "line": 770,
+        "col": 12,
+        "kind": "Call",
+        "name": "output"
+      },
+      {
+        "path": "legacy/ui/legacy/src/main/java/com/fsck/k9/activity/MessageCompose.java",
+        "line": 1989,
+        "col": 22,
+        "kind": "SimpleRef",
+        "name": "TAG"
+      },
+      {
+        "path": "legacy/core/src/main/java/com/fsck/k9/preferences/SettingsFileParser.kt",
+        "line": 260,
+        "col": 20,
+        "kind": "SimpleRef",
+        "name": "SettingsExporter"
+      },
+      {
+        "path": "legacy/storage/src/main/java/com/fsck/k9/storage/messages/MoveMessageOperations.kt",
+        "line": 22,
+        "col": 14,
+        "kind": "SimpleRef",
+        "name": "TAG"
+      },
+      {
+        "path": "feature/mail/message/list/internal/src/main/kotlin/net/thunderbird/feature/mail/message/list/internal/ui/state/machine/SetupGlobalState.kt",
+        "line": 39,
+        "col": 29,
+        "kind": "MemberCall",
+        "name": "SelectingMessages"
+      },
+      {
+        "path": "legacy/storage/src/main/java/com/fsck/k9/storage/messages/UpdateFolderOperations.kt",
+        "line": 61,
+        "col": 33,
+        "kind": "SimpleRef",
+        "name": "contentValues"
+      },
+      {
+        "path": "feature/notification/impl/src/commonTest/kotlin/net/thunderbird/feature/notification/impl/receiver/DefaultInAppNotificationStreamTest.kt",
+        "line": 59,
+        "col": 12,
+        "kind": "Call",
+        "name": "assertThat"
+      },
+      {
+        "path": "feature/account/common/src/main/kotlin/app/k9mail/feature/account/common/domain/entity/AuthenticationType.kt",
+        "line": 45,
+        "col": 8,
+        "kind": "SimpleRef",
+        "name": "AuthenticationType"
+      },
+      {
+        "path": "core/android/common/src/main/kotlin/net/thunderbird/core/android/common/resources/AndroidResourceManager.kt",
+        "line": 13,
+        "col": 49,
+        "kind": "SimpleRef",
+        "name": "formatArgs"
+      },
+      {
+        "path": "legacy/ui/legacy/src/test/java/com/fsck/k9/message/PgpMessageBuilderTest.kt",
+        "line": 301,
+        "col": 34,
+        "kind": "SimpleRef",
+        "name": "OpenPgpApi"
+      },
+      {
+        "path": "mail/protocols/imap/src/main/java/com/fsck/k9/mail/store/imap/RealImapFolder.kt",
+        "line": 1273,
+        "col": 27,
+        "kind": "TypeRef",
+        "name": "Flag"
+      },
+      {
+        "path": "core/ui/setting/impl-dialog/src/main/kotlin/net/thunderbird/core/ui/setting/dialog/ui/components/dialog/value/ColorDialogView.kt",
+        "line": 47,
+        "col": 18,
+        "kind": "SimpleRef",
+        "name": "BoltTheme"
+      },
+      {
+        "path": "feature/account/storage/legacy/src/test/kotlin/net/thunderbird/feature/account/storage/legacy/LegacyAccountStorageHandlerTest.kt",
+        "line": 248,
+        "col": 5,
+        "kind": "AnnotationRef",
+        "name": "Test"
+      },
+      {
+        "path": "legacy/ui/legacy/src/main/java/com/fsck/k9/activity/AlternateRecipientAdapter.java",
+        "line": 117,
+        "col": 34,
+        "kind": "SimpleRef",
+        "name": "recipient"
+      },
+      {
+        "path": "feature/account/server/settings/src/main/kotlin/net/thunderbird/feature/account/server/settings/ui/outgoing/content/OutgoingFormItems.kt",
+        "line": 79,
+        "col": 12,
+        "kind": "NamedArg",
+        "name": "contentPadding"
+      },
+      {
+        "path": "core/ui/setting/impl-dialog/src/test/kotlin/net/thunderbird/core/ui/setting/dialog/ui/components/dialog/value/TextDialogViewTest.kt",
+        "line": 172,
+        "col": 26,
+        "kind": "SimpleRef",
+        "name": "setting"
+      },
+      {
+        "path": "feature/mail/message/export/impl-eml/src/commonTest/kotlin/net/thunderbird/feature/mail/message/export/eml/EmlMessageExporterTest.kt",
+        "line": 52,
+        "col": 5,
+        "kind": "AnnotationRef",
+        "name": "Test"
+      },
+      {
+        "path": "legacy/core/src/main/java/com/fsck/k9/provider/AttachmentTempFileProvider.java",
+        "line": 195,
+        "col": 35,
+        "kind": "SimpleRef",
+        "name": "Intent"
+      },
+      {
+        "path": "legacy/ui/legacy/src/main/java/com/fsck/k9/activity/compose/RecipientPresenter.kt",
+        "line": 742,
+        "col": 12,
+        "kind": "SimpleRef",
+        "name": "K9"
+      },
+      {
+        "path": "legacy/storage/src/test/java/com/fsck/k9/storage/messages/RetrieveMessageOperationsTest.kt",
+        "line": 197,
+        "col": 43,
+        "kind": "MemberCall",
+        "name": "createMessagePart"
+      },
+      {
+        "path": "legacy/ui/legacy/src/test/java/com/fsck/k9/activity/compose/RecipientPresenterTest.kt",
+        "line": 99,
+        "col": 64,
+        "kind": "MemberAccess",
+        "name": "TO"
+      },
+      {
+        "path": "components/ui/catalog/src/main/kotlin/net/thunderbird/components/ui/catalog/ui/page/molecule/items/TabRowItems.kt",
+        "line": 139,
+        "col": 16,
+        "kind": "NamedArg",
+        "name": "selected"
+      },
+      {
+        "path": "core/common/src/commonTest/kotlin/net/thunderbird/core/common/state/builder/StateMachineBuilderKtTest.kt",
+        "line": 151,
+        "col": 8,
+        "kind": "SimpleRef",
+        "name": "exception"
+      },
+      {
+        "path": "components/ui/bolt/src/commonMain/kotlin/net/thunderbird/components/ui/bolt/atom/icon/outlined/OutlinedDownloadIcon.kt",
+        "line": 44,
+        "col": 27,
+        "kind": "NamedArg",
+        "name": "dx"
+      },
+      {
+        "path": "legacy/ui/base/src/main/java/com/fsck/k9/ui/base/BaseActivity.kt",
+        "line": 70,
+        "col": 12,
+        "kind": "SimpleRef",
+        "name": "window"
+      },
+      {
+        "path": "app-common/src/main/kotlin/net/thunderbird/app/common/feature/funding/configstore/FundingConfigMigration.kt",
+        "line": 33,
+        "col": 31,
+        "kind": "MemberAccess",
+        "name": "REMINDER_REFERENCE_TIMESTAMP"
+      },
+      {
+        "path": "legacy/core/src/test/java/com/fsck/k9/helper/MessageHelperTest.kt",
+        "line": 228,
+        "col": 58,
+        "kind": "MemberAccess",
+        "name": "contactNameColor"
+      },
+      {
+        "path": "feature/navigation/drawer/dropdown/src/debug/kotlin/net/thunderbird/feature/navigation/drawer/dropdown/ui/DrawerContentPreview.kt",
+        "line": 238,
+        "col": 22,
+        "kind": "Call",
+        "name": "createAccountList"
+      },
+      {
+        "path": "feature/mail/message/reader/impl/src/androidHostTest/kotlin/net/thunderbird/feature/mail/message/reader/impl/ui/MessageReaderViewModelTest.kt",
+        "line": 89,
+        "col": 22,
+        "kind": "Call",
+        "name": "fakeAttachment"
+      },
+      {
+        "path": "core/featureflag/src/commonTest/kotlin/net/thunderbird/core/featureflag/provider/RemoteCatalogFeatureFlagProviderTest.kt",
+        "line": 36,
+        "col": 30,
+        "kind": "Call",
+        "name": "FakeRemoteCatalogConfigStore"
+      },
+      {
+        "path": "mail/protocols/imap/src/test/java/com/fsck/k9/mail/store/imap/RealImapFolderTest.kt",
+        "line": 134,
+        "col": 8,
+        "kind": "Call",
+        "name": "prepareImapFolderForOpen"
+      },
+      {
+        "path": "mail/common/src/main/java/com/fsck/k9/mail/filter/LineWrapOutputStream.java",
+        "line": 76,
+        "col": 16,
+        "kind": "MemberCall",
+        "name": "write"
+      },
+      {
+        "path": "build-plugin/plugin/src/test/kotlin/net/thunderbird/gradle/plugin/featureflag/validator/CatalogValidatorTest.kt",
+        "line": 250,
+        "col": 8,
+        "kind": "Call",
+        "name": "assertThat"
+      },
+      {
+        "path": "feature/mail/message/list/api/src/main/kotlin/net/thunderbird/feature/mail/message/list/extension/DomainSortTypeToUiSortType.kt",
+        "line": 27,
+        "col": 35,
+        "kind": "SimpleRef",
+        "name": "isAscending"
+      },
+      {
+        "path": "feature/account/edit/src/test/kotlin/app/k9mail/feature/account/edit/domain/usecase/SaveServerSettingsTest.kt",
+        "line": 72,
+        "col": 12,
+        "kind": "NamedArg",
+        "name": "serverSettingsUpdater"
+      }
+    ],
+    "correctness_anchors": [
+      {
+        "path": "legacy/core/src/main/java/com/fsck/k9/notification/PushNotificationManager.kt",
+        "line": 54,
+        "col": 27,
+        "kind": "Call",
+        "name": "createNotification"
+      },
+      {
+        "path": "legacy/core/src/main/java/com/fsck/k9/message/PgpMessageBuilder.java",
+        "line": 20,
+        "col": 29,
+        "kind": "ImportRef",
+        "name": "AutocryptOpenPgpApiInteractor"
+      },
+      {
+        "path": "feature/mail/message/list/api/src/main/kotlin/net/thunderbird/feature/mail/message/list/ui/component/organism/NewMessageItem.kt",
+        "line": 46,
+        "col": 80,
+        "kind": "MemberAccess",
+        "name": "subject"
+      },
+      {
+        "path": "feature/account/settings/impl/src/main/kotlin/net/thunderbird/feature/account/settings/impl/ui/fetchingMail/FetchingMailSettingsBuilder.kt",
+        "line": 108,
+        "col": 8,
+        "kind": "NamedArg",
+        "name": "options"
+      },
+      {
+        "path": "legacy/core/src/main/java/com/fsck/k9/controller/push/AccountPushController.kt",
+        "line": 20,
+        "col": 39,
+        "kind": "TypeRef",
+        "name": "BackendPusherCallback"
+      },
+      {
+        "path": "legacy/core/src/test/java/com/fsck/k9/controller/UnifiedFolderSynchronizerTest.kt",
+        "line": 26,
+        "col": 32,
+        "kind": "SimpleRef",
+        "name": "FolderRole"
+      },
+      {
+        "path": "core/featureflag/src/commonTest/kotlin/net/thunderbird/core/featureflag/serialization/DefaultFeatureFlagCatalogJsonParserTest.kt",
+        "line": 244,
+        "col": 25,
+        "kind": "SimpleRef",
+        "name": "FlagRegistryOverride"
+      },
+      {
+        "path": "backend/imap/src/main/java/net/thunderbird/backend/imap/ImapRemoteFolderCreator.kt",
+        "line": 10,
+        "col": 42,
+        "kind": "ImportRef",
+        "name": "RemoteFolderCreationOutcome"
+      },
+      {
+        "path": "feature/mail/message/reader/impl/src/commonMain/kotlin/net/thunderbird/feature/mail/message/reader/impl/ui/MessageReaderViewModel.kt",
+        "line": 35,
+        "col": 55,
+        "kind": "SimpleRef",
+        "name": "MessageReaderViewContract"
+      },
+      {
+        "path": "legacy/ui/legacy/src/main/java/com/fsck/k9/ui/messagelist/MessageListFragment.kt",
+        "line": 921,
+        "col": 12,
+        "kind": "Call",
+        "name": "showDialog"
+      },
+      {
+        "path": "app-k9mail/src/main/kotlin/app/k9mail/featureflag/FeatureFlagDiModule.kt",
+        "line": 11,
+        "col": 64,
+        "kind": "NamedArg",
+        "name": "thunderbirdFactory"
+      },
+      {
+        "path": "core/featureflag/src/commonMain/kotlin/net/thunderbird/core/featureflag/provider/RuntimeDebugOverrideFeatureFlagProvider.kt",
+        "line": 17,
+        "col": 57,
+        "kind": "ImportRef",
+        "name": "FeatureFlagConfigStore"
+      },
+      {
+        "path": "feature/account/settings/impl/src/test/kotlin/net/thunderbird/feature/account/settings/impl/ui/sendingMail/SendingMailSettingsViewModelTest.kt",
+        "line": 132,
+        "col": 16,
+        "kind": "NamedArg",
+        "name": "authenticationType"
+      },
+      {
+        "path": "legacy/core/src/main/java/com/fsck/k9/mailstore/SpecialLocalFoldersCreator.kt",
+        "line": 26,
+        "col": 8,
+        "kind": "SimpleRef",
+        "name": "outboxFolderManager"
+      },
+      {
+        "path": "core/common/src/commonTest/kotlin/net/thunderbird/core/common/collections/PriorityQueueTests.kt",
+        "line": 156,
+        "col": 20,
+        "kind": "Call",
+        "name": "maxPriorityQueueOf"
+      },
+      {
+        "path": "feature/account/server/settings/src/main/kotlin/net/thunderbird/feature/account/server/settings/ui/incoming/IncomingServerSettingsStateMapper.kt",
+        "line": 28,
+        "col": 59,
+        "kind": "SimpleRef",
+        "name": "type"
+      },
+      {
+        "path": "legacy/ui/legacy/src/main/java/com/fsck/k9/ui/messagelist/MessageListAdapter.kt",
+        "line": 370,
+        "col": 45,
+        "kind": "TypeRef",
+        "name": "MessageListItem"
+      },
+      {
+        "path": "legacy/storage/src/main/java/com/fsck/k9/preferences/K9StorageEditor.java",
+        "line": 16,
+        "col": 47,
+        "kind": "ImportRef",
+        "name": "Storage"
+      },
+      {
+        "path": "legacy/core/src/main/java/com/fsck/k9/preferences/PreferencesDiModule.kt",
+        "line": 49,
+        "col": 12,
+        "kind": "NamedArg",
+        "name": "logger"
+      },
+      {
+        "path": "core/android/account/src/test/kotlin/net/thunderbird/core/android/account/LegacyAccountTest.kt",
+        "line": 47,
+        "col": 33,
+        "kind": "SimpleRef",
+        "name": "AuthType"
+      },
+      {
+        "path": "legacy/ui/legacy/src/main/java/com/fsck/k9/view/MessageHeader.java",
+        "line": 34,
+        "col": 34,
+        "kind": "ImportRef",
+        "name": "MessageHeaderClickListener"
+      },
+      {
+        "path": "mail/common/src/test/java/com/fsck/k9/mail/internet/MimeParameterDecoderTest.kt",
+        "line": 356,
+        "col": 24,
+        "kind": "SimpleRef",
+        "name": "MimeParameterDecoder"
+      },
+      {
+        "path": "mail/protocols/smtp/src/test/java/com/fsck/k9/mail/transport/smtp/SmtpResponseParserTest.kt",
+        "line": 528,
+        "col": 16,
+        "kind": "NamedArg",
+        "name": "message"
+      },
+      {
+        "path": "legacy/ui/legacy/src/main/java/com/fsck/k9/ui/messageview/MessageViewFragment.kt",
+        "line": 957,
+        "col": 12,
+        "kind": "SimpleRef",
+        "name": "fragmentListener"
+      },
+      {
+        "path": "components/ui/bolt/src/commonMain/kotlin/net/thunderbird/components/ui/bolt/molecule/ContentLoadingErrorView.kt",
+        "line": 116,
+        "col": 20,
+        "kind": "SimpleRef",
+        "name": "ContentLoadingErrorState"
+      },
+      {
+        "path": "feature/mail/message/list/internal/src/debug/kotlin/net/thunderbird/feature/mail/message/list/internal/ui/renderer/statepreview/MessageListScreenSearchingMessagesStatePreviewParams.kt",
+        "line": 11,
+        "col": 42,
+        "kind": "ImportRef",
+        "name": "PreviewLightDarkLandscape"
+      },
+      {
+        "path": "legacy/ui/legacy/src/main/java/com/fsck/k9/ui/choosefolder/ChooseFolderActivity.kt",
+        "line": 38,
+        "col": 33,
+        "kind": "TypeRef",
+        "name": "Action"
+      },
+      {
+        "path": "components/ui/bolt/src/commonMain/kotlin/net/thunderbird/components/ui/bolt/template/ListDetailPane.kt",
+        "line": 209,
+        "col": 8,
+        "kind": "Call",
+        "name": "ListItem"
+      },
+      {
+        "path": "legacy/core/src/main/java/com/fsck/k9/controller/MessagingController.kt",
+        "line": 2168,
+        "col": 35,
+        "kind": "SimpleRef",
+        "name": "localMessageUidPrefixProvider"
+      },
+      {
+        "path": "feature/widget/unread/src/main/kotlin/app/k9mail/feature/widget/unread/UnreadWidgetRepository.kt",
+        "line": 44,
+        "col": 23,
+        "kind": "MemberCall",
+        "name": "upgradePreferences"
+      },
+      {
+        "path": "app-common/src/test/kotlin/net/thunderbird/app/common/feature/mail/message/mapper/DefaultMessageDataMapperTest.kt",
+        "line": 239,
+        "col": 8,
+        "kind": "NamedArg",
+        "name": "attachments"
+      },
+      {
+        "path": "feature/migration/qrcode/src/test/kotlin/app/k9mail/feature/migration/qrcode/domain/usecase/QrCodePayloadReaderTest.kt",
+        "line": 135,
+        "col": 24,
+        "kind": "NamedArg",
+        "name": "accountName"
+      },
+      {
+        "path": "legacy/core/src/test/java/com/fsck/k9/notification/SingleMessageNotificationDataCreatorTest.kt",
+        "line": 100,
+        "col": 48,
+        "kind": "SimpleRef",
+        "name": "WearNotificationAction"
+      },
+      {
+        "path": "core/configstore/impl-backend/src/commonTest/kotlin/net/thunderbird/core/configstore/backend/DefaultDataStoreConfigBackendTest.kt",
+        "line": 54,
+        "col": 25,
+        "kind": "SimpleRef",
+        "name": "ConfigKey"
+      },
+      {
+        "path": "legacy/ui/legacy/src/main/java/com/fsck/k9/activity/MessageHomeActivity.kt",
+        "line": 1480,
+        "col": 8,
+        "kind": "Call",
+        "name": "onFullyActive"
+      },
+      {
+        "path": "components/ui/catalog/src/main/kotlin/net/thunderbird/components/ui/catalog/ui/page/atom/items/TabItems.kt",
+        "line": 12,
+        "col": 51,
+        "kind": "ImportRef",
+        "name": "TabPrimary"
+      },
+      {
+        "path": "legacy/core/src/main/java/com/fsck/k9/preferences/SettingsFileParser.kt",
+        "line": 48,
+        "col": 37,
+        "kind": "MemberAccess",
+        "name": "ROOT_ELEMENT"
+      },
+      {
+        "path": "legacy/storage/src/test/java/com/fsck/k9/preferences/StorageEditorTest.kt",
+        "line": 170,
+        "col": 8,
+        "kind": "SimpleRef",
+        "name": "editor"
+      },
+      {
+        "path": "build-plugin/plugin/src/test/kotlin/net/thunderbird/gradle/plugin/featureflag/validator/CatalogValidatorTest.kt",
+        "line": 7,
+        "col": 49,
+        "kind": "ImportRef",
+        "name": "FeatureFlagCatalog"
+      },
+      {
+        "path": "feature/funding/googleplay/src/main/kotlin/net/thunderbird/feature/funding/googleplay/data/ContributionRepository.kt",
+        "line": 12,
+        "col": 64,
+        "kind": "ImportRef",
+        "name": "PurchasedContribution"
+      },
+      {
+        "path": "legacy/ui/legacy/src/test/java/com/fsck/k9/message/PgpMessageBuilderTest.kt",
+        "line": 418,
+        "col": 76,
+        "kind": "MemberAccess",
+        "name": "SIGN_ONLY"
+      },
+      {
+        "path": "build-plugin/plugin/src/test/kotlin/net/thunderbird/gradle/plugin/featureflag/schema/SchemaValidatorTest.kt",
+        "line": 145,
+        "col": 33,
+        "kind": "MemberCall",
+        "name": "validate"
+      },
+      {
+        "path": "legacy/storage/src/main/java/com/fsck/k9/storage/migrations/MigrationTo73.kt",
+        "line": 117,
+        "col": 87,
+        "kind": "TypeRef",
+        "name": "LegacyPendingMoveAndMarkAsRead"
+      },
+      {
+        "path": "feature/mail/message/list/internal/src/test/kotlin/net/thunderbird/feature/mail/message/list/internal/ui/state/sideeffect/LoadFolderInformationSideEffectTest.kt",
+        "line": 85,
+        "col": 40,
+        "kind": "MemberCall",
+        "name": "WarmingUp"
+      },
+      {
+        "path": "feature/account/settings/impl/src/test/kotlin/net/thunderbird/feature/account/settings/impl/ui/fetchingMail/FetchingMailSettingsBuilderTest.kt",
+        "line": 205,
+        "col": 36,
+        "kind": "TypeRef",
+        "name": "SettingValue"
+      },
+      {
+        "path": "legacy/ui/legacy/src/main/java/com/fsck/k9/ui/messageview/MessageViewRecipientFormatter.kt",
+        "line": 42,
+        "col": 61,
+        "kind": "TypeRef",
+        "name": "LegacyAccount"
+      },
+      {
+        "path": "legacy/ui/legacy/src/main/java/com/fsck/k9/activity/compose/ComposeCryptoStatus.kt",
+        "line": 126,
+        "col": 86,
+        "kind": "MemberAccess",
+        "name": "KEY_CONFIG_ERROR"
+      },
+      {
+        "path": "feature/mail/message/list/internal/src/test/kotlin/net/thunderbird/feature/mail/message/list/internal/fakes/FakeBackendStorageFactory.kt",
+        "line": 3,
+        "col": 31,
+        "kind": "ImportRef",
+        "name": "BackendFolderUpdater"
+      },
+      {
+        "path": "legacy/ui/legacy/src/main/java/com/fsck/k9/activity/MessageListActivityConfig.kt",
+        "line": 52,
+        "col": 66,
+        "kind": "MemberAccess",
+        "name": "isShowCorrespondentNames"
+      },
+      {
+        "path": "legacy/ui/legacy/src/main/java/com/fsck/k9/activity/compose/RecipientPresenter.kt",
+        "line": 679,
+        "col": 23,
+        "kind": "MemberCall",
+        "name": "setBcc"
+      },
+      {
+        "path": "feature/account/common/src/main/kotlin/app/k9mail/feature/account/common/domain/entity/AuthenticationType.kt",
+        "line": 11,
+        "col": 8,
+        "kind": "NamedArg",
+        "name": "isPasswordRequired"
+      },
+      {
+        "path": "feature/debug-settings/src/main/kotlin/net/thunderbird/feature/debug/settings/ui/featureflag/DebugFeatureFlagSectionContract.kt",
+        "line": 18,
+        "col": 55,
+        "kind": "SupertypeRef",
+        "name": "Event"
+      },
+      {
+        "path": "core/configstore/api/src/commonTest/kotlin/net/thunderbird/core/configstore/BaseConfigStoreMigrationTest.kt",
+        "line": 139,
+        "col": 33,
+        "kind": "SupertypeRef",
+        "name": "ConfigMigration"
+      },
+      {
+        "path": "mail/protocols/imap/src/test/java/com/fsck/k9/mail/store/imap/RealImapFolderIdlerTest.kt",
+        "line": 132,
+        "col": 14,
+        "kind": "MemberCall",
+        "name": "awaitWithTimeout"
+      },
+      {
+        "path": "feature/account/storage/legacy/src/main/kotlin/net/thunderbird/feature/account/storage/legacy/LegacyAccountStorageHandler.kt",
+        "line": 74,
+        "col": 35,
+        "kind": "MemberAccess",
+        "name": "AUTOMATIC"
+      },
+      {
+        "path": "feature/account/setup/src/test/kotlin/app/k9mail/feature/account/setup/FeatureAccountSetupDiModuleTest.kt",
+        "line": 16,
+        "col": 67,
+        "kind": "ImportRef",
+        "name": "IncomingServerSettingsContract"
+      },
+      {
+        "path": "legacy/ui/legacy/src/main/java/com/fsck/k9/ui/messagelist/LegacyMessageListFragment.kt",
+        "line": 284,
+        "col": 74,
+        "kind": "MemberAccess",
+        "name": "messageListSettings"
+      },
+      {
+        "path": "feature/account/setup/src/test/kotlin/app/k9mail/feature/account/setup/ui/autodiscovery/AccountAutoDiscoveryViewModelTest.kt",
+        "line": 53,
+        "col": 23,
+        "kind": "Call",
+        "name": "StringInputField"
+      },
+      {
+        "path": "legacy/storage/src/test/java/com/fsck/k9/storage/migrations/MigrationTo91Test.kt",
+        "line": 41,
+        "col": 22,
+        "kind": "SimpleRef",
+        "name": "database"
+      },
+      {
+        "path": "feature/account/storage/legacy/src/test/kotlin/net/thunderbird/feature/account/storage/legacy/serializer/ServerSettingsSerializerTest.kt",
+        "line": 14,
+        "col": 46,
+        "kind": "Call",
+        "name": "ServerSettingsDtoSerializer"
+      }
+    ],
+    "completion_anchor_ranks": [
+      8,
+      1,
+      1,
+      1,
+      0,
+      0,
+      2,
+      2,
+      1,
+      0,
+      0,
+      11,
+      0,
+      0,
+      1,
+      0,
+      1,
+      8,
+      5,
+      1,
+      0,
+      1,
+      0,
+      2,
+      2,
+      1,
+      0,
+      1,
+      3,
+      1,
+      1,
+      2,
+      0,
+      0,
+      1,
+      16,
+      1,
+      0,
+      0,
+      0,
+      0,
+      6,
+      0,
+      1,
+      1,
+      2,
+      0,
+      1,
+      2,
+      1,
+      2,
+      0,
+      3,
+      0,
+      0,
+      2,
+      0,
+      5,
+      1,
+      1,
+      2,
+      1,
+      1,
+      1,
+      1,
+      0,
+      0,
+      1,
+      1,
+      1,
+      1,
+      0,
+      1,
+      0,
+      1,
+      2,
+      1,
+      0,
+      9,
+      0,
+      1,
+      0,
+      7,
+      1,
+      1,
+      1,
+      1,
+      1,
+      1,
+      1,
+      1,
+      2,
+      2,
+      2,
+      0,
+      0,
+      7,
+      4,
+      0,
+      1,
+      7,
+      1,
+      2,
+      1,
+      2,
+      1,
+      1,
+      1,
+      2,
+      1,
+      11,
+      3,
+      2,
+      1,
+      3,
+      3,
+      2,
+      2,
+      1,
+      0,
+      0,
+      2,
+      0,
+      5,
+      1,
+      1,
+      0,
+      4,
+      16,
+      0,
+      0,
+      0,
+      0,
+      1,
+      4,
+      0,
+      2,
+      0,
+      0,
+      0,
+      0,
+      3,
+      0,
+      2,
+      1,
+      1,
+      12,
+      0,
+      0,
+      1,
+      1,
+      1,
+      5,
+      1,
+      0,
+      0,
+      1,
+      0,
+      0,
+      1,
+      0,
+      1,
+      0,
+      1,
+      1,
+      3,
+      1,
+      1,
+      0,
+      1,
+      2,
+      0,
+      0,
+      0,
+      0,
+      1,
+      0,
+      1,
+      0,
+      1,
+      1,
+      1,
+      11,
+      1,
+      0,
+      1,
+      0,
+      2,
+      5,
+      0,
+      0,
+      1,
+      0,
+      1,
+      1,
+      1,
+      1,
+      2,
+      0,
+      1,
+      1,
+      0,
+      1,
+      1,
+      1,
+      2,
+      0,
+      0,
+      1,
+      2,
+      11,
+      11,
+      0,
+      7,
+      1,
+      2,
+      0,
+      0,
+      2,
+      1,
+      0,
+      1,
+      1,
+      0,
+      0,
+      1,
+      4,
+      1,
+      1,
+      0,
+      1,
+      0,
+      1,
+      1,
+      1,
+      1,
+      0,
+      0,
+      1,
+      2,
+      0,
+      1,
+      0,
+      1,
+      1,
+      2,
+      1,
+      0,
+      4,
+      5,
+      1,
+      1,
+      3,
+      0,
+      1,
+      3,
+      0,
+      3,
+      0,
+      0,
+      1,
+      1,
+      1,
+      2,
+      1,
+      1,
+      0,
+      0,
+      1,
+      56,
+      2,
+      0,
+      1,
+      1,
+      1,
+      0,
+      1,
+      2,
+      8,
+      0,
+      0,
+      2,
+      1,
+      1,
+      2,
+      0,
+      1,
+      1,
+      0,
+      1,
+      2,
+      5,
+      0,
+      1,
+      1,
+      1,
+      1,
+      0,
+      1,
+      20,
+      2,
+      0,
+      1,
+      1,
+      0,
+      1,
+      0,
+      2,
+      0,
+      0,
+      1,
+      0,
+      1,
+      0,
+      0,
+      1,
+      1,
+      1,
+      3,
+      0,
+      1,
+      1,
+      1,
+      8,
+      1,
+      0,
+      1,
+      12,
+      1,
+      2,
+      0,
+      2,
+      0,
+      0,
+      1,
+      0,
+      1,
+      1,
+      1,
+      1,
+      3,
+      1,
+      1,
+      1,
+      1,
+      2,
+      2,
+      1,
+      0,
+      0,
+      0,
+      7,
+      1,
+      1,
+      1,
+      0,
+      1,
+      0,
+      1,
+      1,
+      1,
+      1,
+      1,
+      1,
+      1,
+      0,
+      1,
+      7,
+      1,
+      1,
+      1,
+      1,
+      3,
+      0,
+      1,
+      1,
+      1,
+      1,
+      0,
+      7,
+      1,
+      1,
+      3,
+      1,
+      8,
+      1,
+      7,
+      1,
+      0,
+      0,
+      1,
+      1,
+      2,
+      0,
+      0,
+      0,
+      0,
+      1,
+      0,
+      9
+    ],
     "machine": "aarch64/macos/Apple M1 Max"
   }
 }

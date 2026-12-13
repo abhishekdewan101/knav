@@ -3,28 +3,32 @@
   "machine": "aarch64/macos/Apple M1 Max",
   "report": {
     "root": "/Users/adewan/Documents/workspace/knav/.bench/corpus/arrow",
-    "modules": 37,
-    "files": 825,
-    "decls": 8329,
-    "binary_classes": 27264,
+    "modules": 35,
+    "files": 818,
+    "decls": 8301,
+    "binary_classes": 24865,
     "android_resources": 0,
-    "cold_index_ms": 1551.32,
-    "warm_index_ms": 186.24,
-    "rss_mb": 301.53,
+    "cold_index_ms": 1677.69,
+    "warm_index_ms": 214.76,
+    "rss_mb": 304.19,
+    "cold_peak_rss_mb": 270.22,
+    "warm_rss_mb": 304.19,
+    "post_churn_rss_mb": 398.31,
+    "rss_delta_mb": 94.13,
     "resolution": {
-      "total_occurrences": 159102,
-      "resolved_total": 142971,
-      "resolution_pct": 89.86,
-      "workspace_hits": 32376,
-      "local_hits": 79702,
-      "binary_hits": 30893,
+      "total_occurrences": 159005,
+      "resolved_total": 143022,
+      "resolution_pct": 89.95,
+      "workspace_hits": 32342,
+      "local_hits": 79695,
+      "binary_hits": 30985,
       "android_res_hits": 0,
-      "type_refs_total": 60721,
-      "type_refs_resolved": 59311,
+      "type_refs_total": 60684,
+      "type_refs_resolved": 59275,
       "calls_total": 16260,
-      "calls_resolved": 14256,
-      "member_refs_total": 25306,
-      "member_refs_resolved": 18939,
+      "calls_resolved": 14257,
+      "member_refs_total": 25282,
+      "member_refs_resolved": 18954,
       "top_unresolved": [
         [
           "Arb",
@@ -67,10 +71,6 @@
           106
         ],
         [
-          "this@parZip",
-          88
-        ],
-        [
           "focus",
           86
         ],
@@ -105,23 +105,27 @@
         [
           "map",
           56
+        ],
+        [
+          "jacksonTypeRef",
+          52
         ]
       ],
       "buckets": {
         "types": {
-          "total": 20625,
-          "resolved": 19327,
-          "pct": 93.71
+          "total": 20590,
+          "resolved": 19293,
+          "pct": 93.7
         },
         "calls": {
           "total": 15017,
-          "resolved": 13013,
+          "resolved": 13014,
           "pct": 86.66
         },
         "members": {
-          "total": 25306,
-          "resolved": 18939,
-          "pct": 74.84
+          "total": 25282,
+          "resolved": 18954,
+          "pct": 74.97
         },
         "named_args": {
           "total": 1183,
@@ -129,20 +133,20 @@
           "pct": 84.45
         },
         "refs": {
-          "total": 11879,
-          "resolved": 7654,
-          "pct": 64.43
+          "total": 11860,
+          "resolved": 7740,
+          "pct": 65.26
         },
         "imports": {
-          "total": 5116,
-          "resolved": 3175,
-          "pct": 62.06
+          "total": 5105,
+          "resolved": 3166,
+          "pct": 62.02
         }
       },
       "score": {
         "score_version": 1,
-        "knav_score": 84.92,
-        "bottleneck": 74.84,
+        "knav_score": 84.95,
+        "bottleneck": 74.97,
         "bottleneck_bucket": "members",
         "contributing_buckets": [
           "types",
@@ -151,6 +155,43 @@
           "named_args"
         ]
       },
+      "strict_buckets": {
+        "types": {
+          "total": 20590,
+          "resolved": 19141,
+          "pct": 92.96
+        },
+        "calls": {
+          "total": 15001,
+          "resolved": 12961,
+          "pct": 86.4
+        },
+        "members": {
+          "total": 25282,
+          "resolved": 16720,
+          "pct": 66.13
+        },
+        "named_args": {
+          "total": 1183,
+          "resolved": 995,
+          "pct": 84.11
+        },
+        "refs": {
+          "total": 11860,
+          "resolved": 7740,
+          "pct": 65.26
+        },
+        "imports": {
+          "total": 5105,
+          "resolved": 3166,
+          "pct": 62.02
+        }
+      },
+      "strict_knav_score": 82.4,
+      "strict_bottleneck": 66.13,
+      "strict_bottleneck_bucket": "members",
+      "lenient_only_count": 2592,
+      "lenient_strict_target_mismatch": 426,
       "dependency_unavailable": {
         "by_bucket": {
           "calls": 1257,
@@ -320,16 +361,16 @@
         "io.arrow-kt:suspendapp-jvm",
         "io.arrow-kt:suspendapp-ktor",
         "io.arrow-kt:suspendapp-ktor-jvm",
-        "org.jetbrains.kotlin.multiplatform:org.jetbrains.kotlin.multiplatform.gradle.plugin:2.5.0",
-        "com.android.kotlin.multiplatform.library:com.android.kotlin.multiplatform.library.gradle.plugin:9.5.3",
-        "com.diffplug.spotless:spotless-plugin-gradle:8.12.0",
-        "ru.vyarus.animalsniffer:ru.vyarus.animalsniffer.gradle.plugin:2.0.1",
+        "org.jetbrains.kotlinx:kotlinx-knit:0.5.1",
         "org.jetbrains.kotlinx:kover-gradle-plugin:0.9.11",
-        "org.jetbrains.dokka:dokka-gradle-plugin:2.3.0",
         "com.vanniktech.maven.publish.base:com.vanniktech.maven.publish.base.gradle.plugin:0.37.0",
-        "org.jetbrains.kotlin.library.api-watchdog:org.jetbrains.kotlin.library.api-watchdog.gradle.plugin:0.3.1",
         "org.jetbrains.kotlin.compiler.plugin.devkit:version-resolution:0.2.0",
-        "org.jetbrains.kotlinx:kotlinx-knit:0.5.1"
+        "org.jetbrains.dokka:dokka-gradle-plugin:2.3.0",
+        "org.jetbrains.kotlin.multiplatform:org.jetbrains.kotlin.multiplatform.gradle.plugin:2.5.0",
+        "org.jetbrains.kotlin.library.api-watchdog:org.jetbrains.kotlin.library.api-watchdog.gradle.plugin:0.3.1",
+        "com.android.kotlin.multiplatform.library:com.android.kotlin.multiplatform.library.gradle.plugin:9.5.3",
+        "ru.vyarus.animalsniffer:ru.vyarus.animalsniffer.gradle.plugin:2.0.1",
+        "com.diffplug.spotless:spotless-plugin-gradle:8.12.0"
       ],
       "roots": [
         {
@@ -410,16 +451,16 @@
             "io.arrow-kt:suspendapp-jvm",
             "io.arrow-kt:suspendapp-ktor",
             "io.arrow-kt:suspendapp-ktor-jvm",
-            "org.jetbrains.kotlin.multiplatform:org.jetbrains.kotlin.multiplatform.gradle.plugin:2.5.0",
-            "com.android.kotlin.multiplatform.library:com.android.kotlin.multiplatform.library.gradle.plugin:9.5.3",
-            "com.diffplug.spotless:spotless-plugin-gradle:8.12.0",
-            "ru.vyarus.animalsniffer:ru.vyarus.animalsniffer.gradle.plugin:2.0.1",
+            "org.jetbrains.kotlinx:kotlinx-knit:0.5.1",
             "org.jetbrains.kotlinx:kover-gradle-plugin:0.9.11",
-            "org.jetbrains.dokka:dokka-gradle-plugin:2.3.0",
             "com.vanniktech.maven.publish.base:com.vanniktech.maven.publish.base.gradle.plugin:0.37.0",
-            "org.jetbrains.kotlin.library.api-watchdog:org.jetbrains.kotlin.library.api-watchdog.gradle.plugin:0.3.1",
             "org.jetbrains.kotlin.compiler.plugin.devkit:version-resolution:0.2.0",
-            "org.jetbrains.kotlinx:kotlinx-knit:0.5.1"
+            "org.jetbrains.dokka:dokka-gradle-plugin:2.3.0",
+            "org.jetbrains.kotlin.multiplatform:org.jetbrains.kotlin.multiplatform.gradle.plugin:2.5.0",
+            "org.jetbrains.kotlin.library.api-watchdog:org.jetbrains.kotlin.library.api-watchdog.gradle.plugin:0.3.1",
+            "com.android.kotlin.multiplatform.library:com.android.kotlin.multiplatform.library.gradle.plugin:9.5.3",
+            "ru.vyarus.animalsniffer:ru.vyarus.animalsniffer.gradle.plugin:2.0.1",
+            "com.diffplug.spotless:spotless-plugin-gradle:8.12.0"
           ]
         }
       ],
@@ -444,166 +485,3874 @@
     },
     "completion": {
       "queries": 400,
-      "top1_hits": 281,
-      "top5_hits": 300,
-      "any_hits": 300,
-      "top1_pct": 70.25,
-      "top5_pct": 75.0,
-      "any_pct": 75.0,
-      "mrr": 0.726,
+      "top1_hits": 128,
+      "top5_hits": 170,
+      "any_hits": 186,
+      "top1_pct": 32.0,
+      "top5_pct": 42.5,
+      "any_pct": 46.5,
+      "mrr": 0.368,
       "latency": {
         "count": 400,
-        "p50_ms": 0.431,
-        "p95_ms": 3.163,
-        "p99_ms": 6.379,
-        "max_ms": 6.593
+        "p50_ms": 0.277,
+        "p95_ms": 0.728,
+        "p99_ms": 0.887,
+        "max_ms": 2.499
       },
       "sample_misses": [
-        "SimpleRef:new (prefix=n)",
-        "MemberCall:holdsIn (prefix=hol)",
-        "MemberCall:shouldNotBeNull (prefix=sho)",
-        "MemberCall:int (prefix=i)",
-        "MemberCall:forEach (prefix=for)",
+        "TypeRef:Either (prefix=Eit)",
+        "TypeRef:Either (prefix=Eit)",
+        "MemberCall:collectionSizeOrDefault (prefix=col)",
         "MemberCall:zip (prefix=z)",
-        "MemberCall:onNone (prefix=onN)",
-        "MemberCall:map (prefix=m)",
-        "MemberCall:int (prefix=i)",
-        "MemberCall:int (prefix=i)",
-        "MemberCall:getOrNull (prefix=get)",
-        "MemberCall:either (prefix=eit)",
-        "MemberCall:forEach (prefix=for)",
-        "SimpleRef:arrow (prefix=ar)",
-        "TypeRef:T7 (prefix=T)"
+        "Call:NonEmptyList (prefix=Non)",
+        "MemberCall:hasNext (prefix=has)",
+        "MemberCall:iterator (prefix=ite)",
+        "SimpleRef:other (prefix=ot)",
+        "MemberCall:containsKey (prefix=con)",
+        "Call:forEach (prefix=for)",
+        "TypeRef:Key (prefix=K)",
+        "MemberCall:bind (prefix=bi)",
+        "Call:callsInPlace (prefix=cal)",
+        "SimpleRef:action7 (prefix=act)",
+        "SimpleRef:action4 (prefix=act)"
       ],
       "rank_histogram": [
-        281,
-        19,
-        0,
-        0,
-        0
+        128,
+        27,
+        7,
+        6,
+        2
       ],
       "sample_rank_misses": [
-        "TypeRef:Key (prefix=K, rank=2)",
+        "SimpleRef:AnnotationTarget (prefix=Ann, rank=2)",
+        "TypeRef:Ior (prefix=I, rank=2)",
+        "MemberCall:run (prefix=r, rank=3)",
+        "Call:mapValues (prefix=map, rank=3)",
+        "Call:accumulating (prefix=acc, rank=4)",
         "Call:runTest (prefix=run, rank=2)",
+        "MemberCall:shouldBe (prefix=sho, rank=2)",
+        "TypeRef:Ior (prefix=I, rank=2)",
+        "SimpleRef:Ior (prefix=I, rank=2)",
+        "Call:Tuple6 (prefix=Tup, rank=3)",
+        "Call:Tuple7 (prefix=Tup, rank=4)",
         "Call:runTest (prefix=run, rank=2)",
-        "Call:runTest (prefix=run, rank=2)",
-        "Call:iorAccumulate (prefix=ior, rank=2)",
-        "Call:runTest (prefix=run, rank=2)",
-        "Call:add (prefix=a, rank=2)",
-        "SimpleRef:a11 (prefix=a, rank=2)",
-        "SimpleRef:a11 (prefix=a, rank=2)",
-        "SimpleRef:a9 (prefix=a, rank=2)",
-        "SimpleRef:a18 (prefix=a, rank=2)",
-        "SimpleRef:a10 (prefix=a, rank=2)",
-        "SimpleRef:fc (prefix=f, rank=2)",
-        "SimpleRef:faa (prefix=f, rank=2)",
-        "MemberCall:putAll (prefix=put, rank=2)"
-      ]
+        "TypeRef:RuntimeException (prefix=Run, rank=3)",
+        "Call:raise (prefix=ra, rank=2)",
+        "Call:shouldThrow (prefix=sho, rank=2)"
+      ],
+      "zero_prefix_member": 3,
+      "zero_prefix_member_queries": 75,
+      "zero_prefix_member_pct": 4.0
     },
     "definition": {
       "count": 250,
-      "p50_ms": 0.051,
-      "p95_ms": 2.327,
-      "p99_ms": 2.865,
-      "max_ms": 13.265
+      "p50_ms": 0.047,
+      "p95_ms": 1.79,
+      "p99_ms": 2.782,
+      "max_ms": 11.706
     },
     "references": {
       "count": 200,
-      "p50_ms": 0.235,
-      "p95_ms": 4.956,
-      "p99_ms": 14.377,
-      "max_ms": 205.428
+      "p50_ms": 0.231,
+      "p95_ms": 18.201,
+      "p99_ms": 194.764,
+      "max_ms": 235.964
     },
     "hover": {
       "count": 250,
-      "p50_ms": 0.046,
-      "p95_ms": 0.231,
-      "p99_ms": 0.585,
-      "max_ms": 4.122
+      "p50_ms": 0.049,
+      "p95_ms": 0.258,
+      "p99_ms": 1.341,
+      "max_ms": 11.652
     },
     "workspace_symbol": {
       "count": 100,
-      "p50_ms": 0.208,
-      "p95_ms": 0.426,
-      "p99_ms": 0.549,
-      "max_ms": 0.562
+      "p50_ms": 0.157,
+      "p95_ms": 0.362,
+      "p99_ms": 0.391,
+      "max_ms": 0.403
     },
     "document_symbol": {
       "count": 100,
-      "p50_ms": 0.021,
-      "p95_ms": 0.397,
-      "p99_ms": 0.428,
-      "max_ms": 0.487
+      "p50_ms": 0.024,
+      "p95_ms": 0.386,
+      "p99_ms": 0.395,
+      "max_ms": 0.431
     },
     "incremental_edit": {
-      "count": 100,
-      "p50_ms": 0.611,
-      "p95_ms": 6.754,
-      "p99_ms": 9.363,
-      "max_ms": 12.019
+      "count": 10,
+      "p50_ms": 0.702,
+      "p95_ms": 7.126,
+      "p99_ms": 7.126,
+      "max_ms": 7.126
+    },
+    "incremental_decl_edit": {
+      "count": 11,
+      "p50_ms": 0.504,
+      "p95_ms": 9.036,
+      "p99_ms": 9.036,
+      "max_ms": 9.036
+    },
+    "semantic_tokens": {
+      "count": 20,
+      "p50_ms": 9.811,
+      "p95_ms": 115.173,
+      "p99_ms": 200.141,
+      "max_ms": 200.141
+    },
+    "inlay_hint": {
+      "count": 20,
+      "p50_ms": 3.595,
+      "p95_ms": 36.721,
+      "p99_ms": 51.793,
+      "max_ms": 51.793
+    },
+    "code_action": {
+      "count": 40,
+      "p50_ms": 0.621,
+      "p95_ms": 1.229,
+      "p99_ms": 3.16,
+      "max_ms": 3.16
+    },
+    "signature_help": {
+      "count": 22,
+      "p50_ms": 0.041,
+      "p95_ms": 0.15,
+      "p99_ms": 1.251,
+      "max_ms": 1.251
+    },
+    "rename": {
+      "count": 19,
+      "p50_ms": 1.315,
+      "p95_ms": 16.301,
+      "p99_ms": 18.192,
+      "max_ms": 18.192
     },
     "invariants": {
       "invariants": [
         {
           "id": "I1_strict_definition_roundtrip",
-          "passed": 60,
-          "total": 60,
-          "covered": 60,
-          "failures": [],
-          "notes": []
+          "passed": 118,
+          "total": 120,
+          "covered": 120,
+          "failures": [
+            "arrow-libs/core/arrow-core/src/commonMain/kotlin/arrow/core/raise/Builders.kt:274:69 `it` local binding=69 binding_ok=true text_ok=false def_ok=true",
+            "arrow-libs/optics/arrow-optics/src/commonMain/kotlin/arrow/optics/Prism.kt:83:48 `it` local binding=23 binding_ok=true text_ok=false def_ok=true"
+          ],
+          "notes": [
+            "I1: skipped TypeParam targets: no hermetic oracle wired for that kind yet"
+          ]
         },
         {
           "id": "I2_reference_completeness",
-          "passed": 60,
+          "passed": 51,
           "total": 60,
           "covered": 60,
-          "failures": [],
+          "failures": [
+            "arrow-libs/optics/arrow-optics/src/commonTest/kotlin/arrow/optics/LensTest.kt: `set` missing=0 strict_false_negative=7 checked=191 first= first_fn=arrow-libs/core/arrow-core/src/commonTest/kotlin/arrow/core/NonEmptyListTest.kt:15:36 `set`",
+            "arrow-libs/core/arrow-eval/src/commonMain/kotlin/arrow/eval/Eval.kt: `flatMap` missing=0 strict_false_negative=2 checked=95 first= first_fn=arrow-libs/core/arrow-core/src/commonTest/kotlin/arrow/core/raise/EffectSpec.kt:21:36 `flatMap`",
+            "arrow-libs/core/arrow-core/src/commonTest/kotlin/arrow/core/SequenceKTest.kt: `combine` missing=0 strict_false_negative=6 checked=424 first= first_fn=arrow-libs/core/arrow-core/src/commonTest/kotlin/arrow/core/IorTest.kt:17:8 `combine`",
+            "arrow-libs/fx/arrow-fx-stm/src/commonMain/kotlin/arrow/fx/stm/STM.kt: `head` missing=0 strict_false_negative=2 checked=36 first= first_fn=arrow-libs/integrations/arrow-raise-ktor-server-resources/src/commonMain/kotlin/arrow/raise/ktor/server/resources/routingResources.kt:13:32 `head`",
+            "arrow-libs/core/arrow-core/src/commonTest/kotlin/arrow/core/NonEmptyCollectionTest.kt: `map` missing=0 strict_false_negative=20 checked=402 first= first_fn=arrow-libs/core/arrow-core/src/commonTest/kotlin/arrow/core/MapKTest.kt:23:36 `map`",
+            "arrow-libs/optics/arrow-optics/src/commonTest/kotlin/arrow/optics/CopyTest.kt: `address` missing=0 strict_false_negative=2 checked=15 first= first_fn=arrow-libs/optics/arrow-optics/src/commonTest/kotlin/arrow/optics/CopyTest.kt:20:17 `address`",
+            "arrow-libs/core/arrow-core/src/commonMain/kotlin/arrow/core/Ior.kt: `leftValue` missing=0 strict_false_negative=13 checked=58 first= first_fn=arrow-libs/core/arrow-core/src/commonMain/kotlin/arrow/core/Ior.kt:160:21 `leftValue`",
+            "arrow-libs/core/arrow-core/src/commonTest/kotlin/arrow/core/IorTest.kt: `flatMap` missing=0 strict_false_negative=2 checked=95 first= first_fn=arrow-libs/core/arrow-core/src/commonTest/kotlin/arrow/core/raise/EffectSpec.kt:21:36 `flatMap`",
+            "arrow-libs/integrations/arrow-core-retrofit/src/test/kotlin/arrow/retrofit/adapter/either/ArrowResponseEAdapterTest.kt: `body` missing=0 strict_false_negative=3 checked=196 first= first_fn=arrow-libs/integrations/arrow-core-retrofit/src/main/kotlin/arrow/retrofit/adapter/either/ArrowEitherCallAdapter.kt:73:17 `body`"
+          ],
           "notes": [
-            "arrow-libs/core/arrow-core/src/commonMain/kotlin/arrow/core/Either.kt: hit cap reached (500) while checking `Either`",
-            "arrow-libs/core/arrow-core/src/commonMain/kotlin/arrow/core/Either.kt: hit cap reached (500) while checking `Right`",
-            "arrow-libs/core/arrow-core/src/commonMain/kotlin/arrow/core/Either.kt: hit cap reached (500) while checking `Either`",
-            "arrow-libs/core/arrow-core/src/commonMain/kotlin/arrow/core/Either.kt: hit cap reached (500) while checking `Right`",
-            "arrow-libs/core/arrow-core/src/commonMain/kotlin/arrow/core/Ior.kt: hit cap reached (500) while checking `Ior`",
-            "arrow-libs/core/arrow-core/src/commonMain/kotlin/arrow/core/Ior.kt: hit cap reached (500) while checking `Right`",
-            "arrow-libs/resilience/arrow-resilience/src/commonTest/kotlin/arrow/resilience/CircuitBreakerTest.kt: hit cap reached (500) while checking `Either`",
-            "arrow-libs/core/arrow-core/src/commonTest/kotlin/arrow/core/raise/IorAccumulateSpec.kt: hit cap reached (500) while checking `value`",
-            "arrow-libs/core/arrow-core/src/jvmTest/kotlin/examples/example-raise-dsl-04.kt: hit cap reached (500) while checking `Either`",
-            "arrow-libs/core/arrow-exception-utils/src/jvmTest/kotlin/examples/example-nonfatal-01.kt: hit cap reached (500) while checking `Either`",
-            "arrow-libs/core/arrow-functions/src/commonTest/kotlin/arrow/core/CurryingTest.kt: hit cap reached (500) while checking `arb`",
+            "arrow-libs/optics/arrow-optics/src/commonTest/kotlin/arrow/optics/LensTest.kt: file cap reached (50 of 68 candidates) while checking `set`",
+            "arrow-libs/core/arrow-core/src/commonTest/kotlin/arrow/core/EitherTest.kt: file cap reached (50 of 67 candidates) while checking `right`",
+            "arrow-libs/core/arrow-core/src/commonTest/kotlin/arrow/core/NonEmptyCollectionTest.kt: file cap reached (50 of 130 candidates) while checking `map`",
+            "arrow-libs/core/arrow-core/src/commonTest/kotlin/arrow/core/raise/RaiseAccumulateSpec.kt: file cap reached (50 of 67 candidates) while checking `right`",
+            "arrow-libs/fx/arrow-fx-stm/src/commonTest/kotlin/arrow/fx/stm/TQueueTest.kt: file cap reached (50 of 107 candidates) while checking `atomically`",
+            "arrow-libs/core/arrow-core/src/jvmTest/kotlin/examples/example-option-01.kt: file cap reached (50 of 57 candidates) while checking `Some`",
+            "arrow-libs/core/arrow-core/src/commonMain/kotlin/arrow/core/Option.kt: file cap reached (50 of 76 candidates) while checking `Option`",
+            "arrow-libs/integrations/arrow-core-jackson/src/test/kotlin/arrow/integrations/jackson/module/EitherModuleTest.kt: file cap reached (50 of 146 candidates) while checking `Either`",
+            "arrow-libs/core/arrow-core/src/jvmTest/kotlin/examples/example-raise-03.kt: file cap reached (50 of 53 candidates) while checking `None`",
+            "arrow-libs/core/arrow-core/src/commonMain/kotlin/arrow/core/Either.kt: file cap reached (50 of 95 candidates) while checking `Right`",
+            "arrow-libs/core/arrow-core/src/commonMain/kotlin/arrow/core/NonEmptyList.kt: file cap reached (50 of 57 candidates) while checking `NonEmptyList`",
+            "arrow-libs/core/arrow-core/src/commonMain/kotlin/arrow/core/NonEmptyList.kt: hit cap reached (500) while checking `NonEmptyList`",
+            "arrow-libs/optics/arrow-optics/src/commonMain/kotlin/arrow/optics/Traversal.kt: file cap reached (50 of 53 candidates) while checking `id`",
+            "arrow-libs/core/arrow-core/src/commonTest/kotlin/arrow/core/EitherTest.kt: file cap reached (50 of 52 candidates) while checking `either`",
+            "arrow-libs/core/arrow-core/src/jvmTest/kotlin/examples/example-ior-04.kt: file cap reached (50 of 103 candidates) while checking `Left`",
+            "arrow-libs/core/arrow-core/src/commonMain/kotlin/arrow/core/NonEmptyList.kt: file cap reached (50 of 57 candidates) while checking `NonEmptyList`",
+            "arrow-libs/core/arrow-core/src/commonMain/kotlin/arrow/core/NonEmptyList.kt: hit cap reached (500) while checking `NonEmptyList`",
+            "arrow-libs/optics/arrow-optics/src/commonTest/kotlin/arrow/optics/TestDomain.kt: file cap reached (50 of 81 candidates) while checking `Companion`",
+            "arrow-libs/core/arrow-core/src/commonMain/kotlin/arrow/core/Ior.kt: file cap reached (50 of 95 candidates) while checking `Right`",
+            "arrow-libs/fx/arrow-fx-stm/src/commonTest/kotlin/arrow/fx/stm/TSemaphoreTest.kt: file cap reached (50 of 117 candidates) while checking `new`",
             "arrow-libs/core/arrow-functions/src/commonTest/kotlin/arrow/core/CurryingTest.kt: hit cap reached (500) while checking `arb`"
           ]
         },
         {
           "id": "I3_rename_contract",
           "passed": 17,
-          "total": 17,
-          "covered": 17,
-          "failures": [],
-          "notes": []
+          "total": 19,
+          "covered": 19,
+          "failures": [
+            "arrow-libs/core/arrow-core/src/commonTest/kotlin/arrow/core/EitherTest.kt: rename `right` edits=162 uncovered=0 unclassified=0 integrity_bad=0 parity=false",
+            "arrow-libs/core/arrow-core/src/commonTest/kotlin/arrow/core/raise/RaiseAccumulateSpec.kt: rename `right` edits=162 uncovered=0 unclassified=0 integrity_bad=0 parity=false"
+          ],
+          "notes": [
+            "arrow-libs/core/arrow-core/src/commonTest/kotlin/arrow/core/NonEmptyCollectionTest.kt: rename from reference rejected: Cannot rename `map` because it overrides external library member `kotlin.collections.Collection.map`",
+            "arrow-libs/integrations/arrow-core-serialization/src/commonTest/kotlin/arrow/core/serialization/BackAgainTest.kt: rename `ior` rejected: Cannot safely rename `ior` because another overload with overlapping arity exists"
+          ]
         },
         {
           "id": "I4_negative_control",
-          "passed": 34,
-          "total": 34,
-          "covered": 34,
+          "passed": 25,
+          "total": 25,
+          "covered": 25,
           "failures": [],
           "notes": []
         },
         {
           "id": "I5_utf16_position_roundtrip",
-          "passed": 9,
-          "total": 9,
-          "covered": 9,
+          "passed": 45,
+          "total": 45,
+          "covered": 45,
           "failures": [],
-          "notes": []
+          "notes": [
+            "arrow-libs/optics/arrow-optics-compiler-plugin/src/main/kotlin/arrow/optics/plugin/fir/OpticsChecker.kt:57:32 not renameable, handler round-trip skipped",
+            "arrow-libs/optics/arrow-optics-compiler-plugin/src/main/kotlin/arrow/optics/plugin/fir/OpticsChecker.kt:81:15 not renameable, handler round-trip skipped",
+            "arrow-libs/optics/arrow-optics-compiler-plugin/src/main/kotlin/arrow/optics/plugin/ir/OpticsIrGenerationExtension.kt:38:39 not renameable, handler round-trip skipped",
+            "arrow-libs/optics/arrow-optics-compiler-plugin/src/main/kotlin/arrow/optics/plugin/ir/OpticsIrGenerationExtension.kt:396:89 not renameable, handler round-trip skipped",
+            "arrow-libs/optics/arrow-optics-compiler-plugin/src/test/kotlin/arrow/optics/plugin/GenericSealedLensTests.kt:9:44 not renameable, handler round-trip skipped",
+            "arrow-libs/optics/arrow-optics-compiler-plugin/src/test/kotlin/arrow/optics/plugin/GenericSealedLensTests.kt:181:56 not renameable, handler round-trip skipped"
+          ]
         }
       ],
-      "lenient_strict_divergence": 0
+      "lenient_strict_divergence": 426
     },
     "seed": 0,
-    "sample_fingerprint": "82642d7f15e920fb",
-    "completion_fingerprint": "98a8a9dc0c39227f",
-    "correctness_fingerprint": "e0765a451b062df9",
+    "sample_fingerprint": "8454c4bef559dd12",
+    "completion_fingerprint": "7b1341cedc6e861e",
+    "correctness_fingerprint": "23aca2eddbfd906b",
+    "completion_anchors": [
+      {
+        "path": "arrow-libs/core/arrow-core/src/commonTest/kotlin/arrow/core/SequenceKTest.kt",
+        "line": 321,
+        "col": 11,
+        "kind": "MemberCall",
+        "name": "map"
+      },
+      {
+        "path": "arrow-libs/optics/arrow-optics-compiler-plugin/src/main/kotlin/arrow/optics/plugin/fir/OpticsCopyGenerator.kt",
+        "line": 83,
+        "col": 11,
+        "kind": "Call",
+        "name": "listOf"
+      },
+      {
+        "path": "arrow-libs/optics/arrow-optics-compiler-plugin/src/test/kotlin/arrow/optics/plugin/DiagnosticsTests.kt",
+        "line": 146,
+        "col": 16,
+        "kind": "MemberAccess",
+        "name": "classpaths"
+      },
+      {
+        "path": "arrow-libs/core/arrow-functions/src/commonMain/kotlin/arrow/core/partials.kt",
+        "line": 390,
+        "col": 133,
+        "kind": "TypeRef",
+        "name": "P16"
+      },
+      {
+        "path": "arrow-libs/core/arrow-functions/src/commonMain/kotlin/arrow/core/partials.kt",
+        "line": 531,
+        "col": 83,
+        "kind": "TypeRef",
+        "name": "P11"
+      },
+      {
+        "path": "arrow-libs/core/arrow-core/src/commonMain/kotlin/arrow/core/Tuple5.kt",
+        "line": 32,
+        "col": 13,
+        "kind": "SimpleRef",
+        "name": "fourth"
+      },
+      {
+        "path": "arrow-libs/core/arrow-autoclose/src/commonTest/kotlin/arrow/AutoCloseTest.kt",
+        "line": 327,
+        "col": 74,
+        "kind": "TypeRef",
+        "name": "Unit"
+      },
+      {
+        "path": "arrow-libs/core/arrow-functions/src/commonMain/kotlin/arrow/core/partials.kt",
+        "line": 1598,
+        "col": 91,
+        "kind": "TypeRef",
+        "name": "P11"
+      },
+      {
+        "path": "arrow-libs/integrations/arrow-core-jackson/src/main/kotlin/arrow/integrations/jackson/module/internal/ProductTypeSerializer.kt",
+        "line": 17,
+        "col": 8,
+        "kind": "SimpleRef",
+        "name": "provider"
+      },
+      {
+        "path": "arrow-libs/core/arrow-functions/src/commonMain/kotlin/arrow/core/partials.kt",
+        "line": 464,
+        "col": 230,
+        "kind": "TypeRef",
+        "name": "P8"
+      },
+      {
+        "path": "arrow-libs/fx/arrow-fx-coroutines/src/commonMain/kotlin/arrow/fx/coroutines/ParZip.kt",
+        "line": 857,
+        "col": 58,
+        "kind": "SimpleRef",
+        "name": "res"
+      },
+      {
+        "path": "arrow-libs/core/arrow-core/src/commonTest/kotlin/arrow/core/SequenceKTest.kt",
+        "line": 291,
+        "col": 26,
+        "kind": "SimpleRef",
+        "name": "Arb"
+      },
+      {
+        "path": "arrow-libs/core/arrow-core/src/commonTest/kotlin/arrow/core/raise/MappersSpec.kt",
+        "line": 46,
+        "col": 24,
+        "kind": "SimpleRef",
+        "name": "Arb"
+      },
+      {
+        "path": "arrow-libs/fx/arrow-fx-coroutines/src/commonTest/kotlin/arrow/fx/coroutines/ParZip7Test.kt",
+        "line": 185,
+        "col": 51,
+        "kind": "SimpleRef",
+        "name": "loserD"
+      },
+      {
+        "path": "arrow-libs/optics/arrow-optics/src/commonMain/kotlin/arrow/optics/Traversal.kt",
+        "line": 318,
+        "col": 19,
+        "kind": "Call",
+        "name": "map"
+      },
+      {
+        "path": "arrow-libs/core/arrow-core/src/commonMain/kotlin/arrow/core/raise/Effect.kt",
+        "line": 675,
+        "col": 49,
+        "kind": "Call",
+        "name": "merge"
+      },
+      {
+        "path": "arrow-libs/core/arrow-functions/src/commonMain/kotlin/arrow/core/partials.kt",
+        "line": 910,
+        "col": 79,
+        "kind": "SimpleRef",
+        "name": "p2"
+      },
+      {
+        "path": "arrow-libs/core/arrow-core-high-arity/src/commonMain/kotlin/arrow/core/Iterable.kt",
+        "line": 288,
+        "col": 11,
+        "kind": "MemberCall",
+        "name": "hasNext"
+      },
+      {
+        "path": "arrow-libs/optics/arrow-optics-compiler-plugin/src/main/kotlin/arrow/optics/plugin/fir/OpticsChecker.kt",
+        "line": 100,
+        "col": 26,
+        "kind": "SimpleRef",
+        "name": "copyAnnotation"
+      },
+      {
+        "path": "arrow-libs/fx/arrow-fx-stm/src/commonMain/kotlin/arrow/fx/stm/TSet.kt",
+        "line": 6,
+        "col": 50,
+        "kind": "SimpleRef",
+        "name": "it"
+      },
+      {
+        "path": "arrow-libs/core/arrow-functions/src/commonMain/kotlin/arrow/core/currying.kt",
+        "line": 187,
+        "col": 241,
+        "kind": "SimpleRef",
+        "name": "p8"
+      },
+      {
+        "path": "arrow-libs/fx/arrow-collectors/src/commonMain/kotlin/arrow/collectors/Zip.kt",
+        "line": 130,
+        "col": 6,
+        "kind": "TypeRef",
+        "name": "NonSuspendCollector"
+      },
+      {
+        "path": "arrow-libs/core/arrow-core/src/commonTest/kotlin/arrow/core/IterableTest.kt",
+        "line": 191,
+        "col": 10,
+        "kind": "MemberCall",
+        "name": "list"
+      },
+      {
+        "path": "arrow-libs/core/arrow-functions/src/commonMain/kotlin/arrow/core/partials.kt",
+        "line": 1549,
+        "col": 202,
+        "kind": "TypeRef",
+        "name": "P20"
+      },
+      {
+        "path": "arrow-libs/core/arrow-core/src/jvmTest/kotlin/examples/example-either-37.kt",
+        "line": 14,
+        "col": 2,
+        "kind": "Call",
+        "name": "shouldThrow"
+      },
+      {
+        "path": "arrow-libs/optics/arrow-optics/src/commonTest/kotlin/arrow/optics/EveryTest.kt",
+        "line": 44,
+        "col": 24,
+        "kind": "MemberCall",
+        "name": "fold"
+      },
+      {
+        "path": "arrow-libs/fx/arrow-fx-coroutines/src/jvmTest/kotlin/arrow/fx/coroutines/ResourceTestJvm.kt",
+        "line": 56,
+        "col": 17,
+        "kind": "MemberCall",
+        "name": "get"
+      },
+      {
+        "path": "arrow-libs/core/arrow-functions/src/commonMain/kotlin/arrow/core/partials.kt",
+        "line": 1617,
+        "col": 141,
+        "kind": "TypeRef",
+        "name": "P6"
+      },
+      {
+        "path": "arrow-libs/core/arrow-functions/src/commonMain/kotlin/arrow/core/partials.kt",
+        "line": 545,
+        "col": 107,
+        "kind": "TypeRef",
+        "name": "P2"
+      },
+      {
+        "path": "arrow-libs/core/arrow-core-high-arity/src/commonMain/kotlin/arrow/core/raise/RaiseAccumulate.kt",
+        "line": 383,
+        "col": 12,
+        "kind": "TypeRef",
+        "name": "RaiseAccumulate"
+      },
+      {
+        "path": "arrow-libs/core/arrow-functions/src/commonMain/kotlin/arrow/core/partials.kt",
+        "line": 449,
+        "col": 97,
+        "kind": "TypeRef",
+        "name": "P2"
+      },
+      {
+        "path": "arrow-libs/core/arrow-functions/src/commonMain/kotlin/arrow/core/partials.kt",
+        "line": 608,
+        "col": 124,
+        "kind": "TypeRef",
+        "name": "P5"
+      },
+      {
+        "path": "arrow-libs/core/arrow-core/src/commonTest/kotlin/arrow/core/EitherTest.kt",
+        "line": 70,
+        "col": 28,
+        "kind": "Call",
+        "name": "runTest"
+      },
+      {
+        "path": "arrow-libs/resilience/arrow-resilience/src/commonMain/kotlin/arrow/resilience/Schedule.kt",
+        "line": 374,
+        "col": 48,
+        "kind": "TypeRef",
+        "name": "Decision"
+      },
+      {
+        "path": "arrow-libs/core/arrow-core/src/commonTest/kotlin/arrow/core/NonEmptyCollectionTest.kt",
+        "line": 60,
+        "col": 22,
+        "kind": "SimpleRef",
+        "name": "Arb"
+      },
+      {
+        "path": "arrow-libs/optics/arrow-optics-compiler-plugin/src/test/kotlin/arrow/optics/plugin/Compilation.kt",
+        "line": 49,
+        "col": 4,
+        "kind": "SimpleRef",
+        "name": "SourceFile"
+      },
+      {
+        "path": "arrow-libs/core/arrow-core/src/commonMain/kotlin/arrow/core/Iterable.kt",
+        "line": 266,
+        "col": 121,
+        "kind": "SimpleRef",
+        "name": "ii"
+      },
+      {
+        "path": "arrow-libs/optics/arrow-optics-compiler-plugin/src/main/kotlin/arrow/optics/plugin/OpticsModel.kt",
+        "line": 58,
+        "col": 49,
+        "kind": "MemberCall",
+        "name": "lowercaseChar"
+      },
+      {
+        "path": "arrow-libs/core/arrow-functions/src/commonMain/kotlin/arrow/core/partials.kt",
+        "line": 524,
+        "col": 119,
+        "kind": "TypeRef",
+        "name": "P5"
+      },
+      {
+        "path": "arrow-libs/core/arrow-functions/src/commonMain/kotlin/arrow/core/partials.kt",
+        "line": 1617,
+        "col": 314,
+        "kind": "TypeRef",
+        "name": "P16"
+      },
+      {
+        "path": "arrow-libs/core/arrow-eval/src/commonTest/kotlin/arrow/eval/SuspendEvalTest.kt",
+        "line": 149,
+        "col": 61,
+        "kind": "SimpleRef",
+        "name": "sideEffect"
+      },
+      {
+        "path": "arrow-libs/fx/arrow-fx-coroutines/src/commonTest/kotlin/arrow/fx/coroutines/BracketCaseTest.kt",
+        "line": 185,
+        "col": 20,
+        "kind": "Call",
+        "name": "CompletableDeferred"
+      },
+      {
+        "path": "arrow-libs/suspendapp/suspendapp-ktor/src/commonMain/kotlin/arrow/continuations/ktor/KtorServer.kt",
+        "line": 33,
+        "col": 19,
+        "kind": "TypeRef",
+        "name": "ApplicationEngine"
+      },
+      {
+        "path": "arrow-libs/core/arrow-core/src/commonMain/kotlin/arrow/core/map.kt",
+        "line": 247,
+        "col": 20,
+        "kind": "MemberCall",
+        "name": "containsKey"
+      },
+      {
+        "path": "arrow-libs/core/arrow-core/src/commonMain/kotlin/arrow/core/Sequence.kt",
+        "line": 252,
+        "col": 62,
+        "kind": "MemberCall",
+        "name": "hasNext"
+      },
+      {
+        "path": "arrow-libs/integrations/arrow-core-jackson/src/test/kotlin/arrow/integrations/jackson/module/NonEmptyListModuleTest.kt",
+        "line": 27,
+        "col": 77,
+        "kind": "SimpleRef",
+        "name": "Arb"
+      },
+      {
+        "path": "arrow-libs/core/arrow-functions/src/commonTest/kotlin/arrow/core/CurryingTest.kt",
+        "line": 559,
+        "col": 136,
+        "kind": "TypeRef",
+        "name": "String"
+      },
+      {
+        "path": "arrow-libs/core/arrow-functions/src/commonMain/kotlin/arrow/core/partials.kt",
+        "line": 1617,
+        "col": 157,
+        "kind": "TypeRef",
+        "name": "P10"
+      },
+      {
+        "path": "arrow-libs/fx/arrow-fx-coroutines/src/jvmTest/kotlin/examples/example-parzip-16.kt",
+        "line": 23,
+        "col": 1,
+        "kind": "Call",
+        "name": "println"
+      },
+      {
+        "path": "arrow-libs/core/arrow-functions/src/commonMain/kotlin/arrow/core/currying.kt",
+        "line": 210,
+        "col": 433,
+        "kind": "TypeRef",
+        "name": "P22"
+      },
+      {
+        "path": "arrow-libs/integrations/arrow-core-retrofit/src/test/kotlin/arrow/retrofit/adapter/either/networkhandling/CallErrorTestClient.kt",
+        "line": 14,
+        "col": 54,
+        "kind": "TypeRef",
+        "name": "Either"
+      },
+      {
+        "path": "arrow-libs/core/arrow-functions/src/commonTest/kotlin/arrow/core/PartialsTest.kt",
+        "line": 318,
+        "col": 53,
+        "kind": "SimpleRef",
+        "name": "a8"
+      },
+      {
+        "path": "arrow-libs/core/arrow-core/src/commonTest/kotlin/arrow/core/EitherTest.kt",
+        "line": 599,
+        "col": 31,
+        "kind": "SimpleRef",
+        "name": "Arb"
+      },
+      {
+        "path": "arrow-libs/core/arrow-core/src/commonMain/kotlin/arrow/core/Sequence.kt",
+        "line": 115,
+        "col": 22,
+        "kind": "MemberCall",
+        "name": "iterator"
+      },
+      {
+        "path": "arrow-libs/resilience/arrow-resilience/src/commonMain/kotlin/arrow/resilience/Schedule.kt",
+        "line": 60,
+        "col": 47,
+        "kind": "TypeRef",
+        "name": "Output"
+      },
+      {
+        "path": "arrow-libs/optics/arrow-optics/src/commonMain/kotlin/arrow/optics/Optional.kt",
+        "line": 86,
+        "col": 24,
+        "kind": "MemberCall",
+        "name": "fold"
+      },
+      {
+        "path": "arrow-libs/core/arrow-functions/src/commonMain/kotlin/arrow/core/partials.kt",
+        "line": 1678,
+        "col": 254,
+        "kind": "SimpleRef",
+        "name": "p15"
+      },
+      {
+        "path": "arrow-libs/core/arrow-exception-utils/src/jvmTest/kotlin/arrow/core/NonFatalJvmTest.kt",
+        "line": 14,
+        "col": 6,
+        "kind": "Call",
+        "name": "LinkageError"
+      },
+      {
+        "path": "arrow-libs/core/arrow-functions/src/commonMain/kotlin/arrow/core/partials.kt",
+        "line": 255,
+        "col": 73,
+        "kind": "TypeRef",
+        "name": "P10"
+      },
+      {
+        "path": "arrow-libs/core/arrow-functions/src/commonMain/kotlin/arrow/core/partials.kt",
+        "line": 869,
+        "col": 116,
+        "kind": "TypeRef",
+        "name": "P1"
+      },
+      {
+        "path": "arrow-libs/fx/arrow-fx-coroutines/src/commonTest/kotlin/arrow/fx/coroutines/ResourceTest.kt",
+        "line": 173,
+        "col": 4,
+        "kind": "SimpleRef",
+        "name": "exit"
+      },
+      {
+        "path": "arrow-libs/core/arrow-core/src/commonTest/kotlin/arrow/core/SequenceKTest.kt",
+        "line": 118,
+        "col": 6,
+        "kind": "SimpleRef",
+        "name": "Arb"
+      },
+      {
+        "path": "arrow-libs/core/arrow-functions/src/commonTest/kotlin/arrow/core/CurryingTest.kt",
+        "line": 622,
+        "col": 120,
+        "kind": "TypeRef",
+        "name": "String"
+      },
+      {
+        "path": "arrow-libs/core/arrow-functions/src/commonMain/kotlin/arrow/core/partials.kt",
+        "line": 279,
+        "col": 113,
+        "kind": "TypeRef",
+        "name": "P14"
+      },
+      {
+        "path": "arrow-libs/core/arrow-core/src/commonTest/kotlin/arrow/core/raise/StructuredConcurrencySpec.kt",
+        "line": 119,
+        "col": 20,
+        "kind": "MemberCall",
+        "name": "awaitAll"
+      },
+      {
+        "path": "arrow-libs/core/arrow-functions/src/commonMain/kotlin/arrow/core/partials.kt",
+        "line": 509,
+        "col": 217,
+        "kind": "TypeRef",
+        "name": "P3"
+      },
+      {
+        "path": "arrow-libs/optics/arrow-optics/src/commonMain/kotlin/arrow/optics/Traversal.kt",
+        "line": 618,
+        "col": 8,
+        "kind": "NamedArg",
+        "name": "get1"
+      },
+      {
+        "path": "arrow-libs/fx/arrow-fx-stm/src/commonTest/kotlin/arrow/fx/stm/TSemaphoreTest.kt",
+        "line": 40,
+        "col": 4,
+        "kind": "Call",
+        "name": "atomically"
+      },
+      {
+        "path": "arrow-libs/integrations/arrow-core-jackson2/src/test/kotlin/arrow/integrations/jackson/module/EitherModuleTest.kt",
+        "line": 134,
+        "col": 27,
+        "kind": "SimpleRef",
+        "name": "bar"
+      },
+      {
+        "path": "arrow-libs/integrations/arrow-raise-ktor-server/src/commonMain/kotlin/arrow/raise/ktor/server/routing/routing.kt",
+        "line": 57,
+        "col": 23,
+        "kind": "Call",
+        "name": "respondOrRaise"
+      },
+      {
+        "path": "arrow-libs/core/arrow-core/src/jvmTest/kotlin/examples/example-iterable-08.kt",
+        "line": 9,
+        "col": 73,
+        "kind": "MemberCall",
+        "name": "to"
+      },
+      {
+        "path": "arrow-libs/core/arrow-functions/src/commonMain/kotlin/arrow/core/partials.kt",
+        "line": 1433,
+        "col": 281,
+        "kind": "TypeRef",
+        "name": "P14"
+      },
+      {
+        "path": "arrow-libs/core/arrow-functions/src/commonMain/kotlin/arrow/core/partials.kt",
+        "line": 1701,
+        "col": 329,
+        "kind": "TypeRef",
+        "name": "P17"
+      },
+      {
+        "path": "arrow-libs/core/arrow-core/src/commonTest/kotlin/arrow/core/MapKTest.kt",
+        "line": 548,
+        "col": 34,
+        "kind": "SimpleRef",
+        "name": "mapB"
+      },
+      {
+        "path": "arrow-libs/core/arrow-functions/src/commonMain/kotlin/arrow/core/partials.kt",
+        "line": 1298,
+        "col": 175,
+        "kind": "SimpleRef",
+        "name": "p9"
+      },
+      {
+        "path": "arrow-libs/core/arrow-core/src/commonTest/kotlin/arrow/core/EitherTest.kt",
+        "line": 355,
+        "col": 12,
+        "kind": "MemberCall",
+        "name": "filterIsInstance"
+      },
+      {
+        "path": "arrow-libs/core/arrow-eval/src/commonTest/kotlin/arrow/eval/SuspendEvalTest.kt",
+        "line": 21,
+        "col": 6,
+        "kind": "SimpleRef",
+        "name": "SuspendEval"
+      },
+      {
+        "path": "arrow-libs/fx/arrow-fx-stm/src/commonMain/kotlin/arrow/fx/stm/STM.kt",
+        "line": 1044,
+        "col": 13,
+        "kind": "SimpleRef",
+        "name": "reads"
+      },
+      {
+        "path": "arrow-libs/core/arrow-functions/src/commonMain/kotlin/arrow/core/partials.kt",
+        "line": 83,
+        "col": 112,
+        "kind": "TypeRef",
+        "name": "P4"
+      },
+      {
+        "path": "arrow-libs/core/arrow-annotations/src/commonMain/kotlin/arrow/synthetic.kt",
+        "line": 13,
+        "col": 2,
+        "kind": "SimpleRef",
+        "name": "AnnotationTarget"
+      },
+      {
+        "path": "arrow-libs/core/arrow-functions/src/commonMain/kotlin/arrow/core/partials.kt",
+        "line": 521,
+        "col": 283,
+        "kind": "TypeRef",
+        "name": "P17"
+      },
+      {
+        "path": "arrow-libs/fx/arrow-fx-stm/src/commonTest/kotlin/arrow/fx/stm/TMVarTest.kt",
+        "line": 91,
+        "col": 9,
+        "kind": "MemberCall",
+        "name": "read"
+      },
+      {
+        "path": "arrow-libs/core/arrow-core/src/commonMain/kotlin/arrow/core/raise/context/RaiseAccumulateCombineContext.kt",
+        "line": 265,
+        "col": 52,
+        "kind": "TypeRef",
+        "name": "Error"
+      },
+      {
+        "path": "arrow-libs/core/arrow-functions/src/commonMain/kotlin/arrow/core/partials.kt",
+        "line": 1501,
+        "col": 259,
+        "kind": "TypeRef",
+        "name": "P7"
+      },
+      {
+        "path": "arrow-libs/core/arrow-core/src/commonMain/kotlin/arrow/core/raise/context/RaiseAccumulateCombineContext.kt",
+        "line": 248,
+        "col": 17,
+        "kind": "SimpleRef",
+        "name": "action7"
+      },
+      {
+        "path": "arrow-libs/core/arrow-core-high-arity/src/commonMain/kotlin/arrow/core/map.kt",
+        "line": 348,
+        "col": 24,
+        "kind": "TypeRef",
+        "name": "T3"
+      },
+      {
+        "path": "arrow-libs/core/arrow-functions/src/commonMain/kotlin/arrow/core/currying.kt",
+        "line": 47,
+        "col": 154,
+        "kind": "TypeRef",
+        "name": "P16"
+      },
+      {
+        "path": "arrow-libs/core/arrow-functions/src/commonMain/kotlin/arrow/core/partials.kt",
+        "line": 362,
+        "col": 235,
+        "kind": "TypeRef",
+        "name": "P14"
+      },
+      {
+        "path": "arrow-libs/core/arrow-functions/src/commonTest/kotlin/arrow/core/CurryingTest.kt",
+        "line": 531,
+        "col": 90,
+        "kind": "Call",
+        "name": "arb"
+      },
+      {
+        "path": "arrow-libs/fx/arrow-fx-coroutines/src/commonTest/kotlin/arrow/fx/coroutines/ParZip6Test.kt",
+        "line": 157,
+        "col": 57,
+        "kind": "Call",
+        "name": "awaitExitCase"
+      },
+      {
+        "path": "arrow-libs/core/arrow-functions/src/commonTest/kotlin/arrow/core/CurryingTest.kt",
+        "line": 708,
+        "col": 37,
+        "kind": "SimpleRef",
+        "name": "a6"
+      },
+      {
+        "path": "arrow-libs/core/arrow-functions/src/commonMain/kotlin/arrow/core/partials.kt",
+        "line": 1429,
+        "col": 106,
+        "kind": "TypeRef",
+        "name": "P1"
+      },
+      {
+        "path": "arrow-libs/resilience/arrow-resilience/src/commonMain/kotlin/arrow/resilience/Schedule.kt",
+        "line": 367,
+        "col": 38,
+        "kind": "TypeRef",
+        "name": "Input"
+      },
+      {
+        "path": "arrow-libs/core/arrow-functions/src/commonMain/kotlin/arrow/core/partials.kt",
+        "line": 878,
+        "col": 40,
+        "kind": "TypeRef",
+        "name": "P6"
+      },
+      {
+        "path": "arrow-libs/core/arrow-core-high-arity/src/commonMain/kotlin/arrow/core/Iterable.kt",
+        "line": 777,
+        "col": 4,
+        "kind": "SimpleRef",
+        "name": "t18"
+      },
+      {
+        "path": "arrow-libs/core/arrow-core/src/commonMain/kotlin/arrow/core/raise/Mappers.kt",
+        "line": 36,
+        "col": 87,
+        "kind": "TypeRef",
+        "name": "Result"
+      },
+      {
+        "path": "arrow-libs/optics/arrow-optics/src/commonTest/kotlin/arrow/optics/instances/IndexInstanceTest.kt",
+        "line": 36,
+        "col": 22,
+        "kind": "MemberCall",
+        "name": "functionAToB"
+      },
+      {
+        "path": "arrow-libs/optics/arrow-optics-compiler-plugin/src/main/kotlin/arrow/optics/plugin/fir/FirOpticsExtractor.kt",
+        "line": 732,
+        "col": 54,
+        "kind": "TypeRef",
+        "name": "FirResolvedTypeRef"
+      },
+      {
+        "path": "arrow-libs/optics/arrow-optics-compiler-plugin/src/main/kotlin/arrow/optics/plugin/fir/OpticsChecker.kt",
+        "line": 113,
+        "col": 52,
+        "kind": "SimpleRef",
+        "name": "foci"
+      },
+      {
+        "path": "arrow-libs/integrations/arrow-core-jackson2/src/test/kotlin/arrow/integrations/jackson/module/NonEmptyListModuleTest.kt",
+        "line": 58,
+        "col": 86,
+        "kind": "MemberAccess",
+        "name": "java"
+      },
+      {
+        "path": "arrow-libs/core/arrow-functions/src/commonMain/kotlin/arrow/core/currying.kt",
+        "line": 116,
+        "col": 161,
+        "kind": "TypeRef",
+        "name": "P18"
+      },
+      {
+        "path": "arrow-libs/core/arrow-functions/src/commonMain/kotlin/arrow/core/partials.kt",
+        "line": 707,
+        "col": 138,
+        "kind": "TypeRef",
+        "name": "P6"
+      },
+      {
+        "path": "arrow-libs/core/arrow-functions/src/commonTest/kotlin/arrow/core/CurryingTest.kt",
+        "line": 265,
+        "col": 19,
+        "kind": "Call",
+        "name": "runTest"
+      },
+      {
+        "path": "arrow-libs/core/arrow-core-high-arity/src/commonMain/kotlin/arrow/core/raise/RaiseAccumulate.kt",
+        "line": 458,
+        "col": 41,
+        "kind": "MemberAccess",
+        "name": "EXACTLY_ONCE"
+      },
+      {
+        "path": "arrow-libs/core/arrow-functions/src/commonTest/kotlin/arrow/core/FunctionSyntaxTest.kt",
+        "line": 18,
+        "col": 35,
+        "kind": "MemberCall",
+        "name": "andThen"
+      },
+      {
+        "path": "arrow-libs/core/arrow-functions/src/commonMain/kotlin/arrow/core/partials.kt",
+        "line": 1741,
+        "col": 356,
+        "kind": "TypeRef",
+        "name": "P22"
+      },
+      {
+        "path": "arrow-libs/core/arrow-functions/src/commonMain/kotlin/arrow/core/partials.kt",
+        "line": 793,
+        "col": 100,
+        "kind": "TypeRef",
+        "name": "P4"
+      },
+      {
+        "path": "arrow-libs/core/arrow-functions/src/commonTest/kotlin/arrow/core/CurryingTest.kt",
+        "line": 614,
+        "col": 210,
+        "kind": "SimpleRef",
+        "name": "a19"
+      },
+      {
+        "path": "arrow-libs/fx/arrow-fx-stm/src/commonMain/kotlin/arrow/fx/stm/internal/Impl.kt",
+        "line": 194,
+        "col": 18,
+        "kind": "Call",
+        "name": "STMFrame"
+      },
+      {
+        "path": "arrow-libs/core/arrow-core/src/commonMain/kotlin/arrow/core/raise/context/RaiseAccumulateCombineContext.kt",
+        "line": 186,
+        "col": 70,
+        "kind": "SimpleRef",
+        "name": "action4"
+      },
+      {
+        "path": "arrow-libs/core/arrow-functions/src/commonMain/kotlin/arrow/core/partials.kt",
+        "line": 738,
+        "col": 151,
+        "kind": "TypeRef",
+        "name": "P18"
+      },
+      {
+        "path": "arrow-libs/core/arrow-functions/src/commonTest/kotlin/arrow/core/CurryingTest.kt",
+        "line": 766,
+        "col": 53,
+        "kind": "SimpleRef",
+        "name": "a10"
+      },
+      {
+        "path": "arrow-libs/core/arrow-core-high-arity/src/commonMain/kotlin/arrow/core/raise/RaiseAccumulate.kt",
+        "line": 631,
+        "col": 30,
+        "kind": "Call",
+        "name": "action18"
+      },
+      {
+        "path": "arrow-libs/fx/arrow-fx-coroutines/src/commonTest/kotlin/arrow/fx/coroutines/RaiseRacingTest.kt",
+        "line": 366,
+        "col": 58,
+        "kind": "MemberAccess",
+        "name": "message"
+      },
+      {
+        "path": "arrow-libs/core/arrow-functions/src/commonMain/kotlin/arrow/core/partials.kt",
+        "line": 618,
+        "col": 211,
+        "kind": "SimpleRef",
+        "name": "p8"
+      },
+      {
+        "path": "arrow-libs/core/arrow-functions/src/commonTest/kotlin/arrow/core/MemoizationTest.kt",
+        "line": 71,
+        "col": 4,
+        "kind": "Call",
+        "name": "memoized"
+      },
+      {
+        "path": "arrow-libs/resilience/arrow-resilience/src/commonTest/kotlin/arrow/resilience/FlowTest.kt",
+        "line": 41,
+        "col": 28,
+        "kind": "MemberCall",
+        "name": "nextLong"
+      },
+      {
+        "path": "arrow-libs/core/arrow-core/src/commonTest/kotlin/arrow/core/SequenceKTest.kt",
+        "line": 371,
+        "col": 58,
+        "kind": "MemberCall",
+        "name": "shouldBe"
+      },
+      {
+        "path": "arrow-libs/core/arrow-core/src/commonMain/kotlin/arrow/core/raise/Fold.kt",
+        "line": 301,
+        "col": 9,
+        "kind": "TypeRef",
+        "name": "Raise"
+      },
+      {
+        "path": "arrow-libs/fx/arrow-fx-coroutines/src/commonTest/kotlin/arrow/fx/coroutines/ParZip9Test.kt",
+        "line": 128,
+        "col": 11,
+        "kind": "MemberCall",
+        "name": "await"
+      },
+      {
+        "path": "arrow-libs/fx/arrow-fx-coroutines/src/commonTest/kotlin/arrow/fx/coroutines/ResourceTest.kt",
+        "line": 411,
+        "col": 21,
+        "kind": "TypeRef",
+        "name": "Int"
+      },
+      {
+        "path": "arrow-libs/core/arrow-functions/src/commonMain/kotlin/arrow/core/partials.kt",
+        "line": 1374,
+        "col": 177,
+        "kind": "SimpleRef",
+        "name": "p7"
+      },
+      {
+        "path": "arrow-libs/optics/arrow-optics/src/commonMain/kotlin/arrow/optics/Every.kt",
+        "line": 198,
+        "col": 45,
+        "kind": "MemberAccess",
+        "name": "first"
+      },
+      {
+        "path": "arrow-libs/fx/arrow-fx-stm/src/commonTest/kotlin/arrow/fx/stm/TSemaphoreTest.kt",
+        "line": 11,
+        "col": 44,
+        "kind": "Call",
+        "name": "atomically"
+      },
+      {
+        "path": "arrow-libs/core/arrow-functions/src/commonMain/kotlin/arrow/core/partials.kt",
+        "line": 719,
+        "col": 318,
+        "kind": "TypeRef",
+        "name": "P18"
+      },
+      {
+        "path": "arrow-libs/resilience/arrow-resilience/src/commonMain/kotlin/arrow/resilience/Schedule.kt",
+        "line": 118,
+        "col": 39,
+        "kind": "MemberCall",
+        "name": "right"
+      },
+      {
+        "path": "arrow-libs/core/arrow-functions/src/commonMain/kotlin/arrow/core/partials.kt",
+        "line": 1478,
+        "col": 48,
+        "kind": "TypeRef",
+        "name": "P6"
+      },
+      {
+        "path": "arrow-libs/core/arrow-functions/src/commonMain/kotlin/arrow/core/partials.kt",
+        "line": 594,
+        "col": 251,
+        "kind": "SimpleRef",
+        "name": "p16"
+      },
+      {
+        "path": "arrow-libs/core/arrow-functions/src/commonTest/kotlin/arrow/core/PartialsTest.kt",
+        "line": 426,
+        "col": 130,
+        "kind": "SimpleRef",
+        "name": "a8"
+      },
+      {
+        "path": "arrow-libs/integrations/arrow-core-serialization/src/commonTest/kotlin/arrow/core/serialization/ModuleTest.kt",
+        "line": 18,
+        "col": 60,
+        "kind": "TypeRef",
+        "name": "Ior"
+      },
+      {
+        "path": "arrow-libs/core/arrow-core/src/commonMain/kotlin/arrow/core/map.kt",
+        "line": 180,
+        "col": 1,
+        "kind": "AnnotationRef",
+        "name": "Suppress"
+      },
+      {
+        "path": "arrow-libs/resilience/arrow-resilience/src/commonTest/kotlin/arrow/resilience/CircuitBreakerTest.kt",
+        "line": 330,
+        "col": 4,
+        "kind": "Call",
+        "name": "assertTrue"
+      },
+      {
+        "path": "arrow-libs/integrations/arrow-core-retrofit/src/main/kotlin/arrow/retrofit/adapter/either/EitherCallAdapterFactory.kt",
+        "line": 106,
+        "col": 62,
+        "kind": "SimpleRef",
+        "name": "wrapperType"
+      },
+      {
+        "path": "arrow-libs/resilience/arrow-resilience/src/commonTest/kotlin/arrow/resilience/ScheduleTest.kt",
+        "line": 478,
+        "col": 14,
+        "kind": "SimpleRef",
+        "name": "decision"
+      },
+      {
+        "path": "arrow-libs/core/arrow-functions/src/commonTest/kotlin/arrow/core/PartialsTest.kt",
+        "line": 557,
+        "col": 320,
+        "kind": "SimpleRef",
+        "name": "p6"
+      },
+      {
+        "path": "arrow-libs/core/arrow-core/src/commonMain/kotlin/arrow/core/NonEmptyList.kt",
+        "line": 295,
+        "col": 15,
+        "kind": "MemberCall",
+        "name": "zip"
+      },
+      {
+        "path": "arrow-libs/fx/arrow-fx-coroutines/src/commonTest/kotlin/arrow/fx/coroutines/RacingTest.kt",
+        "line": 328,
+        "col": 11,
+        "kind": "SimpleRef",
+        "name": "handler"
+      },
+      {
+        "path": "arrow-libs/core/arrow-functions/src/commonTest/kotlin/arrow/core/CurryingTest.kt",
+        "line": 220,
+        "col": 200,
+        "kind": "SimpleRef",
+        "name": "a18"
+      },
+      {
+        "path": "arrow-libs/optics/arrow-optics-compiler-plugin/src/main/kotlin/arrow/optics/plugin/fir/FirOpticsExtractor.kt",
+        "line": 626,
+        "col": 104,
+        "kind": "SimpleRef",
+        "name": "param"
+      },
+      {
+        "path": "arrow-libs/core/arrow-core/src/commonTest/kotlin/arrow/core/EitherTest.kt",
+        "line": 846,
+        "col": 10,
+        "kind": "MemberCall",
+        "name": "either"
+      },
+      {
+        "path": "arrow-libs/core/arrow-functions/src/commonMain/kotlin/arrow/core/partials.kt",
+        "line": 965,
+        "col": 170,
+        "kind": "TypeRef",
+        "name": "P9"
+      },
+      {
+        "path": "arrow-libs/core/arrow-functions/src/commonMain/kotlin/arrow/core/currying.kt",
+        "line": 150,
+        "col": 123,
+        "kind": "TypeRef",
+        "name": "P4"
+      },
+      {
+        "path": "arrow-libs/core/arrow-functions/src/commonMain/kotlin/arrow/core/partials.kt",
+        "line": 650,
+        "col": 141,
+        "kind": "TypeRef",
+        "name": "P8"
+      },
+      {
+        "path": "arrow-libs/optics/arrow-optics-compiler-plugin/src/main/kotlin/arrow/optics/plugin/OpticsNames.kt",
+        "line": 45,
+        "col": 26,
+        "kind": "MemberCall",
+        "name": "identifier"
+      },
+      {
+        "path": "arrow-libs/fx/arrow-fx-coroutines/src/commonTest/kotlin/arrow/fx/coroutines/RacingTest.kt",
+        "line": 346,
+        "col": 57,
+        "kind": "MemberAccess",
+        "name": "message"
+      },
+      {
+        "path": "arrow-libs/core/arrow-core/src/commonMain/kotlin/arrow/core/Ior.kt",
+        "line": 403,
+        "col": 50,
+        "kind": "MemberAccess",
+        "name": "AT_MOST_ONCE"
+      },
+      {
+        "path": "arrow-libs/optics/arrow-optics/src/commonTest/kotlin/arrow/optics/PrismTest.kt",
+        "line": 114,
+        "col": 3,
+        "kind": "AnnotationRef",
+        "name": "Test"
+      },
+      {
+        "path": "arrow-libs/core/arrow-functions/src/commonMain/kotlin/arrow/core/partials.kt",
+        "line": 617,
+        "col": 285,
+        "kind": "TypeRef",
+        "name": "P14"
+      },
+      {
+        "path": "arrow-libs/fx/arrow-fx-coroutines/src/commonMain/kotlin/arrow/fx/coroutines/ParZip.kt",
+        "line": 193,
+        "col": 26,
+        "kind": "TypeRef",
+        "name": "CoroutineScope"
+      },
+      {
+        "path": "arrow-libs/fx/arrow-fx-coroutines/src/commonTest/kotlin/arrow/fx/coroutines/ParZip6Test.kt",
+        "line": 144,
+        "col": 60,
+        "kind": "Call",
+        "name": "runTestUsingDefaultDispatcher"
+      },
+      {
+        "path": "arrow-libs/fx/arrow-fx-stm/src/commonMain/kotlin/arrow/fx/stm/internal/Hamt.kt",
+        "line": 78,
+        "col": 32,
+        "kind": "SimpleRef",
+        "name": "newEl"
+      },
+      {
+        "path": "arrow-libs/core/arrow-functions/src/commonMain/kotlin/arrow/core/partials.kt",
+        "line": 759,
+        "col": 91,
+        "kind": "TypeRef",
+        "name": "P11"
+      },
+      {
+        "path": "arrow-libs/fx/arrow-fx-coroutines/src/commonTest/kotlin/arrow/fx/coroutines/ResourceTest.kt",
+        "line": 781,
+        "col": 38,
+        "kind": "MemberAccess",
+        "name": "UNLIMITED"
+      },
+      {
+        "path": "arrow-libs/core/arrow-functions/src/commonMain/kotlin/arrow/core/partials.kt",
+        "line": 650,
+        "col": 169,
+        "kind": "TypeRef",
+        "name": "P14"
+      },
+      {
+        "path": "arrow-libs/core/arrow-functions/src/commonMain/kotlin/arrow/core/partials.kt",
+        "line": 1630,
+        "col": 211,
+        "kind": "SimpleRef",
+        "name": "p5"
+      },
+      {
+        "path": "arrow-libs/core/arrow-functions/src/commonTest/kotlin/arrow/core/CurryingTest.kt",
+        "line": 493,
+        "col": 81,
+        "kind": "SimpleRef",
+        "name": "a6"
+      },
+      {
+        "path": "arrow-libs/core/arrow-core/src/jvmTest/kotlin/examples/example-option-08.kt",
+        "line": 7,
+        "col": 13,
+        "kind": "TypeRef",
+        "name": "Option"
+      },
+      {
+        "path": "arrow-libs/core/arrow-functions/src/commonMain/kotlin/arrow/core/partials.kt",
+        "line": 311,
+        "col": 90,
+        "kind": "TypeRef",
+        "name": "P4"
+      },
+      {
+        "path": "arrow-libs/optics/arrow-optics/src/commonMain/kotlin/arrow/optics/typeclasses/At.kt",
+        "line": 63,
+        "col": 15,
+        "kind": "SimpleRef",
+        "name": "map"
+      },
+      {
+        "path": "arrow-libs/core/arrow-core/src/commonTest/kotlin/arrow/core/IorTest.kt",
+        "line": 253,
+        "col": 14,
+        "kind": "TypeRef",
+        "name": "Ior"
+      },
+      {
+        "path": "arrow-libs/optics/arrow-optics-compiler-plugin/src/main/kotlin/arrow/optics/plugin/fir/OpticsCompanionGenerator.kt",
+        "line": 171,
+        "col": 24,
+        "kind": "SimpleRef",
+        "name": "focus"
+      },
+      {
+        "path": "arrow-libs/integrations/arrow-raise-ktor-server/src/jvmTest/kotlin/arrow/raise/ktor/server/response/RespondOrRaiseTest.kt",
+        "line": 276,
+        "col": 9,
+        "kind": "MemberCall",
+        "name": "bodyAsText"
+      },
+      {
+        "path": "arrow-libs/core/arrow-core/src/commonTest/kotlin/arrow/core/test/GeneratorsTest.kt",
+        "line": 30,
+        "col": 22,
+        "kind": "MemberAccess",
+        "name": "value"
+      },
+      {
+        "path": "arrow-libs/core/arrow-core/src/commonMain/kotlin/arrow/core/raise/context/Builders.kt",
+        "line": 54,
+        "col": 4,
+        "kind": "Call",
+        "name": "callsInPlace"
+      },
+      {
+        "path": "arrow-libs/core/arrow-functions/src/commonMain/kotlin/arrow/core/partials.kt",
+        "line": 1338,
+        "col": 93,
+        "kind": "TypeRef",
+        "name": "P12"
+      },
+      {
+        "path": "arrow-libs/fx/arrow-fx-coroutines/src/commonTest/kotlin/arrow/fx/coroutines/ParZip5Test.kt",
+        "line": 104,
+        "col": 8,
+        "kind": "SimpleRef",
+        "name": "Arb"
+      },
+      {
+        "path": "arrow-libs/optics/arrow-optics/src/commonMain/kotlin/arrow/optics/Lens.kt",
+        "line": 55,
+        "col": 28,
+        "kind": "Call",
+        "name": "set"
+      },
+      {
+        "path": "arrow-libs/core/arrow-core/src/commonTest/kotlin/arrow/core/TupleTest.kt",
+        "line": 98,
+        "col": 6,
+        "kind": "Call",
+        "name": "Tuple6"
+      },
+      {
+        "path": "arrow-libs/core/arrow-functions/src/commonMain/kotlin/arrow/core/partials.kt",
+        "line": 1578,
+        "col": 171,
+        "kind": "TypeRef",
+        "name": "P20"
+      },
+      {
+        "path": "arrow-libs/core/arrow-core/src/commonMain/kotlin/arrow/core/Either.kt",
+        "line": 969,
+        "col": 9,
+        "kind": "TypeRef",
+        "name": "Either"
+      },
+      {
+        "path": "arrow-libs/fx/arrow-fx-coroutines/src/commonMain/kotlin/arrow/fx/coroutines/Bracket.kt",
+        "line": 275,
+        "col": 8,
+        "kind": "SimpleRef",
+        "name": "exitCase"
+      },
+      {
+        "path": "arrow-libs/fx/arrow-fx-coroutines/src/commonMain/kotlin/arrow/fx/coroutines/ParZip.kt",
+        "line": 317,
+        "col": 27,
+        "kind": "Call",
+        "name": "fd"
+      },
+      {
+        "path": "arrow-libs/core/arrow-core-high-arity/src/commonMain/kotlin/arrow/core/raise/RaiseAccumulate.kt",
+        "line": 582,
+        "col": 41,
+        "kind": "TypeRef",
+        "name": "T15"
+      },
+      {
+        "path": "arrow-libs/fx/arrow-collectors/src/commonTest/kotlin/arrow/collectors/CollectorsTest.kt",
+        "line": 33,
+        "col": 63,
+        "kind": "MemberCall",
+        "name": "shouldBe"
+      },
+      {
+        "path": "arrow-libs/core/arrow-functions/src/commonTest/kotlin/arrow/core/PartialsTest.kt",
+        "line": 146,
+        "col": 31,
+        "kind": "SimpleRef",
+        "name": "a4"
+      },
+      {
+        "path": "arrow-libs/core/arrow-core-high-arity/src/commonMain/kotlin/arrow/core/map.kt",
+        "line": 231,
+        "col": 29,
+        "kind": "TypeRef",
+        "name": "T11"
+      },
+      {
+        "path": "arrow-libs/fx/arrow-fx-coroutines/src/commonTest/kotlin/arrow/fx/coroutines/ResourceTest.kt",
+        "line": 457,
+        "col": 86,
+        "kind": "SimpleRef",
+        "name": "ex"
+      },
+      {
+        "path": "arrow-libs/core/arrow-core/src/commonMain/kotlin/arrow/core/raise/context/RaiseAccumulateNelContext.kt",
+        "line": 261,
+        "col": 17,
+        "kind": "SimpleRef",
+        "name": "action8"
+      },
+      {
+        "path": "arrow-libs/fx/arrow-fx-coroutines/src/commonMain/kotlin/arrow/fx/coroutines/ParZipOrAccumulate.kt",
+        "line": 114,
+        "col": 21,
+        "kind": "SimpleRef",
+        "name": "InvocationKind"
+      },
+      {
+        "path": "arrow-libs/core/arrow-core/src/commonMain/kotlin/arrow/core/map.kt",
+        "line": 428,
+        "col": 2,
+        "kind": "Call",
+        "name": "forEach"
+      },
+      {
+        "path": "arrow-libs/optics/arrow-optics/src/commonMain/kotlin/arrow/optics/Every.kt",
+        "line": 293,
+        "col": 21,
+        "kind": "SimpleRef",
+        "name": "source"
+      },
+      {
+        "path": "arrow-libs/core/arrow-functions/src/commonTest/kotlin/arrow/core/PartialsTest.kt",
+        "line": 558,
+        "col": 41,
+        "kind": "SimpleRef",
+        "name": "a5"
+      },
+      {
+        "path": "arrow-libs/core/arrow-core/src/commonTest/kotlin/arrow/core/MapKTest.kt",
+        "line": 249,
+        "col": 19,
+        "kind": "MemberCall",
+        "name": "int"
+      },
+      {
+        "path": "arrow-libs/core/arrow-core-high-arity/src/commonMain/kotlin/arrow/core/Iterable.kt",
+        "line": 704,
+        "col": 8,
+        "kind": "SimpleRef",
+        "name": "tt11"
+      },
+      {
+        "path": "arrow-libs/core/arrow-eval/src/jvmTest/kotlin/arrow/eval/AtMostOnce.kt",
+        "line": 16,
+        "col": 11,
+        "kind": "MemberCall",
+        "name": "atMostOnce"
+      },
+      {
+        "path": "arrow-libs/fx/arrow-fx-coroutines/src/commonTest/kotlin/arrow/fx/coroutines/RaceNTest.kt",
+        "line": 59,
+        "col": 32,
+        "kind": "TypeRef",
+        "name": "ExitCase"
+      },
+      {
+        "path": "arrow-libs/core/arrow-functions/src/commonMain/kotlin/arrow/core/partials.kt",
+        "line": 632,
+        "col": 179,
+        "kind": "TypeRef",
+        "name": "P17"
+      },
+      {
+        "path": "arrow-libs/integrations/arrow-raise-ktor-server/src/commonMain/kotlin/arrow/raise/ktor/server/response/respondOrRaise.kt",
+        "line": 22,
+        "col": 3,
+        "kind": "TypeRef",
+        "name": "Unit"
+      },
+      {
+        "path": "arrow-libs/core/arrow-core/src/commonMain/kotlin/arrow/core/NonEmptyList.kt",
+        "line": 415,
+        "col": 26,
+        "kind": "TypeRef",
+        "name": "Comparable"
+      },
+      {
+        "path": "arrow-libs/optics/arrow-optics/src/commonTest/kotlin/arrow/optics/std/NonEmptyListTest.kt",
+        "line": 31,
+        "col": 18,
+        "kind": "SimpleRef",
+        "name": "Arb"
+      },
+      {
+        "path": "arrow-libs/core/arrow-functions/src/commonMain/kotlin/arrow/core/partials.kt",
+        "line": 465,
+        "col": 221,
+        "kind": "SimpleRef",
+        "name": "p14"
+      },
+      {
+        "path": "arrow-libs/core/arrow-functions/src/commonMain/kotlin/arrow/core/partials.kt",
+        "line": 302,
+        "col": 129,
+        "kind": "TypeRef",
+        "name": "P13"
+      },
+      {
+        "path": "arrow-libs/integrations/arrow-core-jackson2/src/main/kotlin/arrow/integrations/jackson/module/internal/ProductTypeSerializer.kt",
+        "line": 9,
+        "col": 26,
+        "kind": "TypeRef",
+        "name": "String"
+      },
+      {
+        "path": "arrow-libs/core/arrow-functions/src/commonMain/kotlin/arrow/core/partials.kt",
+        "line": 156,
+        "col": 85,
+        "kind": "SimpleRef",
+        "name": "p1"
+      },
+      {
+        "path": "arrow-libs/fx/arrow-fx-stm/src/commonTest/kotlin/arrow/fx/stm/TMVarTest.kt",
+        "line": 99,
+        "col": 19,
+        "kind": "SimpleRef",
+        "name": "tm"
+      },
+      {
+        "path": "arrow-libs/optics/arrow-optics/src/commonTest/kotlin/arrow/optics/std/TupleTest.kt",
+        "line": 141,
+        "col": 14,
+        "kind": "MemberCall",
+        "name": "boolean"
+      },
+      {
+        "path": "arrow-libs/core/arrow-core/src/commonMain/kotlin/arrow/core/Either.kt",
+        "line": 875,
+        "col": 9,
+        "kind": "TypeRef",
+        "name": "Either"
+      },
+      {
+        "path": "arrow-libs/core/arrow-functions/src/commonMain/kotlin/arrow/core/partials.kt",
+        "line": 542,
+        "col": 228,
+        "kind": "TypeRef",
+        "name": "P4"
+      },
+      {
+        "path": "arrow-libs/optics/arrow-optics/src/commonTest/kotlin/arrow/optics/LensTest.kt",
+        "line": 108,
+        "col": 11,
+        "kind": "MemberCall",
+        "name": "token"
+      },
+      {
+        "path": "arrow-libs/core/arrow-core-high-arity/src/commonMain/kotlin/arrow/core/Sequence.kt",
+        "line": 772,
+        "col": 20,
+        "kind": "SimpleRef",
+        "name": "s2"
+      },
+      {
+        "path": "arrow-libs/core/arrow-functions/src/commonTest/kotlin/arrow/core/CurryingTest.kt",
+        "line": 351,
+        "col": 121,
+        "kind": "SimpleRef",
+        "name": "a5"
+      },
+      {
+        "path": "arrow-libs/core/arrow-core/src/commonMain/kotlin/arrow/core/raise/RaiseAccumulate.kt",
+        "line": 1149,
+        "col": 2,
+        "kind": "Call",
+        "name": "TolerantAccumulate"
+      },
+      {
+        "path": "arrow-libs/optics/arrow-optics-compiler-plugin/src/main/kotlin/arrow/optics/plugin/fir/OpticsDslGenerator.kt",
+        "line": 161,
+        "col": 14,
+        "kind": "Call",
+        "name": "copyTypeParameters"
+      },
+      {
+        "path": "arrow-libs/fx/arrow-fx-coroutines/src/jvmTest/kotlin/arrow/fx/coroutines/ParZip5JvmTest.kt",
+        "line": 33,
+        "col": 8,
+        "kind": "SimpleRef",
+        "name": "s4"
+      },
+      {
+        "path": "arrow-libs/optics/arrow-optics/src/commonMain/kotlin/arrow/optics/Traversal.kt",
+        "line": 256,
+        "col": 23,
+        "kind": "SimpleRef",
+        "name": "source"
+      },
+      {
+        "path": "arrow-libs/core/arrow-core/src/commonMain/kotlin/arrow/core/raise/Builders.kt",
+        "line": 167,
+        "col": 26,
+        "kind": "MemberCall",
+        "name": "get"
+      },
+      {
+        "path": "arrow-libs/fx/arrow-fx-coroutines/src/commonTest/kotlin/arrow/fx/coroutines/CyclicBarrierSpec.kt",
+        "line": 147,
+        "col": 6,
+        "kind": "SimpleRef",
+        "name": "exits"
+      },
+      {
+        "path": "arrow-libs/fx/arrow-fx-stm/src/jvmTest/kotlin/examples/example-tqueue-02.kt",
+        "line": 10,
+        "col": 7,
+        "kind": "MemberCall",
+        "name": "write"
+      },
+      {
+        "path": "arrow-libs/core/arrow-functions/src/commonMain/kotlin/arrow/core/partials.kt",
+        "line": 236,
+        "col": 109,
+        "kind": "TypeRef",
+        "name": "P11"
+      },
+      {
+        "path": "arrow-libs/core/arrow-functions/src/commonMain/kotlin/arrow/core/currying.kt",
+        "line": 237,
+        "col": 49,
+        "kind": "TypeRef",
+        "name": "P1"
+      },
+      {
+        "path": "arrow-libs/core/arrow-core/src/commonMain/kotlin/arrow/core/Either.kt",
+        "line": 1034,
+        "col": 53,
+        "kind": "MemberCall",
+        "name": "combine"
+      },
+      {
+        "path": "arrow-libs/core/arrow-core/src/commonMain/kotlin/arrow/core/raise/Raise.kt",
+        "line": 301,
+        "col": 28,
+        "kind": "MemberCall",
+        "name": "bind"
+      },
+      {
+        "path": "arrow-libs/optics/arrow-optics-ksp-plugin/src/main/kotlin/arrow/optics/plugin/internals/processor.kt",
+        "line": 222,
+        "col": 75,
+        "kind": "SimpleRef",
+        "name": "primaryConstructor"
+      },
+      {
+        "path": "arrow-libs/fx/arrow-fx-stm/src/jvmTest/kotlin/examples/example-tarray-03.kt",
+        "line": 8,
+        "col": 20,
+        "kind": "MemberCall",
+        "name": "new"
+      },
+      {
+        "path": "arrow-libs/core/arrow-functions/src/commonMain/kotlin/arrow/core/partials.kt",
+        "line": 1521,
+        "col": 111,
+        "kind": "TypeRef",
+        "name": "P1"
+      },
+      {
+        "path": "arrow-libs/core/arrow-core/src/commonTest/kotlin/arrow/core/raise/SingletonSpec.kt",
+        "line": 184,
+        "col": 8,
+        "kind": "SimpleRef",
+        "name": "recovered"
+      },
+      {
+        "path": "arrow-libs/core/arrow-functions/src/commonMain/kotlin/arrow/core/partials.kt",
+        "line": 1713,
+        "col": 262,
+        "kind": "TypeRef",
+        "name": "P1"
+      },
+      {
+        "path": "arrow-libs/core/arrow-core/src/commonTest/kotlin/arrow/core/EitherTest.kt",
+        "line": 874,
+        "col": 3,
+        "kind": "AnnotationRef",
+        "name": "Test"
+      },
+      {
+        "path": "arrow-libs/core/arrow-functions/src/commonMain/kotlin/arrow/core/partials.kt",
+        "line": 596,
+        "col": 194,
+        "kind": "TypeRef",
+        "name": "P20"
+      },
+      {
+        "path": "arrow-libs/core/arrow-core/src/commonTest/kotlin/arrow/core/raise/NullableSpec.kt",
+        "line": 92,
+        "col": 8,
+        "kind": "Call",
+        "name": "ignoreErrors"
+      },
+      {
+        "path": "arrow-libs/fx/arrow-fx-coroutines/src/commonTest/kotlin/arrow/fx/coroutines/ResourceTest.kt",
+        "line": 128,
+        "col": 6,
+        "kind": "SimpleRef",
+        "name": "Arb"
+      },
+      {
+        "path": "arrow-libs/core/arrow-functions/src/commonMain/kotlin/arrow/core/partials.kt",
+        "line": 650,
+        "col": 199,
+        "kind": "TypeRef",
+        "name": "P20"
+      },
+      {
+        "path": "arrow-libs/fx/arrow-fx-coroutines/src/commonMain/kotlin/arrow/fx/coroutines/ParZipOrAccumulate.kt",
+        "line": 289,
+        "col": 36,
+        "kind": "MemberAccess",
+        "name": "AT_MOST_ONCE"
+      },
+      {
+        "path": "arrow-libs/core/arrow-core/src/commonTest/kotlin/arrow/core/raise/SingletonSpec.kt",
+        "line": 73,
+        "col": 8,
+        "kind": "Call",
+        "name": "raise"
+      },
+      {
+        "path": "arrow-libs/core/arrow-functions/src/commonMain/kotlin/arrow/core/partials.kt",
+        "line": 164,
+        "col": 142,
+        "kind": "TypeRef",
+        "name": "P5"
+      },
+      {
+        "path": "arrow-libs/core/arrow-functions/src/commonMain/kotlin/arrow/core/partials.kt",
+        "line": 420,
+        "col": 56,
+        "kind": "TypeRef",
+        "name": "P8"
+      },
+      {
+        "path": "arrow-libs/fx/arrow-fx-coroutines/src/commonTest/kotlin/arrow/fx/coroutines/Generators.kt",
+        "line": 114,
+        "col": 72,
+        "kind": "Call",
+        "name": "MatcherResult"
+      },
+      {
+        "path": "arrow-libs/core/arrow-core-high-arity/src/commonMain/kotlin/arrow/core/raise/RaiseAccumulate.kt",
+        "line": 44,
+        "col": 29,
+        "kind": "Call",
+        "name": "action6"
+      },
+      {
+        "path": "arrow-libs/core/arrow-core/src/commonTest/kotlin/arrow/core/SequenceKTest.kt",
+        "line": 360,
+        "col": 57,
+        "kind": "MemberCall",
+        "name": "shouldBe"
+      },
+      {
+        "path": "arrow-libs/fx/arrow-fx-coroutines/src/commonTest/kotlin/arrow/fx/coroutines/CountDownLatchSpec.kt",
+        "line": 60,
+        "col": 36,
+        "kind": "MemberCall",
+        "name": "countDown"
+      },
+      {
+        "path": "arrow-libs/integrations/arrow-raise-ktor-server-resources/src/commonMain/kotlin/arrow/raise/ktor/server/resources/routingResources.kt",
+        "line": 40,
+        "col": 25,
+        "kind": "SimpleRef",
+        "name": "call"
+      },
+      {
+        "path": "arrow-libs/fx/arrow-fx-coroutines/src/jvmTest/kotlin/arrow/fx/coroutines/ParMapJvmTest.kt",
+        "line": 75,
+        "col": 31,
+        "kind": "SimpleRef",
+        "name": "Int"
+      },
+      {
+        "path": "arrow-libs/core/arrow-functions/src/commonMain/kotlin/arrow/core/partials.kt",
+        "line": 362,
+        "col": 195,
+        "kind": "TypeRef",
+        "name": "P5"
+      },
+      {
+        "path": "arrow-libs/core/arrow-core/src/jvmTest/kotlin/examples/example-sequence-06.kt",
+        "line": 12,
+        "col": 24,
+        "kind": "SimpleRef",
+        "name": "noPadding"
+      },
+      {
+        "path": "arrow-libs/core/arrow-core/src/commonTest/kotlin/arrow/core/IterableTest.kt",
+        "line": 51,
+        "col": 70,
+        "kind": "MemberCall",
+        "name": "right"
+      },
+      {
+        "path": "arrow-libs/core/arrow-core/src/commonMain/kotlin/arrow/core/NonEmptyList.kt",
+        "line": 205,
+        "col": 4,
+        "kind": "Call",
+        "name": "NonEmptyList"
+      },
+      {
+        "path": "arrow-libs/core/arrow-functions/src/commonMain/kotlin/arrow/core/partials.kt",
+        "line": 627,
+        "col": 16,
+        "kind": "TypeRef",
+        "name": "P2"
+      },
+      {
+        "path": "arrow-libs/core/arrow-functions/src/commonMain/kotlin/arrow/core/partials.kt",
+        "line": 1202,
+        "col": 159,
+        "kind": "SimpleRef",
+        "name": "p7"
+      },
+      {
+        "path": "arrow-libs/resilience/arrow-resilience/src/commonMain/kotlin/arrow/resilience/Schedule.kt",
+        "line": 117,
+        "col": 84,
+        "kind": "TypeRef",
+        "name": "Input"
+      },
+      {
+        "path": "arrow-libs/core/arrow-functions/src/commonTest/kotlin/arrow/core/CurryingTest.kt",
+        "line": 551,
+        "col": 48,
+        "kind": "SimpleRef",
+        "name": "a8"
+      },
+      {
+        "path": "arrow-libs/core/arrow-functions/src/commonMain/kotlin/arrow/core/partials.kt",
+        "line": 1010,
+        "col": 119,
+        "kind": "SimpleRef",
+        "name": "p7"
+      },
+      {
+        "path": "arrow-libs/core/arrow-functions/src/commonMain/kotlin/arrow/core/partials.kt",
+        "line": 945,
+        "col": 70,
+        "kind": "TypeRef",
+        "name": "P2"
+      },
+      {
+        "path": "arrow-libs/optics/arrow-optics/src/commonMain/kotlin/arrow/optics/Optional.kt",
+        "line": 135,
+        "col": 4,
+        "kind": "Call",
+        "name": "POptional"
+      },
+      {
+        "path": "arrow-libs/core/arrow-functions/src/commonMain/kotlin/arrow/core/partials.kt",
+        "line": 1296,
+        "col": 1,
+        "kind": "AnnotationRef",
+        "name": "JvmName"
+      },
+      {
+        "path": "arrow-libs/optics/arrow-optics-ksp-plugin/src/main/kotlin/arrow/optics/plugin/internals/processor.kt",
+        "line": 138,
+        "col": 8,
+        "kind": "SimpleRef",
+        "name": "logger"
+      },
+      {
+        "path": "arrow-libs/optics/arrow-optics/src/commonMain/kotlin/arrow/optics/Every.kt",
+        "line": 60,
+        "col": 6,
+        "kind": "SimpleRef",
+        "name": "source"
+      },
+      {
+        "path": "arrow-libs/core/arrow-functions/src/commonMain/kotlin/arrow/core/currying.kt",
+        "line": 53,
+        "col": 261,
+        "kind": "TypeRef",
+        "name": "P9"
+      },
+      {
+        "path": "arrow-libs/core/arrow-functions/src/commonTest/kotlin/arrow/core/CurryingTest.kt",
+        "line": 715,
+        "col": 184,
+        "kind": "SimpleRef",
+        "name": "p3"
+      },
+      {
+        "path": "arrow-libs/optics/arrow-optics/src/commonTest/kotlin/arrow/optics/OptionalTest.kt",
+        "line": 78,
+        "col": 57,
+        "kind": "SimpleRef",
+        "name": "ints"
+      },
+      {
+        "path": "arrow-libs/integrations/arrow-resilience-ktor-client/src/commonMain/kotlin/arrow/resilience/ktor/client/HttpRequestSchedule.kt",
+        "line": 55,
+        "col": 4,
+        "kind": "Call",
+        "name": "on"
+      },
+      {
+        "path": "arrow-libs/integrations/arrow-core-jackson2/src/main/kotlin/arrow/integrations/jackson/module/internal/ProductTypeDeserializer.kt",
+        "line": 45,
+        "col": 11,
+        "kind": "TypeRef",
+        "name": "arrow"
+      },
+      {
+        "path": "arrow-libs/optics/arrow-optics/src/commonMain/kotlin/arrow/optics/typeclasses/Snoc.kt",
+        "line": 83,
+        "col": 38,
+        "kind": "TypeRef",
+        "name": "Char"
+      },
+      {
+        "path": "arrow-libs/core/arrow-functions/src/commonTest/kotlin/arrow/core/PartialsTest.kt",
+        "line": 461,
+        "col": 167,
+        "kind": "SimpleRef",
+        "name": "a14"
+      },
+      {
+        "path": "arrow-libs/integrations/arrow-core-jackson/src/test/kotlin/arrow/integrations/jackson/module/IorModuleTest.kt",
+        "line": 88,
+        "col": 49,
+        "kind": "SimpleRef",
+        "name": "original"
+      },
+      {
+        "path": "arrow-libs/core/arrow-core/src/commonTest/kotlin/arrow/core/raise/IorSpec.kt",
+        "line": 283,
+        "col": 52,
+        "kind": "MemberAccess",
+        "name": "value"
+      },
+      {
+        "path": "arrow-libs/core/arrow-core/src/commonTest/kotlin/arrow/core/UtilsTest.kt",
+        "line": 21,
+        "col": 53,
+        "kind": "SimpleRef",
+        "name": "value"
+      },
+      {
+        "path": "arrow-libs/fx/arrow-fx-coroutines/src/commonTest/kotlin/arrow/fx/coroutines/RaiseRacingTest.kt",
+        "line": 335,
+        "col": 27,
+        "kind": "Call",
+        "name": "CompletableDeferred"
+      },
+      {
+        "path": "arrow-libs/core/arrow-core/src/commonMain/kotlin/arrow/core/map.kt",
+        "line": 353,
+        "col": 18,
+        "kind": "TypeRef",
+        "name": "Map"
+      },
+      {
+        "path": "arrow-libs/core/arrow-functions/src/commonMain/kotlin/arrow/core/partials.kt",
+        "line": 462,
+        "col": 165,
+        "kind": "SimpleRef",
+        "name": "p4"
+      },
+      {
+        "path": "arrow-libs/core/arrow-core/src/commonMain/kotlin/arrow/core/Iterable.kt",
+        "line": 286,
+        "col": 14,
+        "kind": "TypeRef",
+        "name": "Collection"
+      },
+      {
+        "path": "arrow-libs/core/arrow-core/src/commonMain/kotlin/arrow/core/raise/context/RaiseAccumulateNelContext.kt",
+        "line": 76,
+        "col": 3,
+        "kind": "TypeRef",
+        "name": "Unit"
+      },
+      {
+        "path": "arrow-libs/integrations/arrow-raise-ktor-server/src/commonMain/kotlin/arrow/raise/ktor/server/routing/routingReceiving.kt",
+        "line": 38,
+        "col": 40,
+        "kind": "SimpleRef",
+        "name": "statusCode"
+      },
+      {
+        "path": "arrow-libs/core/arrow-core-high-arity/src/commonMain/kotlin/arrow/core/map.kt",
+        "line": 611,
+        "col": 25,
+        "kind": "SimpleRef",
+        "name": "key"
+      },
+      {
+        "path": "arrow-libs/resilience/arrow-resilience/src/commonMain/kotlin/arrow/resilience/CircuitBreaker.kt",
+        "line": 275,
+        "col": 34,
+        "kind": "SimpleRef",
+        "name": "nextTimeout"
+      },
+      {
+        "path": "arrow-libs/integrations/arrow-core-serialization/src/commonMain/kotlin/arrow/core/serialization/IorSerializer.kt",
+        "line": 56,
+        "col": 27,
+        "kind": "SimpleRef",
+        "name": "rightValue"
+      },
+      {
+        "path": "arrow-libs/fx/arrow-fx-coroutines/src/jvmTest/kotlin/arrow/fx/coroutines/ParZip6JvmTest.kt",
+        "line": 101,
+        "col": 18,
+        "kind": "Call",
+        "name": "awaitCancellation"
+      },
+      {
+        "path": "arrow-libs/integrations/arrow-core-jackson2/src/main/kotlin/arrow/integrations/jackson/module/internal/ProductTypeDeserializer.kt",
+        "line": 37,
+        "col": 23,
+        "kind": "SimpleRef",
+        "name": "injectField"
+      },
+      {
+        "path": "arrow-libs/core/arrow-functions/src/commonMain/kotlin/arrow/core/currying.kt",
+        "line": 48,
+        "col": 104,
+        "kind": "TypeRef",
+        "name": "P9"
+      },
+      {
+        "path": "arrow-libs/core/arrow-core/src/commonTest/kotlin/arrow/core/EitherTest.kt",
+        "line": 791,
+        "col": 6,
+        "kind": "SimpleRef",
+        "name": "Arb"
+      },
+      {
+        "path": "arrow-libs/fx/arrow-fx-coroutines/src/commonTest/kotlin/arrow/fx/coroutines/ResourceTest.kt",
+        "line": 994,
+        "col": 8,
+        "kind": "Call",
+        "name": "awaitCancellation"
+      },
+      {
+        "path": "arrow-libs/core/arrow-core/src/commonTest/kotlin/arrow/core/raise/NullableSpec.kt",
+        "line": 17,
+        "col": 13,
+        "kind": "SimpleRef",
+        "name": "Arb"
+      },
+      {
+        "path": "arrow-libs/core/arrow-core/src/commonMain/kotlin/arrow/core/Either.kt",
+        "line": 1417,
+        "col": 7,
+        "kind": "TypeRef",
+        "name": "Left"
+      },
+      {
+        "path": "arrow-libs/optics/arrow-optics/src/commonMain/kotlin/arrow/optics/Every.kt",
+        "line": 81,
+        "col": 72,
+        "kind": "TypeRef",
+        "name": "NonEmptyList"
+      },
+      {
+        "path": "arrow-libs/fx/arrow-fx-coroutines/src/commonTest/kotlin/arrow/fx/coroutines/ParZip7Test.kt",
+        "line": 105,
+        "col": 11,
+        "kind": "MemberCall",
+        "name": "await"
+      },
+      {
+        "path": "arrow-libs/fx/arrow-fx-coroutines/src/commonMain/kotlin/arrow/fx/coroutines/Resource.kt",
+        "line": 314,
+        "col": 12,
+        "kind": "SimpleRef",
+        "name": "AcquireStep"
+      },
+      {
+        "path": "arrow-libs/core/arrow-core/src/commonMain/kotlin/arrow/core/Iterable.kt",
+        "line": 678,
+        "col": 23,
+        "kind": "MemberCall",
+        "name": "run"
+      },
+      {
+        "path": "arrow-libs/core/arrow-functions/src/commonTest/kotlin/arrow/core/CurryingTest.kt",
+        "line": 229,
+        "col": 220,
+        "kind": "SimpleRef",
+        "name": "a21"
+      },
+      {
+        "path": "arrow-libs/core/arrow-functions/src/commonMain/kotlin/arrow/core/partials.kt",
+        "line": 1417,
+        "col": 118,
+        "kind": "TypeRef",
+        "name": "P4"
+      },
+      {
+        "path": "arrow-libs/core/arrow-core/src/commonMain/kotlin/arrow/core/raise/RaiseAccumulate.kt",
+        "line": 134,
+        "col": 50,
+        "kind": "TypeRef",
+        "name": "Error"
+      },
+      {
+        "path": "arrow-libs/core/arrow-core/src/commonTest/kotlin/arrow/core/MapKTest.kt",
+        "line": 668,
+        "col": 10,
+        "kind": "MemberCall",
+        "name": "map2"
+      },
+      {
+        "path": "arrow-libs/core/arrow-core/src/commonMain/kotlin/arrow/core/map.kt",
+        "line": 132,
+        "col": 9,
+        "kind": "TypeRef",
+        "name": "Key"
+      },
+      {
+        "path": "arrow-libs/optics/arrow-optics-reflect/src/main/kotlin/arrow/optics/Reflection.kt",
+        "line": 54,
+        "col": 97,
+        "kind": "SimpleRef",
+        "name": "newField"
+      },
+      {
+        "path": "arrow-libs/core/arrow-functions/src/commonMain/kotlin/arrow/core/currying.kt",
+        "line": 88,
+        "col": 173,
+        "kind": "TypeRef",
+        "name": "P9"
+      },
+      {
+        "path": "arrow-libs/core/arrow-functions/src/androidAndJvmMain/kotlin/arrow/core/composition-jvm.kt",
+        "line": 203,
+        "col": 4,
+        "kind": "Call",
+        "name": "loop"
+      },
+      {
+        "path": "arrow-libs/core/arrow-functions/src/commonMain/kotlin/arrow/core/partials.kt",
+        "line": 1330,
+        "col": 56,
+        "kind": "TypeRef",
+        "name": "P8"
+      },
+      {
+        "path": "arrow-libs/core/arrow-functions/src/commonMain/kotlin/arrow/core/partials.kt",
+        "line": 1637,
+        "col": 299,
+        "kind": "TypeRef",
+        "name": "P13"
+      },
+      {
+        "path": "arrow-libs/core/arrow-core/src/commonTest/kotlin/arrow/core/TupleTest.kt",
+        "line": 99,
+        "col": 44,
+        "kind": "Call",
+        "name": "Tuple7"
+      },
+      {
+        "path": "arrow-libs/core/arrow-functions/src/commonTest/kotlin/arrow/core/CurryingTest.kt",
+        "line": 548,
+        "col": 4,
+        "kind": "Call",
+        "name": "checkAll"
+      },
+      {
+        "path": "arrow-libs/optics/arrow-optics/src/commonTest/kotlin/arrow/optics/IsoTest.kt",
+        "line": 23,
+        "col": 4,
+        "kind": "NamedArg",
+        "name": "reverseGet"
+      },
+      {
+        "path": "arrow-libs/fx/arrow-fx-coroutines/src/commonTest/kotlin/arrow/fx/coroutines/ParMapTest.kt",
+        "line": 160,
+        "col": 19,
+        "kind": "SimpleRef",
+        "name": "it"
+      },
+      {
+        "path": "arrow-libs/core/arrow-functions/src/commonMain/kotlin/arrow/core/partials.kt",
+        "line": 1370,
+        "col": 181,
+        "kind": "SimpleRef",
+        "name": "p8"
+      },
+      {
+        "path": "arrow-libs/core/arrow-core/src/commonMain/kotlin/arrow/core/raise/Raise.kt",
+        "line": 228,
+        "col": 53,
+        "kind": "Call",
+        "name": "invoke"
+      },
+      {
+        "path": "arrow-libs/optics/arrow-optics/src/commonTest/kotlin/arrow/optics/test/laws/TraversalLaws.kt",
+        "line": 30,
+        "col": 18,
+        "kind": "MemberCall",
+        "name": "minIterations"
+      },
+      {
+        "path": "arrow-libs/optics/arrow-optics-ksp-plugin/src/main/kotlin/arrow/optics/plugin/internals/dsl.kt",
+        "line": 116,
+        "col": 92,
+        "kind": "SimpleRef",
+        "name": "sourceClassNameWithParams"
+      },
+      {
+        "path": "arrow-libs/core/arrow-core/src/commonTest/kotlin/arrow/core/OptionTest.kt",
+        "line": 185,
+        "col": 52,
+        "kind": "Call",
+        "name": "Some"
+      },
+      {
+        "path": "arrow-libs/fx/arrow-fx-coroutines/src/commonMain/kotlin/arrow/fx/coroutines/ParZipOrAccumulate.kt",
+        "line": 849,
+        "col": 18,
+        "kind": "Call",
+        "name": "ScopedRaiseAccumulate"
+      },
+      {
+        "path": "arrow-libs/fx/arrow-fx-stm/src/commonTest/kotlin/arrow/fx/stm/TQueueTest.kt",
+        "line": 46,
+        "col": 24,
+        "kind": "TypeRef",
+        "name": "Int"
+      },
+      {
+        "path": "arrow-libs/core/arrow-functions/src/commonMain/kotlin/arrow/core/partials.kt",
+        "line": 1417,
+        "col": 233,
+        "kind": "TypeRef",
+        "name": "P3"
+      },
+      {
+        "path": "arrow-libs/core/arrow-core/src/commonTest/kotlin/arrow/core/raise/EffectSpec.kt",
+        "line": 612,
+        "col": 41,
+        "kind": "Call",
+        "name": "runTest"
+      },
+      {
+        "path": "arrow-libs/core/arrow-core/src/commonMain/kotlin/arrow/core/Either.kt",
+        "line": 998,
+        "col": 32,
+        "kind": "SimpleRef",
+        "name": "InvocationKind"
+      },
+      {
+        "path": "arrow-libs/core/arrow-core/src/commonMain/kotlin/arrow/core/Sequence.kt",
+        "line": 503,
+        "col": 4,
+        "kind": "SimpleRef",
+        "name": "other"
+      },
+      {
+        "path": "arrow-libs/core/arrow-functions/src/commonMain/kotlin/arrow/core/partials.kt",
+        "line": 1758,
+        "col": 211,
+        "kind": "SimpleRef",
+        "name": "p3"
+      },
+      {
+        "path": "arrow-libs/core/arrow-core/src/commonTest/kotlin/arrow/core/IterableTest.kt",
+        "line": 505,
+        "col": 6,
+        "kind": "SimpleRef",
+        "name": "Arb"
+      },
+      {
+        "path": "arrow-libs/optics/arrow-optics/src/commonTest/kotlin/arrow/optics/std/TupleTest.kt",
+        "line": 129,
+        "col": 19,
+        "kind": "MemberCall",
+        "name": "boolean"
+      },
+      {
+        "path": "arrow-libs/core/arrow-core/src/commonMain/kotlin/arrow/core/Ior.kt",
+        "line": 497,
+        "col": 108,
+        "kind": "TypeRef",
+        "name": "Ior"
+      },
+      {
+        "path": "arrow-libs/optics/arrow-optics-compiler-plugin/src/main/kotlin/arrow/optics/plugin/fir/OpticsChecker.kt",
+        "line": 49,
+        "col": 18,
+        "kind": "MemberCall",
+        "name": "toAnnotationClassIdSafe"
+      },
+      {
+        "path": "arrow-libs/core/arrow-core/src/commonMain/kotlin/arrow/core/Iterable.kt",
+        "line": 260,
+        "col": 6,
+        "kind": "MemberCall",
+        "name": "collectionSizeOrDefault"
+      },
+      {
+        "path": "arrow-libs/core/arrow-functions/src/commonMain/kotlin/arrow/core/partials.kt",
+        "line": 1714,
+        "col": 217,
+        "kind": "SimpleRef",
+        "name": "p4"
+      },
+      {
+        "path": "arrow-libs/core/arrow-functions/src/commonMain/kotlin/arrow/core/partials.kt",
+        "line": 1074,
+        "col": 48,
+        "kind": "TypeRef",
+        "name": "P6"
+      },
+      {
+        "path": "arrow-libs/resilience/arrow-resilience/src/commonMain/kotlin/arrow/resilience/Schedule.kt",
+        "line": 314,
+        "col": 47,
+        "kind": "Call",
+        "name": "loop"
+      },
+      {
+        "path": "arrow-libs/optics/arrow-optics/src/commonMain/kotlin/arrow/optics/Traversal.kt",
+        "line": 599,
+        "col": 20,
+        "kind": "MemberAccess",
+        "name": "fifth"
+      },
+      {
+        "path": "arrow-libs/core/arrow-functions/src/commonMain/kotlin/arrow/core/partials.kt",
+        "line": 690,
+        "col": 131,
+        "kind": "TypeRef",
+        "name": "P15"
+      },
+      {
+        "path": "arrow-libs/fx/arrow-fx-stm/src/jvmTest/kotlin/examples/example-tmap-04.kt",
+        "line": 13,
+        "col": 21,
+        "kind": "SimpleRef",
+        "name": "it"
+      },
+      {
+        "path": "arrow-libs/integrations/arrow-core-jackson/src/main/kotlin/arrow/integrations/jackson/module/ArrowModule.kt",
+        "line": 11,
+        "col": 34,
+        "kind": "MemberAccess",
+        "name": "leftFieldName"
+      },
+      {
+        "path": "arrow-libs/fx/arrow-fx-coroutines/src/jvmTest/kotlin/arrow/fx/coroutines/ParZip9JvmTest.kt",
+        "line": 40,
+        "col": 11,
+        "kind": "MemberCall",
+        "name": "shouldStartWith"
+      },
+      {
+        "path": "arrow-libs/core/arrow-functions/src/commonMain/kotlin/arrow/core/partials.kt",
+        "line": 1622,
+        "col": 73,
+        "kind": "TypeRef",
+        "name": "P10"
+      },
+      {
+        "path": "arrow-libs/fx/arrow-fx-coroutines/src/commonTest/kotlin/arrow/fx/coroutines/FlowTest.kt",
+        "line": 268,
+        "col": 10,
+        "kind": "SimpleRef",
+        "name": "lapsed"
+      },
+      {
+        "path": "arrow-libs/core/arrow-functions/src/commonMain/kotlin/arrow/core/currying.kt",
+        "line": 281,
+        "col": 238,
+        "kind": "TypeRef",
+        "name": "P17"
+      },
+      {
+        "path": "arrow-libs/core/arrow-functions/src/commonMain/kotlin/arrow/core/partials.kt",
+        "line": 249,
+        "col": 115,
+        "kind": "SimpleRef",
+        "name": "p1"
+      },
+      {
+        "path": "arrow-libs/core/arrow-functions/src/commonMain/kotlin/arrow/core/partials.kt",
+        "line": 1122,
+        "col": 91,
+        "kind": "TypeRef",
+        "name": "P11"
+      },
+      {
+        "path": "arrow-libs/core/arrow-functions/src/commonTest/kotlin/arrow/core/PartialsTest.kt",
+        "line": 549,
+        "col": 151,
+        "kind": "SimpleRef",
+        "name": "a6"
+      },
+      {
+        "path": "arrow-libs/integrations/arrow-core-jackson2/src/test/kotlin/arrow/integrations/jackson/module/NonEmptyListModuleTest.kt",
+        "line": 56,
+        "col": 58,
+        "kind": "SimpleRef",
+        "name": "Arb"
+      },
+      {
+        "path": "arrow-libs/optics/arrow-optics-compiler-plugin/src/main/kotlin/arrow/optics/plugin/fir/FirOpticsExtractor.kt",
+        "line": 124,
+        "col": 95,
+        "kind": "MemberAccess",
+        "name": "INELIGIBLE"
+      },
+      {
+        "path": "arrow-libs/optics/arrow-optics/src/commonTest/kotlin/arrow/optics/OptionalTest.kt",
+        "line": 150,
+        "col": 39,
+        "kind": "SimpleRef",
+        "name": "list"
+      },
+      {
+        "path": "arrow-libs/core/arrow-core/src/commonTest/kotlin/arrow/core/raise/RaiseAccumulateSpec.kt",
+        "line": 119,
+        "col": 3,
+        "kind": "AnnotationRef",
+        "name": "Test"
+      },
+      {
+        "path": "arrow-libs/core/arrow-annotations/src/commonMain/kotlin/arrow/synthetic.kt",
+        "line": 32,
+        "col": 1,
+        "kind": "AnnotationRef",
+        "name": "MustBeDocumented"
+      },
+      {
+        "path": "arrow-libs/core/arrow-functions/src/commonMain/kotlin/arrow/core/partials.kt",
+        "line": 1117,
+        "col": 207,
+        "kind": "TypeRef",
+        "name": "P9"
+      },
+      {
+        "path": "arrow-libs/integrations/arrow-core-serialization/src/commonTest/kotlin/arrow/core/serialization/ModuleTest.kt",
+        "line": 42,
+        "col": 4,
+        "kind": "Call",
+        "name": "backAgain"
+      },
+      {
+        "path": "arrow-libs/fx/arrow-fx-coroutines/src/jvmTest/kotlin/arrow/fx/coroutines/ParZip5JvmTest.kt",
+        "line": 43,
+        "col": 19,
+        "kind": "Call",
+        "name": "executor"
+      },
+      {
+        "path": "arrow-libs/core/arrow-functions/src/commonMain/kotlin/arrow/core/partials.kt",
+        "line": 42,
+        "col": 32,
+        "kind": "TypeRef",
+        "name": "P5"
+      },
+      {
+        "path": "arrow-libs/core/arrow-functions/src/commonMain/kotlin/arrow/core/partials.kt",
+        "line": 711,
+        "col": 266,
+        "kind": "SimpleRef",
+        "name": "p15"
+      },
+      {
+        "path": "arrow-libs/core/arrow-functions/src/commonMain/kotlin/arrow/core/partials.kt",
+        "line": 308,
+        "col": 102,
+        "kind": "TypeRef",
+        "name": "P7"
+      },
+      {
+        "path": "arrow-libs/core/arrow-core/src/commonTest/kotlin/arrow/core/raise/EagerEffectSpec.kt",
+        "line": 219,
+        "col": 37,
+        "kind": "Call",
+        "name": "unreachable"
+      },
+      {
+        "path": "arrow-libs/core/arrow-core/src/commonMain/kotlin/arrow/core/raise/Raise.kt",
+        "line": 301,
+        "col": 4,
+        "kind": "Call",
+        "name": "mapValues"
+      },
+      {
+        "path": "arrow-libs/fx/arrow-fx-coroutines/src/commonMain/kotlin/arrow/fx/coroutines/Race3.kt",
+        "line": 38,
+        "col": 6,
+        "kind": "Call",
+        "name": "callsInPlace"
+      },
+      {
+        "path": "arrow-libs/core/arrow-functions/src/commonMain/kotlin/arrow/core/partials.kt",
+        "line": 491,
+        "col": 134,
+        "kind": "TypeRef",
+        "name": "P10"
+      },
+      {
+        "path": "arrow-libs/core/arrow-core/src/commonTest/kotlin/arrow/core/raise/IorSpec.kt",
+        "line": 132,
+        "col": 18,
+        "kind": "TypeRef",
+        "name": "RuntimeException"
+      },
+      {
+        "path": "arrow-libs/core/arrow-core/src/commonTest/kotlin/arrow/core/IorTest.kt",
+        "line": 212,
+        "col": 16,
+        "kind": "SimpleRef",
+        "name": "Ior"
+      },
+      {
+        "path": "arrow-libs/core/arrow-functions/src/commonTest/kotlin/arrow/core/PartialsTest.kt",
+        "line": 277,
+        "col": 92,
+        "kind": "TypeRef",
+        "name": "String"
+      },
+      {
+        "path": "arrow-libs/optics/arrow-optics/src/commonMain/kotlin/arrow/optics/dsl/either.kt",
+        "line": 47,
+        "col": 61,
+        "kind": "TypeRef",
+        "name": "Optional"
+      },
+      {
+        "path": "arrow-libs/fx/arrow-fx-coroutines/src/commonTest/kotlin/arrow/fx/coroutines/CountDownLatchSpec.kt",
+        "line": 56,
+        "col": 42,
+        "kind": "Call",
+        "name": "runTest"
+      },
+      {
+        "path": "arrow-libs/core/arrow-core-high-arity/src/commonMain/kotlin/arrow/core/Iterable.kt",
+        "line": 44,
+        "col": 7,
+        "kind": "MemberCall",
+        "name": "collectionSizeOrDefault"
+      },
+      {
+        "path": "arrow-libs/core/arrow-core/src/jvmTest/kotlin/examples/example-nonemptylist-03.kt",
+        "line": 6,
+        "col": 16,
+        "kind": "TypeRef",
+        "name": "NonEmptyList"
+      },
+      {
+        "path": "arrow-libs/fx/arrow-collectors/src/androidAndJvmMain/kotlin/arrow/collectors/JvmCollector.kt",
+        "line": 13,
+        "col": 18,
+        "kind": "TypeRef",
+        "name": "util"
+      },
+      {
+        "path": "arrow-libs/integrations/arrow-core-jackson2/src/test/kotlin/arrow/integrations/jackson/module/EitherModuleTest.kt",
+        "line": 105,
+        "col": 31,
+        "kind": "SimpleRef",
+        "name": "mapper"
+      },
+      {
+        "path": "arrow-libs/core/arrow-functions/src/commonMain/kotlin/arrow/core/partials.kt",
+        "line": 1754,
+        "col": 191,
+        "kind": "TypeRef",
+        "name": "P22"
+      },
+      {
+        "path": "arrow-libs/core/arrow-core-high-arity/src/commonMain/kotlin/arrow/core/Sequence.kt",
+        "line": 269,
+        "col": 49,
+        "kind": "TypeRef",
+        "name": "T11"
+      },
+      {
+        "path": "arrow-libs/core/arrow-core/src/commonTest/kotlin/arrow/core/MapKTest.kt",
+        "line": 473,
+        "col": 48,
+        "kind": "SimpleRef",
+        "name": "xs"
+      },
+      {
+        "path": "arrow-libs/core/arrow-functions/src/commonMain/kotlin/arrow/core/partials.kt",
+        "line": 1630,
+        "col": 83,
+        "kind": "TypeRef",
+        "name": "P11"
+      },
+      {
+        "path": "arrow-libs/core/arrow-core/src/jvmTest/kotlin/examples/example-either-11.kt",
+        "line": 21,
+        "col": 36,
+        "kind": "TypeRef",
+        "name": "String"
+      },
+      {
+        "path": "arrow-libs/core/arrow-functions/src/commonMain/kotlin/arrow/core/partials.kt",
+        "line": 399,
+        "col": 151,
+        "kind": "SimpleRef",
+        "name": "p3"
+      },
+      {
+        "path": "arrow-libs/core/arrow-core/src/commonTest/kotlin/arrow/core/raise/EffectSpec.kt",
+        "line": 780,
+        "col": 33,
+        "kind": "MemberCall",
+        "name": "mapError"
+      },
+      {
+        "path": "arrow-libs/core/arrow-functions/src/commonMain/kotlin/arrow/core/partials.kt",
+        "line": 324,
+        "col": 93,
+        "kind": "TypeRef",
+        "name": "P12"
+      },
+      {
+        "path": "arrow-libs/optics/arrow-optics-ksp-plugin/src/main/kotlin/arrow/optics/plugin/internals/errors.kt",
+        "line": 17,
+        "col": 8,
+        "kind": "MemberCall",
+        "name": "trimMargin"
+      },
+      {
+        "path": "arrow-libs/core/arrow-core/src/commonTest/kotlin/arrow/core/IterableTest.kt",
+        "line": 518,
+        "col": 13,
+        "kind": "MemberCall",
+        "name": "filterIsInstance"
+      },
+      {
+        "path": "arrow-libs/core/arrow-core-high-arity/src/commonMain/kotlin/arrow/core/map.kt",
+        "line": 267,
+        "col": 6,
+        "kind": "TypeRef",
+        "name": "Map"
+      },
+      {
+        "path": "arrow-libs/optics/arrow-optics/src/commonTest/kotlin/arrow/optics/OptionalTest.kt",
+        "line": 33,
+        "col": 19,
+        "kind": "MemberCall",
+        "name": "int"
+      },
+      {
+        "path": "arrow-libs/integrations/arrow-raise-ktor-server-resources/src/commonMain/kotlin/arrow/raise/ktor/server/resources/routingResources.kt",
+        "line": 58,
+        "col": 1,
+        "kind": "AnnotationRef",
+        "name": "KtorDsl"
+      },
+      {
+        "path": "arrow-libs/core/arrow-core/src/commonMain/kotlin/arrow/core/Either.kt",
+        "line": 1202,
+        "col": 78,
+        "kind": "TypeRef",
+        "name": "Right"
+      },
+      {
+        "path": "arrow-libs/fx/arrow-fx-coroutines/src/commonTest/kotlin/arrow/fx/coroutines/FlowTest.kt",
+        "line": 209,
+        "col": 18,
+        "kind": "Call",
+        "name": "CompletableDeferred"
+      },
+      {
+        "path": "arrow-libs/optics/arrow-optics-compiler-plugin/src/main/kotlin/arrow/optics/plugin/fir/FirOpticsExtractor.kt",
+        "line": 505,
+        "col": 42,
+        "kind": "Call",
+        "name": "sameType"
+      },
+      {
+        "path": "arrow-libs/core/arrow-functions/src/commonMain/kotlin/arrow/core/partials.kt",
+        "line": 1726,
+        "col": 24,
+        "kind": "TypeRef",
+        "name": "P3"
+      },
+      {
+        "path": "arrow-libs/integrations/arrow-core-jackson/src/main/kotlin/arrow/integrations/jackson/module/internal/UnionTypeDeserializer.kt",
+        "line": 46,
+        "col": 19,
+        "kind": "MemberAccess",
+        "name": "deserializers"
+      },
+      {
+        "path": "arrow-libs/core/arrow-functions/src/commonTest/kotlin/arrow/core/CurryingTest.kt",
+        "line": 219,
+        "col": 291,
+        "kind": "SimpleRef",
+        "name": "p5"
+      },
+      {
+        "path": "arrow-libs/optics/arrow-optics/src/commonTest/kotlin/arrow/optics/std/OptionTest.kt",
+        "line": 55,
+        "col": 18,
+        "kind": "MemberCall",
+        "name": "optionToEither"
+      },
+      {
+        "path": "arrow-libs/core/arrow-core/src/commonTest/kotlin/arrow/core/EitherTest.kt",
+        "line": 907,
+        "col": 16,
+        "kind": "MemberCall",
+        "name": "shouldBe"
+      },
+      {
+        "path": "arrow-libs/optics/arrow-optics-ksp-plugin/src/main/kotlin/arrow/optics/plugin/internals/prism.kt",
+        "line": 22,
+        "col": 126,
+        "kind": "MemberAccess",
+        "name": "sourceClassName"
+      },
+      {
+        "path": "arrow-libs/fx/arrow-fx-coroutines/src/commonTest/kotlin/arrow/fx/coroutines/ParZip8Test.kt",
+        "line": 183,
+        "col": 57,
+        "kind": "Call",
+        "name": "awaitExitCase"
+      },
+      {
+        "path": "arrow-libs/core/arrow-core/src/commonTest/kotlin/arrow/core/NonEmptyListTest.kt",
+        "line": 414,
+        "col": 34,
+        "kind": "MemberCall",
+        "name": "int"
+      },
+      {
+        "path": "arrow-libs/core/arrow-functions/src/commonTest/kotlin/arrow/core/PartialsTest.kt",
+        "line": 404,
+        "col": 81,
+        "kind": "SimpleRef",
+        "name": "a14"
+      },
+      {
+        "path": "arrow-libs/fx/arrow-fx-coroutines/src/jvmTest/kotlin/arrow/fx/coroutines/ParZip9JvmTest.kt",
+        "line": 62,
+        "col": 10,
+        "kind": "Call",
+        "name": "threadName"
+      },
+      {
+        "path": "arrow-libs/core/arrow-functions/src/commonMain/kotlin/arrow/core/partials.kt",
+        "line": 1197,
+        "col": 239,
+        "kind": "TypeRef",
+        "name": "P13"
+      },
+      {
+        "path": "arrow-libs/core/arrow-core/src/commonMain/kotlin/arrow/core/raise/RaiseAccumulate.kt",
+        "line": 615,
+        "col": 12,
+        "kind": "Call",
+        "name": "accumulating"
+      },
+      {
+        "path": "arrow-libs/core/arrow-core-high-arity/src/commonMain/kotlin/arrow/core/Sequence.kt",
+        "line": 859,
+        "col": 7,
+        "kind": "TypeRef",
+        "name": "Sequence"
+      },
+      {
+        "path": "arrow-libs/core/arrow-core/src/commonTest/kotlin/arrow/core/raise/EagerEffectSpec.kt",
+        "line": 140,
+        "col": 24,
+        "kind": "MemberCall",
+        "name": "let"
+      },
+      {
+        "path": "arrow-libs/resilience/arrow-resilience/src/commonMain/kotlin/arrow/resilience/Schedule.kt",
+        "line": 434,
+        "col": 26,
+        "kind": "SimpleRef",
+        "name": "action"
+      },
+      {
+        "path": "arrow-libs/core/arrow-eval/src/commonMain/kotlin/arrow/eval/SuspendEval.kt",
+        "line": 77,
+        "col": 42,
+        "kind": "SimpleRef",
+        "name": "cc"
+      },
+      {
+        "path": "arrow-libs/optics/arrow-optics-compiler-plugin/src/main/kotlin/arrow/optics/plugin/ir/OpticsIrHelpers.kt",
+        "line": 73,
+        "col": 22,
+        "kind": "MemberAccess",
+        "name": "owner"
+      },
+      {
+        "path": "arrow-libs/core/arrow-core/src/commonTest/kotlin/arrow/core/NonEmptyListTest.kt",
+        "line": 184,
+        "col": 3,
+        "kind": "AnnotationRef",
+        "name": "Test"
+      },
+      {
+        "path": "arrow-libs/optics/arrow-optics-ksp-plugin/src/main/kotlin/arrow/optics/plugin/internals/lenses.kt",
+        "line": 48,
+        "col": 92,
+        "kind": "MemberAccess",
+        "name": "escapedParamName"
+      },
+      {
+        "path": "arrow-libs/core/arrow-core-high-arity/src/commonMain/kotlin/arrow/core/raise/RaiseAccumulate.kt",
+        "line": 46,
+        "col": 14,
+        "kind": "Call",
+        "name": "accumulating"
+      },
+      {
+        "path": "arrow-libs/core/arrow-functions/src/commonMain/kotlin/arrow/core/partials.kt",
+        "line": 1617,
+        "col": 319,
+        "kind": "TypeRef",
+        "name": "P17"
+      },
+      {
+        "path": "arrow-libs/core/arrow-functions/src/commonTest/kotlin/arrow/core/FunctionSyntaxTest.kt",
+        "line": 21,
+        "col": 25,
+        "kind": "Call",
+        "name": "runTest"
+      },
+      {
+        "path": "arrow-libs/integrations/arrow-resilience-ktor-client/src/commonMain/kotlin/arrow/resilience/ktor/client/HttpRequestSchedule.kt",
+        "line": 84,
+        "col": 33,
+        "kind": "TypeRef",
+        "name": "Done"
+      },
+      {
+        "path": "arrow-libs/core/arrow-functions/src/commonMain/kotlin/arrow/core/currying.kt",
+        "line": 207,
+        "col": 131,
+        "kind": "TypeRef",
+        "name": "P11"
+      },
+      {
+        "path": "arrow-libs/core/arrow-atomic/src/commonMain/kotlin/arrow/atomic/AtomicBoolean.kt",
+        "line": 97,
+        "col": 23,
+        "kind": "SimpleRef",
+        "name": "cur"
+      },
+      {
+        "path": "arrow-libs/core/arrow-functions/src/commonMain/kotlin/arrow/core/partials.kt",
+        "line": 1742,
+        "col": 64,
+        "kind": "TypeRef",
+        "name": "P8"
+      },
+      {
+        "path": "arrow-libs/core/arrow-core-high-arity/src/commonMain/kotlin/arrow/core/raise/RaiseAccumulate.kt",
+        "line": 117,
+        "col": 17,
+        "kind": "SimpleRef",
+        "name": "action3"
+      },
+      {
+        "path": "arrow-libs/core/arrow-functions/src/commonMain/kotlin/arrow/core/partials.kt",
+        "line": 272,
+        "col": 159,
+        "kind": "TypeRef",
+        "name": "P1"
+      },
+      {
+        "path": "arrow-libs/core/arrow-core/src/commonTest/kotlin/arrow/core/MapKTest.kt",
+        "line": 422,
+        "col": 4,
+        "kind": "Call",
+        "name": "checkAll"
+      },
+      {
+        "path": "arrow-libs/fx/arrow-fx-coroutines/src/commonMain/kotlin/arrow/fx/coroutines/ParZipOrAccumulate.kt",
+        "line": 47,
+        "col": 75,
+        "kind": "Call",
+        "name": "transform"
+      },
+      {
+        "path": "arrow-libs/integrations/arrow-raise-ktor-server-resources/src/jvmTest/kotlin/arrow/raise/ktor/server/resources/RoutingReceivingResourcesTest.kt",
+        "line": 74,
+        "col": 23,
+        "kind": "TypeRef",
+        "name": "Foo"
+      },
+      {
+        "path": "arrow-libs/core/arrow-core-high-arity/src/commonMain/kotlin/arrow/core/map.kt",
+        "line": 509,
+        "col": 3,
+        "kind": "TypeRef",
+        "name": "Map"
+      },
+      {
+        "path": "arrow-libs/integrations/arrow-core-retrofit/src/test/kotlin/arrow/retrofit/adapter/either/networkhandling/NetworkEitherCallAdapterTest.kt",
+        "line": 225,
+        "col": 3,
+        "kind": "AnnotationRef",
+        "name": "Test"
+      },
+      {
+        "path": "arrow-libs/core/arrow-core/src/commonTest/kotlin/arrow/core/raise/EffectSpec.kt",
+        "line": 569,
+        "col": 47,
+        "kind": "MemberCall",
+        "name": "suspend"
+      },
+      {
+        "path": "arrow-libs/core/arrow-core/src/commonTest/kotlin/arrow/core/NonEmptyListTest.kt",
+        "line": 46,
+        "col": 4,
+        "kind": "Call",
+        "name": "checkAll"
+      },
+      {
+        "path": "arrow-libs/core/arrow-functions/src/commonMain/kotlin/arrow/core/partials.kt",
+        "line": 1485,
+        "col": 187,
+        "kind": "TypeRef",
+        "name": "P18"
+      },
+      {
+        "path": "arrow-libs/core/arrow-atomic/src/commonTest/kotlin/arrow/atomic/AtomicBooleanTest.kt",
+        "line": 63,
+        "col": 10,
+        "kind": "MemberAccess",
+        "name": "value"
+      },
+      {
+        "path": "arrow-libs/optics/arrow-optics-compiler-plugin/src/main/kotlin/arrow/optics/plugin/fir/OpticsPluginWrappers.kt",
+        "line": 17,
+        "col": 30,
+        "kind": "TypeRef",
+        "name": "Collection"
+      },
+      {
+        "path": "arrow-libs/optics/arrow-optics-compiler-plugin/src/main/kotlin/arrow/optics/plugin/fir/OpticsCopyGenerator.kt",
+        "line": 47,
+        "col": 37,
+        "kind": "MemberCall",
+        "name": "isEmpty"
+      }
+    ],
+    "correctness_anchors": [
+      {
+        "path": "arrow-libs/optics/arrow-optics/src/commonTest/kotlin/arrow/optics/LensTest.kt",
+        "line": 108,
+        "col": 19,
+        "kind": "MemberCall",
+        "name": "set"
+      },
+      {
+        "path": "arrow-libs/core/arrow-eval/src/commonMain/kotlin/arrow/eval/Eval.kt",
+        "line": 585,
+        "col": 10,
+        "kind": "MemberCall",
+        "name": "flatMap"
+      },
+      {
+        "path": "arrow-libs/core/arrow-core/src/commonMain/kotlin/arrow/core/raise/Effect.kt",
+        "line": 675,
+        "col": 23,
+        "kind": "TypeRef",
+        "name": "Effect"
+      },
+      {
+        "path": "arrow-libs/fx/arrow-fx-coroutines/src/commonMain/kotlin/arrow/fx/coroutines/Race3.kt",
+        "line": 128,
+        "col": 6,
+        "kind": "MemberCall",
+        "name": "mergeSuppressed"
+      },
+      {
+        "path": "arrow-libs/fx/arrow-fx-coroutines/src/commonTest/kotlin/arrow/fx/coroutines/FlowTest.kt",
+        "line": 261,
+        "col": 50,
+        "kind": "MemberCall",
+        "name": "repeat"
+      },
+      {
+        "path": "arrow-libs/core/arrow-core/src/commonTest/kotlin/arrow/core/SequenceKTest.kt",
+        "line": 445,
+        "col": 34,
+        "kind": "Call",
+        "name": "combine"
+      },
+      {
+        "path": "arrow-libs/core/arrow-core/src/commonTest/kotlin/arrow/core/EitherTest.kt",
+        "line": 313,
+        "col": 80,
+        "kind": "MemberCall",
+        "name": "right"
+      },
+      {
+        "path": "arrow-libs/optics/arrow-optics-ksp-plugin/src/main/kotlin/arrow/optics/plugin/internals/dsl.kt",
+        "line": 68,
+        "col": 12,
+        "kind": "TypeRef",
+        "name": "OpticsProcessorOptions"
+      },
+      {
+        "path": "arrow-libs/fx/arrow-fx-stm/src/commonMain/kotlin/arrow/fx/stm/STM.kt",
+        "line": 988,
+        "col": 17,
+        "kind": "MemberCall",
+        "name": "head"
+      },
+      {
+        "path": "arrow-libs/core/arrow-core/src/commonTest/kotlin/arrow/core/NonEmptyCollectionTest.kt",
+        "line": 51,
+        "col": 10,
+        "kind": "MemberCall",
+        "name": "map"
+      },
+      {
+        "path": "arrow-libs/core/arrow-core/src/commonTest/kotlin/arrow/core/raise/RaiseAccumulateSpec.kt",
+        "line": 6,
+        "col": 18,
+        "kind": "ImportRef",
+        "name": "right"
+      },
+      {
+        "path": "arrow-libs/core/arrow-core/src/commonMain/kotlin/arrow/core/Ior.kt",
+        "line": 105,
+        "col": 27,
+        "kind": "TypeRef",
+        "name": "Both"
+      },
+      {
+        "path": "arrow-libs/core/arrow-core-high-arity/src/commonMain/kotlin/arrow/core/Sequence.kt",
+        "line": 799,
+        "col": 8,
+        "kind": "SimpleRef",
+        "name": "iterator5"
+      },
+      {
+        "path": "arrow-libs/optics/arrow-optics/src/commonTest/kotlin/arrow/optics/CopyTest.kt",
+        "line": 85,
+        "col": 50,
+        "kind": "MemberAccess",
+        "name": "address"
+      },
+      {
+        "path": "arrow-libs/fx/arrow-fx-coroutines/src/androidAndJvmMain/kotlin/arrow/fx/coroutines/ResourceExtensions.kt",
+        "line": 159,
+        "col": 19,
+        "kind": "TypeRef",
+        "name": "ResourceScope"
+      },
+      {
+        "path": "arrow-libs/fx/arrow-fx-stm/src/commonTest/kotlin/arrow/fx/stm/TQueueTest.kt",
+        "line": 99,
+        "col": 4,
+        "kind": "Call",
+        "name": "atomically"
+      },
+      {
+        "path": "arrow-libs/fx/arrow-collectors/src/commonMain/kotlin/arrow/collectors/Zip.kt",
+        "line": 131,
+        "col": 6,
+        "kind": "TypeRef",
+        "name": "NonSuspendCollector"
+      },
+      {
+        "path": "arrow-libs/integrations/arrow-core-serialization/src/commonTest/kotlin/arrow/core/serialization/BackAgainTest.kt",
+        "line": 68,
+        "col": 18,
+        "kind": "MemberCall",
+        "name": "ior"
+      },
+      {
+        "path": "arrow-libs/core/arrow-core/src/jvmTest/kotlin/examples/example-option-01.kt",
+        "line": 4,
+        "col": 18,
+        "kind": "ImportRef",
+        "name": "Some"
+      },
+      {
+        "path": "arrow-libs/core/arrow-core/src/commonTest/kotlin/arrow/core/TupleTest.kt",
+        "line": 50,
+        "col": 35,
+        "kind": "Call",
+        "name": "Tuple4"
+      },
+      {
+        "path": "arrow-libs/core/arrow-core/src/commonMain/kotlin/arrow/core/Option.kt",
+        "line": 614,
+        "col": 15,
+        "kind": "TypeRef",
+        "name": "Option"
+      },
+      {
+        "path": "arrow-libs/core/arrow-core-high-arity/src/commonMain/kotlin/arrow/core/NonEmptyList.kt",
+        "line": 148,
+        "col": 129,
+        "kind": "MemberAccess",
+        "name": "all"
+      },
+      {
+        "path": "arrow-libs/integrations/arrow-core-jackson/src/test/kotlin/arrow/integrations/jackson/module/EitherModuleTest.kt",
+        "line": 172,
+        "col": 74,
+        "kind": "TypeRef",
+        "name": "Either"
+      },
+      {
+        "path": "arrow-libs/core/arrow-core/src/jvmTest/kotlin/examples/example-raise-03.kt",
+        "line": 4,
+        "col": 18,
+        "kind": "ImportRef",
+        "name": "None"
+      },
+      {
+        "path": "arrow-libs/integrations/arrow-core-retrofit/src/test/kotlin/arrow/retrofit/adapter/either/networkhandling/NetworkEitherCallAdapterTest.kt",
+        "line": 46,
+        "col": 4,
+        "kind": "SimpleRef",
+        "name": "service"
+      },
+      {
+        "path": "arrow-libs/core/arrow-core/src/jvmTest/kotlin/arrow/core/raise/EffectUsage.kt",
+        "line": 6,
+        "col": 28,
+        "kind": "SupertypeRef",
+        "name": "MyError"
+      },
+      {
+        "path": "arrow-libs/core/arrow-core/src/commonMain/kotlin/arrow/core/Either.kt",
+        "line": 1177,
+        "col": 84,
+        "kind": "TypeRef",
+        "name": "Right"
+      },
+      {
+        "path": "arrow-libs/fx/arrow-fx-coroutines/src/commonTest/kotlin/arrow/fx/coroutines/ParZip4Test.kt",
+        "line": 130,
+        "col": 17,
+        "kind": "Call",
+        "name": "parZip"
+      },
+      {
+        "path": "arrow-libs/fx/arrow-fx-coroutines/src/commonTest/kotlin/arrow/fx/coroutines/FlowTest.kt",
+        "line": 99,
+        "col": 33,
+        "kind": "TypeRef",
+        "name": "Cancelled"
+      },
+      {
+        "path": "arrow-libs/resilience/arrow-resilience/src/commonTest/kotlin/arrow/resilience/SagaSpec.kt",
+        "line": 23,
+        "col": 15,
+        "kind": "Call",
+        "name": "saga"
+      },
+      {
+        "path": "arrow-libs/core/arrow-core/src/commonMain/kotlin/arrow/core/NonEmptyList.kt",
+        "line": 207,
+        "col": 30,
+        "kind": "TypeRef",
+        "name": "NonEmptyList"
+      },
+      {
+        "path": "arrow-libs/optics/arrow-optics/src/commonMain/kotlin/arrow/optics/Traversal.kt",
+        "line": 177,
+        "col": 42,
+        "kind": "MemberCall",
+        "name": "id"
+      },
+      {
+        "path": "arrow-libs/core/arrow-core/src/commonTest/kotlin/arrow/core/EitherTest.kt",
+        "line": 597,
+        "col": 10,
+        "kind": "MemberCall",
+        "name": "either"
+      },
+      {
+        "path": "arrow-libs/core/arrow-functions/src/androidAndJvmMain/kotlin/arrow/core/composition-jvm.kt",
+        "line": 124,
+        "col": 22,
+        "kind": "Call",
+        "name": "AndThen1"
+      },
+      {
+        "path": "arrow-libs/core/arrow-core/src/commonTest/kotlin/arrow/core/SequenceKTest.kt",
+        "line": 46,
+        "col": 23,
+        "kind": "MemberCall",
+        "name": "zip"
+      },
+      {
+        "path": "arrow-libs/core/arrow-core/src/commonMain/kotlin/arrow/core/raise/context/RaiseContext.kt",
+        "line": 129,
+        "col": 1,
+        "kind": "AnnotationRef",
+        "name": "RaiseDSL"
+      },
+      {
+        "path": "arrow-libs/core/arrow-core/src/jvmTest/kotlin/examples/example-ior-04.kt",
+        "line": 7,
+        "col": 6,
+        "kind": "MemberCall",
+        "name": "Left"
+      },
+      {
+        "path": "arrow-libs/integrations/arrow-raise-ktor-server/src/jvmTest/kotlin/arrow/raise/ktor/server/response/RespondOrRaiseTest.kt",
+        "line": 10,
+        "col": 39,
+        "kind": "ImportRef",
+        "name": "postOrRaise"
+      },
+      {
+        "path": "arrow-libs/optics/arrow-optics-ksp-plugin/src/main/kotlin/arrow/optics/plugin/internals/processor.kt",
+        "line": 208,
+        "col": 66,
+        "kind": "CallableRef",
+        "name": "invoke"
+      },
+      {
+        "path": "arrow-libs/core/arrow-core/src/commonMain/kotlin/arrow/core/raise/Builders.kt",
+        "line": 403,
+        "col": 11,
+        "kind": "TypeRef",
+        "name": "IorRaise"
+      },
+      {
+        "path": "arrow-libs/core/arrow-core/src/commonMain/kotlin/arrow/core/Ior.kt",
+        "line": 429,
+        "col": 48,
+        "kind": "MemberAccess",
+        "name": "leftValue"
+      },
+      {
+        "path": "arrow-libs/optics/arrow-optics/src/commonMain/kotlin/arrow/optics/dsl/every.kt",
+        "line": 36,
+        "col": 29,
+        "kind": "MemberCall",
+        "name": "nonEmptyList"
+      },
+      {
+        "path": "arrow-libs/optics/arrow-optics/src/commonTest/kotlin/arrow/optics/IsoTest.kt",
+        "line": 61,
+        "col": 22,
+        "kind": "MemberCall",
+        "name": "functionAToB"
+      },
+      {
+        "path": "arrow-libs/optics/arrow-optics/src/commonMain/kotlin/arrow/optics/typeclasses/Index.kt",
+        "line": 35,
+        "col": 45,
+        "kind": "TypeRef",
+        "name": "Optional"
+      },
+      {
+        "path": "arrow-libs/core/arrow-core/src/commonTest/kotlin/arrow/core/NonEmptyCollectionTest.kt",
+        "line": 34,
+        "col": 31,
+        "kind": "SimpleRef",
+        "name": "backing"
+      },
+      {
+        "path": "arrow-libs/core/arrow-core/src/commonMain/kotlin/arrow/core/NonEmptyList.kt",
+        "line": 484,
+        "col": 52,
+        "kind": "TypeRef",
+        "name": "NonEmptyList"
+      },
+      {
+        "path": "arrow-libs/optics/arrow-optics-compiler-plugin/src/main/kotlin/arrow/optics/plugin/fir/OpticsDslGenerator.kt",
+        "line": 161,
+        "col": 14,
+        "kind": "Call",
+        "name": "copyTypeParameters"
+      },
+      {
+        "path": "arrow-libs/optics/arrow-optics-compiler-plugin/src/main/kotlin/arrow/optics/plugin/fir/OpticsChecker.kt",
+        "line": 59,
+        "col": 63,
+        "kind": "MemberAccess",
+        "name": "ALIASED_ANNOTATION"
+      },
+      {
+        "path": "arrow-libs/optics/arrow-optics-compiler-plugin/src/test/kotlin/arrow/optics/plugin/GeneratedCopyTest.kt",
+        "line": 69,
+        "col": 8,
+        "kind": "SimpleRef",
+        "name": "generatedCopyCode"
+      },
+      {
+        "path": "arrow-libs/core/arrow-core/src/commonTest/kotlin/arrow/core/IorTest.kt",
+        "line": 119,
+        "col": 26,
+        "kind": "MemberCall",
+        "name": "flatMap"
+      },
+      {
+        "path": "arrow-libs/core/arrow-core/src/androidAndJvmMain/kotlin/arrow/core/raise/RaiseCancellationException.kt",
+        "line": 5,
+        "col": 7,
+        "kind": "SimpleRef",
+        "name": "InternalArrowApi"
+      },
+      {
+        "path": "arrow-libs/optics/arrow-optics/src/commonTest/kotlin/arrow/optics/TestDomain.kt",
+        "line": 34,
+        "col": 19,
+        "kind": "TypeRef",
+        "name": "Companion"
+      },
+      {
+        "path": "arrow-libs/core/arrow-core/src/commonMain/kotlin/arrow/core/Ior.kt",
+        "line": 376,
+        "col": 19,
+        "kind": "TypeRef",
+        "name": "Right"
+      },
+      {
+        "path": "arrow-libs/fx/arrow-fx-coroutines/src/commonMain/kotlin/arrow/fx/coroutines/ParZipOrAccumulate.kt",
+        "line": 531,
+        "col": 26,
+        "kind": "TypeRef",
+        "name": "ScopedRaiseAccumulate"
+      },
+      {
+        "path": "arrow-libs/fx/arrow-fx-stm/src/commonTest/kotlin/arrow/fx/stm/TSemaphoreTest.kt",
+        "line": 25,
+        "col": 24,
+        "kind": "MemberCall",
+        "name": "new"
+      },
+      {
+        "path": "arrow-libs/fx/arrow-fx-coroutines/src/commonMain/kotlin/arrow/fx/coroutines/Resource.kt",
+        "line": 543,
+        "col": 7,
+        "kind": "TypeRef",
+        "name": "ExitCase"
+      },
+      {
+        "path": "arrow-libs/integrations/arrow-core-retrofit/src/test/kotlin/arrow/retrofit/adapter/either/ArrowResponseEAdapterTest.kt",
+        "line": 48,
+        "col": 6,
+        "kind": "SimpleRef",
+        "name": "body"
+      },
+      {
+        "path": "arrow-libs/core/arrow-functions/src/commonTest/kotlin/arrow/core/CurryingTest.kt",
+        "line": 642,
+        "col": 27,
+        "kind": "Call",
+        "name": "arb"
+      },
+      {
+        "path": "arrow-libs/core/arrow-core/src/commonMain/kotlin/arrow/core/raise/context/RaiseContext.kt",
+        "line": 179,
+        "col": 15,
+        "kind": "TypeRef",
+        "name": "SingletonRaise"
+      },
+      {
+        "path": "arrow-libs/resilience/arrow-resilience/src/commonMain/kotlin/arrow/resilience/Schedule.kt",
+        "line": 316,
+        "col": 13,
+        "kind": "Call",
+        "name": "Schedule"
+      }
+    ],
+    "completion_anchor_ranks": [
+      0,
+      1,
+      0,
+      0,
+      0,
+      1,
+      1,
+      0,
+      0,
+      0,
+      1,
+      1,
+      1,
+      4,
+      0,
+      1,
+      0,
+      0,
+      1,
+      0,
+      0,
+      1,
+      0,
+      0,
+      2,
+      0,
+      1,
+      0,
+      0,
+      3,
+      0,
+      0,
+      2,
+      0,
+      1,
+      1,
+      1,
+      0,
+      0,
+      0,
+      1,
+      7,
+      0,
+      0,
+      0,
+      1,
+      1,
+      0,
+      3,
+      0,
+      1,
+      0,
+      1,
+      0,
+      2,
+      1,
+      0,
+      2,
+      0,
+      0,
+      1,
+      1,
+      1,
+      0,
+      0,
+      0,
+      0,
+      1,
+      1,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      13,
+      1,
+      0,
+      0,
+      2,
+      0,
+      0,
+      1,
+      0,
+      0,
+      0,
+      0,
+      0,
+      1,
+      1,
+      0,
+      0,
+      0,
+      0,
+      0,
+      1,
+      0,
+      14,
+      1,
+      1,
+      0,
+      0,
+      2,
+      1,
+      0,
+      0,
+      0,
+      19,
+      2,
+      0,
+      0,
+      10,
+      0,
+      0,
+      0,
+      1,
+      1,
+      1,
+      1,
+      1,
+      1,
+      0,
+      0,
+      1,
+      0,
+      0,
+      0,
+      0,
+      8,
+      2,
+      1,
+      2,
+      1,
+      0,
+      0,
+      0,
+      1,
+      18,
+      0,
+      0,
+      0,
+      0,
+      0,
+      1,
+      0,
+      1,
+      1,
+      0,
+      1,
+      4,
+      1,
+      0,
+      1,
+      0,
+      0,
+      0,
+      2,
+      0,
+      0,
+      2,
+      1,
+      0,
+      0,
+      0,
+      0,
+      1,
+      1,
+      3,
+      0,
+      0,
+      1,
+      0,
+      0,
+      1,
+      0,
+      0,
+      0,
+      0,
+      1,
+      0,
+      0,
+      5,
+      0,
+      11,
+      1,
+      1,
+      0,
+      1,
+      1,
+      1,
+      0,
+      0,
+      1,
+      0,
+      1,
+      0,
+      0,
+      0,
+      2,
+      0,
+      5,
+      1,
+      0,
+      4,
+      0,
+      1,
+      1,
+      0,
+      0,
+      0,
+      1,
+      0,
+      0,
+      1,
+      0,
+      1,
+      0,
+      1,
+      0,
+      0,
+      1,
+      0,
+      1,
+      2,
+      0,
+      0,
+      2,
+      0,
+      1,
+      2,
+      0,
+      1,
+      0,
+      1,
+      0,
+      0,
+      0,
+      0,
+      0,
+      8,
+      0,
+      0,
+      0,
+      1,
+      0,
+      1,
+      0,
+      0,
+      0,
+      0,
+      0,
+      1,
+      14,
+      0,
+      1,
+      1,
+      7,
+      1,
+      0,
+      1,
+      1,
+      0,
+      0,
+      1,
+      1,
+      3,
+      1,
+      0,
+      1,
+      2,
+      1,
+      1,
+      2,
+      1,
+      1,
+      3,
+      21,
+      0,
+      1,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      4,
+      1,
+      1,
+      0,
+      0,
+      1,
+      0,
+      1,
+      1,
+      2,
+      1,
+      0,
+      2,
+      1,
+      0,
+      0,
+      1,
+      0,
+      2,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      2,
+      0,
+      1,
+      0,
+      0,
+      0,
+      6,
+      1,
+      1,
+      1,
+      1,
+      1,
+      0,
+      1,
+      1,
+      0,
+      0,
+      0,
+      1,
+      3,
+      0,
+      0,
+      3,
+      2,
+      1,
+      2,
+      2,
+      0,
+      1,
+      0,
+      1,
+      0,
+      0,
+      0,
+      0,
+      1,
+      0,
+      0,
+      0,
+      12,
+      0,
+      1,
+      0,
+      1,
+      1,
+      8,
+      0,
+      0,
+      0,
+      0,
+      1,
+      2,
+      0,
+      1,
+      0,
+      14,
+      1,
+      0,
+      4,
+      1,
+      0,
+      0,
+      0,
+      0,
+      1,
+      0,
+      4,
+      0,
+      2,
+      1,
+      0,
+      1,
+      0,
+      0,
+      0,
+      1,
+      2,
+      1,
+      1,
+      1,
+      0,
+      1,
+      0,
+      1,
+      1,
+      0
+    ],
     "machine": "aarch64/macos/Apple M1 Max"
   }
 }

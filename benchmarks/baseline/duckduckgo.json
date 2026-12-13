@@ -3,28 +3,32 @@
   "machine": "aarch64/macos/Apple M1 Max",
   "report": {
     "root": "/Users/adewan/Documents/workspace/knav/.bench/corpus/duckduckgo",
-    "modules": 202,
+    "modules": 203,
     "files": 7011,
-    "decls": 129935,
-    "binary_classes": 22348,
+    "decls": 130259,
+    "binary_classes": 30742,
     "android_resources": 75726,
-    "cold_index_ms": 3108.88,
-    "warm_index_ms": 1247.62,
-    "rss_mb": 1208.33,
+    "cold_index_ms": 3812.32,
+    "warm_index_ms": 1397.48,
+    "rss_mb": 1254.02,
+    "cold_peak_rss_mb": 1016.69,
+    "warm_rss_mb": 1254.02,
+    "post_churn_rss_mb": 1528.83,
+    "rss_delta_mb": 274.81,
     "resolution": {
-      "total_occurrences": 1384403,
-      "resolved_total": 1240509,
-      "resolution_pct": 89.61,
-      "workspace_hits": 697934,
-      "local_hits": 145560,
-      "binary_hits": 373169,
+      "total_occurrences": 1384431,
+      "resolved_total": 1239893,
+      "resolution_pct": 89.56,
+      "workspace_hits": 697144,
+      "local_hits": 145624,
+      "binary_hits": 373279,
       "android_res_hits": 23846,
-      "type_refs_total": 174181,
-      "type_refs_resolved": 166447,
-      "calls_total": 233088,
+      "type_refs_total": 174276,
+      "type_refs_resolved": 166535,
+      "calls_total": 233087,
       "calls_resolved": 176557,
-      "member_refs_total": 361335,
-      "member_refs_resolved": 310387,
+      "member_refs_total": 361339,
+      "member_refs_resolved": 309733,
       "top_unresolved": [
         [
           "whenever",
@@ -68,7 +72,7 @@
         ],
         [
           "value",
-          915
+          921
         ],
         [
           "lifecycleScope",
@@ -103,45 +107,45 @@
           596
         ],
         [
-          "Moshi",
-          588
+          "setOnClickListener",
+          594
         ]
       ],
       "buckets": {
         "types": {
-          "total": 173180,
-          "resolved": 165825,
+          "total": 173275,
+          "resolved": 165913,
           "pct": 95.75
         },
         "calls": {
-          "total": 232472,
+          "total": 232471,
           "resolved": 175941,
           "pct": 75.68
         },
         "members": {
-          "total": 361330,
-          "resolved": 310382,
-          "pct": 85.9
+          "total": 361334,
+          "resolved": 309728,
+          "pct": 85.72
         },
         "named_args": {
           "total": 87028,
-          "resolved": 84441,
+          "resolved": 84446,
           "pct": 97.03
         },
         "refs": {
-          "total": 269587,
-          "resolved": 259930,
-          "pct": 96.42
+          "total": 269453,
+          "resolved": 259885,
+          "pct": 96.45
         },
         "imports": {
           "total": 114708,
-          "resolved": 98271,
-          "pct": 85.67
+          "resolved": 98197,
+          "pct": 85.61
         }
       },
       "score": {
         "score_version": 1,
-        "knav_score": 88.59,
+        "knav_score": 88.54,
         "bottleneck": 75.68,
         "bottleneck_bucket": "calls",
         "contributing_buckets": [
@@ -151,12 +155,49 @@
           "named_args"
         ]
       },
+      "strict_buckets": {
+        "types": {
+          "total": 173275,
+          "resolved": 165370,
+          "pct": 95.44
+        },
+        "calls": {
+          "total": 232454,
+          "resolved": 175914,
+          "pct": 75.68
+        },
+        "members": {
+          "total": 361334,
+          "resolved": 281552,
+          "pct": 77.92
+        },
+        "named_args": {
+          "total": 87028,
+          "resolved": 78948,
+          "pct": 90.72
+        },
+        "refs": {
+          "total": 269453,
+          "resolved": 259812,
+          "pct": 96.42
+        },
+        "imports": {
+          "total": 114708,
+          "resolved": 98197,
+          "pct": 85.61
+        }
+      },
+      "strict_knav_score": 84.94,
+      "strict_bottleneck": 75.68,
+      "strict_bottleneck_bucket": "calls",
+      "lenient_only_count": 34533,
+      "lenient_strict_target_mismatch": 1166,
       "dependency_unavailable": {
         "by_bucket": {
           "calls": 50726,
-          "imports": 13995,
-          "members": 1568,
-          "refs": 6141,
+          "imports": 13987,
+          "members": 1567,
+          "refs": 6133,
           "types": 6433
         },
         "top_missing_packages": [
@@ -244,8 +285,8 @@
       }
     },
     "artifact_resolution": {
-      "declared": 95,
-      "resolved": 17,
+      "declared": 100,
+      "resolved": 20,
       "unresolved": [
         "org.junit.vintage:junit-vintage-engine:_",
         "org.junit.platform:junit-platform-launcher:_",
@@ -324,14 +365,16 @@
         "com.google.testparameterinjector:test-parameter-injector:_",
         "com.duckduckgo.synccrypto:sync-crypto-android:_",
         "androidx.viewpager2:viewpager2:_",
-        "com.duckduckgo.netguard:netguard-android:_"
+        "com.duckduckgo.netguard:netguard-android:_",
+        "org.objenesis:objenesis:2.6",
+        "com.google.guava:guava:33.4.0-android"
       ],
       "roots": [
         {
           "name": "gradle_modules",
           "path": "/Users/adewan/.gradle/caches/modules-2/files-2.1",
-          "declared": 95,
-          "resolved": 17,
+          "declared": 100,
+          "resolved": 20,
           "unresolved": [
             "org.junit.vintage:junit-vintage-engine:_",
             "org.junit.platform:junit-platform-launcher:_",
@@ -410,7 +453,9 @@
             "com.google.testparameterinjector:test-parameter-injector:_",
             "com.duckduckgo.synccrypto:sync-crypto-android:_",
             "androidx.viewpager2:viewpager2:_",
-            "com.duckduckgo.netguard:netguard-android:_"
+            "com.duckduckgo.netguard:netguard-android:_",
+            "org.objenesis:objenesis:2.6",
+            "com.google.guava:guava:33.4.0-android"
           ]
         }
       ],
@@ -435,117 +480,199 @@
     },
     "completion": {
       "queries": 400,
-      "top1_hits": 357,
-      "top5_hits": 363,
-      "any_hits": 363,
-      "top1_pct": 89.25,
-      "top5_pct": 90.75,
-      "any_pct": 90.75,
-      "mrr": 0.9,
+      "top1_hits": 183,
+      "top5_hits": 264,
+      "any_hits": 293,
+      "top1_pct": 45.75,
+      "top5_pct": 66.0,
+      "any_pct": 73.25,
+      "mrr": 0.55,
       "latency": {
         "count": 400,
-        "p50_ms": 3.496,
-        "p95_ms": 9.673,
-        "p99_ms": 14.238,
-        "max_ms": 16.742
+        "p50_ms": 3.721,
+        "p95_ms": 7.932,
+        "p99_ms": 9.31,
+        "max_ms": 12.508
       },
       "sample_misses": [
-        "MemberAccess:privatePlayerMode (prefix=pri)",
-        "SimpleRef:parent (prefix=par)",
-        "MemberAccess:name (prefix=na)",
-        "MemberAccess:targetContext (prefix=tar)",
-        "MemberAccess:value (prefix=va)",
-        "MemberCall:toUri (prefix=to)",
-        "MemberAccess:value (prefix=va)",
-        "NamedArg:isNavigationPendingCommit = (prefix=isN)",
-        "MemberAccess:intentText (prefix=int)",
-        "MemberCall:thenReturn (prefix=the)",
-        "MemberCall:thenReturn (prefix=the)",
-        "MemberCall:valueOf (prefix=val)",
-        "MemberAccess:deviceShieldAppExclusionReason (prefix=dev)",
-        "MemberCall:thenReturn (prefix=the)",
-        "MemberAccess:adapter (prefix=ada)"
+        "MemberCall:standaloneSettings (prefix=sta)",
+        "SimpleRef:enabled (prefix=ena)",
+        "Call:full (prefix=fu)",
+        "SimpleRef:textId (prefix=tex)",
+        "SimpleRef:isDestructive (prefix=isD)",
+        "MemberCall:addView (prefix=add)",
+        "Call:stateSummary (prefix=sta)",
+        "SimpleRef:checked (prefix=che)",
+        "MemberCall:onTabsButtonPressed (prefix=onT)",
+        "MemberCall:stateIn (prefix=sta)",
+        "SimpleRef:dispatchers (prefix=dis)",
+        "SimpleRef:tabId (prefix=ta)",
+        "SimpleRef:com (prefix=c)",
+        "SimpleRef:queryUrlPredictor (prefix=que)",
+        "MemberAccess:title (prefix=ti)"
       ],
       "rank_histogram": [
-        357,
+        183,
+        52,
+        13,
         6,
-        0,
-        0,
-        0
+        10
       ],
       "sample_rank_misses": [
-        "Call:anyOrNull (prefix=any, rank=2)",
-        "Call:anyOrNull (prefix=any, rank=2)",
-        "Call:runTest (prefix=run, rank=2)",
-        "Call:runCatching (prefix=run, rank=2)",
-        "Call:runTest (prefix=run, rank=2)",
-        "Call:runTest (prefix=run, rank=2)"
-      ]
+        "SimpleRef:AdBlockingExtensionFeature (prefix=AdB, rank=2)",
+        "MemberAccess:PixelType (prefix=Pix, rank=2)",
+        "Call:DaxAction (prefix=Dax, rank=2)",
+        "Call:suspendCoroutine (prefix=sus, rank=2)",
+        "TypeRef:List (prefix=Li, rank=2)",
+        "Call:AnimatorSet (prefix=Ani, rank=2)",
+        "Call:AnimatorSet (prefix=Ani, rank=2)",
+        "SimpleRef:EASING_X2 (prefix=EAS, rank=2)",
+        "MemberAccess:SUBSCRIPTION_PROMO_MODAL_NUDGE_SUBSCRIBE_CLICKED (prefix=SUB, rank=3)",
+        "MemberAccess:IME_ACTION_GO (prefix=IME, rank=2)",
+        "MemberAccess:EDIT_BOOKMARK_ADD_FAVORITE_TOGGLED (prefix=EDI, rank=3)",
+        "TypeRef:Map (prefix=M, rank=2)",
+        "TypeRef:Int (prefix=I, rank=2)",
+        "SimpleRef:result (prefix=res, rank=2)",
+        "MemberCall:getUserPreferences (prefix=get, rank=2)"
+      ],
+      "zero_prefix_member": 10,
+      "zero_prefix_member_queries": 124,
+      "zero_prefix_member_pct": 8.06
     },
     "definition": {
       "count": 250,
-      "p50_ms": 0.115,
-      "p95_ms": 1.58,
-      "p99_ms": 2.872,
-      "max_ms": 8.933
+      "p50_ms": 0.144,
+      "p95_ms": 2.046,
+      "p99_ms": 4.338,
+      "max_ms": 6.973
     },
     "references": {
       "count": 200,
-      "p50_ms": 0.361,
-      "p95_ms": 7.194,
-      "p99_ms": 36.056,
-      "max_ms": 68.037
+      "p50_ms": 0.539,
+      "p95_ms": 16.596,
+      "p99_ms": 36.8,
+      "max_ms": 112.15
     },
     "hover": {
       "count": 250,
-      "p50_ms": 0.045,
-      "p95_ms": 0.773,
-      "p99_ms": 2.764,
-      "max_ms": 8.469
+      "p50_ms": 0.063,
+      "p95_ms": 0.823,
+      "p99_ms": 1.372,
+      "max_ms": 5.856
     },
     "workspace_symbol": {
       "count": 100,
-      "p50_ms": 0.881,
-      "p95_ms": 2.327,
-      "p99_ms": 2.832,
-      "max_ms": 2.904
+      "p50_ms": 0.744,
+      "p95_ms": 2.431,
+      "p99_ms": 2.625,
+      "max_ms": 3.12
     },
     "document_symbol": {
       "count": 100,
-      "p50_ms": 0.018,
-      "p95_ms": 0.09,
-      "p99_ms": 0.186,
-      "max_ms": 0.325
+      "p50_ms": 0.015,
+      "p95_ms": 0.131,
+      "p99_ms": 0.551,
+      "max_ms": 0.599
     },
     "incremental_edit": {
-      "count": 100,
-      "p50_ms": 0.413,
-      "p95_ms": 1.724,
-      "p99_ms": 3.692,
-      "max_ms": 4.285
+      "count": 11,
+      "p50_ms": 0.804,
+      "p95_ms": 3.878,
+      "p99_ms": 3.878,
+      "max_ms": 3.878
+    },
+    "incremental_decl_edit": {
+      "count": 13,
+      "p50_ms": 2.729,
+      "p95_ms": 17.556,
+      "p99_ms": 95.441,
+      "max_ms": 95.441
+    },
+    "semantic_tokens": {
+      "count": 20,
+      "p50_ms": 12.103,
+      "p95_ms": 1052.57,
+      "p99_ms": 7583.402,
+      "max_ms": 7583.402
+    },
+    "inlay_hint": {
+      "count": 20,
+      "p50_ms": 6.836,
+      "p95_ms": 548.343,
+      "p99_ms": 2993.803,
+      "max_ms": 2993.803
+    },
+    "code_action": {
+      "count": 40,
+      "p50_ms": 4.119,
+      "p95_ms": 13.668,
+      "p99_ms": 26.757,
+      "max_ms": 26.757
+    },
+    "signature_help": {
+      "count": 20,
+      "p50_ms": 0.08,
+      "p95_ms": 0.442,
+      "p99_ms": 0.475,
+      "max_ms": 0.475
+    },
+    "rename": {
+      "count": 29,
+      "p50_ms": 3.039,
+      "p95_ms": 27.866,
+      "p99_ms": 125.822,
+      "max_ms": 125.822
     },
     "invariants": {
       "invariants": [
         {
           "id": "I1_strict_definition_roundtrip",
-          "passed": 60,
-          "total": 60,
-          "covered": 60,
-          "failures": [],
-          "notes": []
+          "passed": 119,
+          "total": 120,
+          "covered": 120,
+          "failures": [
+            "tracker-detection/tracker-detection-impl/src/main/java/com/duckduckgo/app/trackerdetection/TdsEntityLookup.kt:40:82 `it` local binding=1 binding_ok=true text_ok=false def_ok=true"
+          ],
+          "notes": [
+            "I1: skipped AndroidNamespace targets: no hermetic oracle wired for that kind yet",
+            "I1: skipped NamedParam targets: no hermetic oracle wired for that kind yet"
+          ]
         },
         {
           "id": "I2_reference_completeness",
-          "passed": 60,
+          "passed": 57,
           "total": 60,
           "covered": 60,
-          "failures": [],
+          "failures": [
+            "sync/sync-impl/src/main/java/com/duckduckgo/sync/impl/auth/SyncDeviceAuthenticator.kt: `Response` missing=0 strict_false_negative=181 checked=193 first= first_fn=ad-blocking/ad-blocking-impl/src/main/java/com/duckduckgo/adblocking/impl/pixels/AdBlockingTelemetryPixelInterceptor.kt:29:15 `Response`",
+            "subscriptions/subscriptions-impl/src/test/java/com/duckduckgo/subscriptions/impl/pixels/PaywallMetricsManagerTest.kt: `privacyDashboardEverOpened` missing=0 strict_false_negative=1 checked=20 first= first_fn=subscriptions/subscriptions-impl/src/test/java/com/duckduckgo/subscriptions/impl/pixels/PaywallMetricsManagerTest.kt:158:22 `privacyDashboardEverOpened`",
+            "subscriptions/subscriptions-impl/src/main/java/com/duckduckgo/subscriptions/impl/feedback/SubscriptionFeedbackViewModel.kt: `asParams` missing=0 strict_false_negative=4 checked=59 first= first_fn=subscriptions/subscriptions-impl/src/main/java/com/duckduckgo/subscriptions/impl/feedback/SubscriptionFeedbackViewModel.kt:253:63 `asParams`"
+          ],
           "notes": [
-            "ad-blocking/ad-blocking-impl/src/test/java/com/duckduckgo/adblocking/impl/segmentskip/SegmentSkipBinaryStoreTest.kt: hit cap reached (500) while checking `store`",
-            "app/src/main/java/com/duckduckgo/app/onboarding/ui/OnboardingViewModel.kt: hit cap reached (500) while checking `NewUserOnboardingEvent`",
-            "app/src/test/java/com/duckduckgo/app/bookmarks/BookmarkTestUtils.kt: hit cap reached (500) while checking `id`",
-            "app/src/test/java/com/duckduckgo/app/browser/applinks/DuckDuckGoAppLinksHandlerTest.kt: hit cap reached (500) while checking `testee`",
-            "app/src/test/java/com/duckduckgo/app/browser/newtab/NewTabPageViewModelTest.kt: hit cap reached (500) while checking `testee`"
+            "sync/sync-impl/src/test/java/com/duckduckgo/sync/impl/exchange/v2/ExchangeV2StateMachineTest.kt: file cap reached (50 of 301 candidates) while checking `reason`",
+            "sync/sync-impl/src/main/java/com/duckduckgo/sync/impl/auth/SyncDeviceAuthenticator.kt: file cap reached (50 of 89 candidates) while checking `Response`",
+            "app/src/test/java/com/duckduckgo/app/onboarding/ui/page/welcome/WelcomePageViewModelTest.kt: hit cap reached (500) while checking `NewUserOnboardingEvent`",
+            "statistics/statistics-impl/src/test/java/com/duckduckgo/app/statistics/wideevents/WideEventCleanerTest.kt: file cap reached (50 of 122 candidates) while checking `repository`",
+            "statistics/statistics-impl/src/test/java/com/duckduckgo/app/statistics/wideevents/WideEventCleanerTest.kt: hit cap reached (500) while checking `repository`",
+            "app/src/androidTest/java/com/duckduckgo/app/fire/fireproofwebsite/ui/FireproofWebsitesViewModelTest.kt: file cap reached (50 of 252 candidates) while checking `viewModel`",
+            "app/src/androidTest/java/com/duckduckgo/app/fire/fireproofwebsite/ui/FireproofWebsitesViewModelTest.kt: hit cap reached (500) while checking `viewModel`",
+            "duckchat/duckchat-impl/src/main/java/com/duckduckgo/duckchat/impl/nativeinput/footer/usagelimits/UsageLimitFooterView.kt: file cap reached (50 of 467 candidates) while checking `title`",
+            "sync/sync-internal/src/main/java/com/duckduckgo/sync/internal/ui/SyncInternalSettingsActivity.kt: file cap reached (50 of 56 candidates) while checking `applyScrollableNavigationBarInsets`",
+            "app/src/main/java/com/duckduckgo/app/browser/webview/MaliciousSiteBlockerWebViewIntegration.kt: file cap reached (50 of 113 candidates) while checking `SettingsDataStore`",
+            "app/src/test/java/com/duckduckgo/app/browser/BrowserTabViewModelTest.kt: file cap reached (50 of 1110 candidates) while checking `testee`",
+            "app/src/test/java/com/duckduckgo/app/browser/BrowserTabViewModelTest.kt: hit cap reached (500) while checking `testee`",
+            "app/src/test/java/com/duckduckgo/app/bookmarks/model/SavedSitesRepositoryTest.kt: file cap reached (50 of 122 candidates) while checking `repository`",
+            "app/src/test/java/com/duckduckgo/app/bookmarks/model/SavedSitesRepositoryTest.kt: hit cap reached (500) while checking `repository`",
+            "duckchat/duckchat-impl/src/main/java/com/duckduckgo/duckchat/impl/contextual/DuckChatContextualWebViewViewModel.kt: file cap reached (50 of 276 candidates) while checking `ViewState`",
+            "network-protection/network-protection-internal/src/main/java/com/duckduckgo/networkprotection/internal/feature/unsafe_wifi/UnsafeWifiDetectionSettingView.kt: file cap reached (50 of 567 candidates) while checking `State`",
+            "duckchat/duckchat-impl/src/main/java/com/duckduckgo/duckchat/impl/subscription/DuckAiPaidSettingsActivity.kt: file cap reached (50 of 82 candidates) while checking `ContributeToActivityStarter`",
+            "next-steps/next-steps-impl/src/main/java/com/duckduckgo/nextsteps/impl/ui/NextStepsStackedCardsViewModel.kt: file cap reached (50 of 276 candidates) while checking `ViewState`",
+            "privacy-dashboard/privacy-dashboard-impl/src/main/java/com/duckduckgo/privacy/dashboard/impl/ui/PrivacyDashboardHybridActivity.kt: file cap reached (50 of 211 candidates) while checking `webView`",
+            "privacy-dashboard/privacy-dashboard-impl/src/main/java/com/duckduckgo/privacy/dashboard/impl/ui/PrivacyDashboardHybridActivity.kt: hit cap reached (500) while checking `webView`",
+            "subscriptions/subscriptions-impl/src/main/java/com/duckduckgo/subscriptions/impl/wideevents/SubscriptionPurchaseWideEvent.kt: hit cap reached (500) while checking `wideEventClient`",
+            "pir/pir-impl/src/test/kotlin/com/duckduckgo/pir/impl/common/actions/RealPirActionsRunnerStateEngineTest.kt: file cap reached (50 of 166 candidates) while checking `invoke`",
+            "remote-messaging/remote-messaging-impl/src/test/java/com/duckduckgo/remote/messaging/impl/matchers/UserAttributeMatcherTest.kt: file cap reached (50 of 132 candidates) while checking `evaluate`",
+            "sync/sync-impl/src/main/java/com/duckduckgo/sync/impl/SyncAccountRepository.kt: file cap reached (50 of 209 candidates) while checking `Error`"
           ]
         },
         {
@@ -558,27 +685,3663 @@
         },
         {
           "id": "I4_negative_control",
-          "passed": 32,
-          "total": 32,
-          "covered": 32,
+          "passed": 39,
+          "total": 39,
+          "covered": 39,
           "failures": [],
           "notes": []
         },
         {
           "id": "I5_utf16_position_roundtrip",
-          "passed": 40,
-          "total": 40,
-          "covered": 40,
+          "passed": 99,
+          "total": 99,
+          "covered": 99,
           "failures": [],
-          "notes": []
+          "notes": [
+            "android-design-system/design-system/src/main/java/com/duckduckgo/common/ui/compose/button/DaxDestructiveGhostAltButton.kt:59:14 not renameable, handler round-trip skipped",
+            "android-design-system/design-system/src/main/java/com/duckduckgo/common/ui/view/shape/DaxOnboardingBubbleCardView.kt:275:12 not renameable, handler round-trip skipped",
+            "app/src/main/java/com/duckduckgo/app/browser/BrowserTabFragment.kt:1717:24 not renameable, handler round-trip skipped",
+            "app/src/main/java/com/duckduckgo/app/browser/omnibar/OmnibarLayout.kt:1538:58 not renameable, handler round-trip skipped",
+            "app/src/main/java/com/duckduckgo/app/global/view/ClearPersonalDataAction.kt:164:74 not renameable, handler round-trip skipped",
+            "app/src/main/java/com/duckduckgo/app/onboarding/ui/page/welcome/binders/SingleChoiceBinder.kt:86:28 not renameable, handler round-trip skipped",
+            "app/src/main/java/com/duckduckgo/app/settings/SettingsActivity.kt:184:40 not renameable, handler round-trip skipped",
+            "app/src/test/java/com/duckduckgo/app/browser/BrowserTabViewModelTest.kt:15634:41 not renameable, handler round-trip skipped",
+            "app/src/test/java/com/duckduckgo/app/browser/BrowserTabViewModelTest.kt:16250:28 not renameable, handler round-trip skipped"
+          ]
         }
       ],
-      "lenient_strict_divergence": 0
+      "lenient_strict_divergence": 1166
     },
     "seed": 0,
-    "sample_fingerprint": "e2dbf4f9423f172f",
-    "completion_fingerprint": "12b797fe1c22a49a",
-    "correctness_fingerprint": "34214a4585f0421e",
+    "sample_fingerprint": "9e5ae111e9cd6699",
+    "completion_fingerprint": "6c5d9dc8390ba9ee",
+    "correctness_fingerprint": "72a712d945886df9",
+    "completion_anchors": [
+      {
+        "path": "subscriptions/subscriptions-impl/src/test/java/com/duckduckgo/subscriptions/impl/onboarding/confetti/ConfettiPhysicsTest.kt",
+        "line": 76,
+        "col": 20,
+        "kind": "TypeRef",
+        "name": "Double"
+      },
+      {
+        "path": "pir/pir-impl/src/main/java/com/duckduckgo/pir/impl/scripts/BrokerActionProcessor.kt",
+        "line": 91,
+        "col": 28,
+        "kind": "TypeRef",
+        "name": "String"
+      },
+      {
+        "path": "app/src/main/java/com/duckduckgo/app/tabs/ui/TabSwitcherViewModel.kt",
+        "line": 899,
+        "col": 20,
+        "kind": "NamedArg",
+        "name": "isFireButtonVisible"
+      },
+      {
+        "path": "android-design-system/design-system/src/test/java/com/duckduckgo/common/ui/view/dialog/RebrandBottomSheetsTest.kt",
+        "line": 562,
+        "col": 16,
+        "kind": "MemberCall",
+        "name": "addView"
+      },
+      {
+        "path": "duckchat/duckchat-impl/src/test/kotlin/com/duckduckgo/duckchat/impl/ui/nativeinput/views/NewChatHintsViewModelTest.kt",
+        "line": 154,
+        "col": 35,
+        "kind": "MemberCall",
+        "name": "isEmpty"
+      },
+      {
+        "path": "pir/pir-impl/src/main/java/com/duckduckgo/pir/impl/common/actions/ExecuteBrokerStepEventHandler.kt",
+        "line": 134,
+        "col": 71,
+        "kind": "MemberCall",
+        "name": "getOrNull"
+      },
+      {
+        "path": "app/src/androidTest/java/com/duckduckgo/app/browser/WebViewDataManagerTest.kt",
+        "line": 150,
+        "col": 12,
+        "kind": "Call",
+        "name": "verify"
+      },
+      {
+        "path": "saved-sites/saved-sites-internal/src/main/java/com/duckduckgo/savedsites/internal/InternalSavedSitesFeature.kt",
+        "line": 27,
+        "col": 1,
+        "kind": "AnnotationRef",
+        "name": "PriorityKey"
+      },
+      {
+        "path": "page-translation/page-translation-impl/src/test/java/com/duckduckgo/pagetranslation/impl/session/RealTabTranslationTest.kt",
+        "line": 624,
+        "col": 23,
+        "kind": "MemberCall",
+        "name": "onTabStateChanged"
+      },
+      {
+        "path": "app/src/test/java/com/duckduckgo/app/browser/BrowserTabViewModelTest.kt",
+        "line": 15138,
+        "col": 60,
+        "kind": "SimpleRef",
+        "name": "duckChatURL"
+      },
+      {
+        "path": "app/src/main/java/com/duckduckgo/app/generalsettings/showonapplaunch/ShowOnAppLaunchActivity.kt",
+        "line": 52,
+        "col": 14,
+        "kind": "MemberCall",
+        "name": "onCreate"
+      },
+      {
+        "path": "ad-blocking/ad-blocking-impl/src/main/java/com/duckduckgo/adblocking/impl/duckplayer/DuckPlayerSettingsPlacementProvider.kt",
+        "line": 54,
+        "col": 30,
+        "kind": "MemberCall",
+        "name": "standaloneSettings"
+      },
+      {
+        "path": "network-protection/network-protection-impl/src/main/java/com/duckduckgo/networkprotection/impl/reddit/RedditBlockWorkaround.kt",
+        "line": 66,
+        "col": 51,
+        "kind": "MemberCall",
+        "name": "isEmpty"
+      },
+      {
+        "path": "app/src/test/java/com/duckduckgo/app/accessibility/data/AccessibilitySettingsSharedPreferencesTest.kt",
+        "line": 76,
+        "col": 44,
+        "kind": "SimpleRef",
+        "name": "testee"
+      },
+      {
+        "path": "saved-sites/saved-sites-internal/src/test/java/com/duckduckgo/savedsites/internal/testseeder/AddFavoritesSeederPluginTest.kt",
+        "line": 73,
+        "col": 8,
+        "kind": "Call",
+        "name": "verify"
+      },
+      {
+        "path": "android-design-system/design-system/src/main/java/com/duckduckgo/common/ui/view/dialog/StackedAlertDialogBuilder.kt",
+        "line": 102,
+        "col": 38,
+        "kind": "SimpleRef",
+        "name": "textId"
+      },
+      {
+        "path": "sync/sync-impl/src/test/java/com/duckduckgo/sync/impl/ui/pairing/process/ProcessSyncCodeViewModelTest.kt",
+        "line": 1025,
+        "col": 8,
+        "kind": "Call",
+        "name": "whenever"
+      },
+      {
+        "path": "app/src/test/java/com/duckduckgo/app/onboarding/store/AppUserStageStoreTest.kt",
+        "line": 62,
+        "col": 72,
+        "kind": "Call",
+        "name": "runTest"
+      },
+      {
+        "path": "app/src/test/java/com/duckduckgo/app/onboarding/orchestrator/NewUserOnboardingPlanProviderTest.kt",
+        "line": 1489,
+        "col": 8,
+        "kind": "Call",
+        "name": "verify"
+      },
+      {
+        "path": "tracker-detection/tracker-detection-impl/src/test/java/com/duckduckgo/app/trackerdetection/blocklist/BlockListInterceptorApiPluginTest.kt",
+        "line": 191,
+        "col": 40,
+        "kind": "SimpleRef",
+        "name": "TREATMENT"
+      },
+      {
+        "path": "saved-sites/saved-sites-impl/src/test/java/com/duckduckgo/savedsites/impl/bookmarks/BookmarksViewModelTest.kt",
+        "line": 335,
+        "col": 37,
+        "kind": "MemberCall",
+        "name": "getSavedSites"
+      },
+      {
+        "path": "subscriptions/subscriptions-impl/src/test/java/com/duckduckgo/subscriptions/impl/ui/SubscriptionSettingsViewModelTest.kt",
+        "line": 826,
+        "col": 17,
+        "kind": "SimpleRef",
+        "name": "subscriptionOnboardingExperiments"
+      },
+      {
+        "path": "pir/pir-impl/src/test/kotlin/com/duckduckgo/pir/impl/email/RealPirEmailConfirmationJobsRunnerTest.kt",
+        "line": 540,
+        "col": 15,
+        "kind": "SimpleRef",
+        "name": "mockPirEventsRepository"
+      },
+      {
+        "path": "app/src/test/java/com/duckduckgo/app/autocomplete/api/AutoCompleteApiTest.kt",
+        "line": 397,
+        "col": 5,
+        "kind": "AnnotationRef",
+        "name": "Test"
+      },
+      {
+        "path": "pir/pir-impl/src/test/kotlin/com/duckduckgo/pir/impl/scheduling/RealPirJobsRunnerTest.kt",
+        "line": 778,
+        "col": 16,
+        "kind": "SimpleRef",
+        "name": "inactiveBrokerExtractedProfile"
+      },
+      {
+        "path": "app/src/main/java/com/duckduckgo/app/survey/notification/SurveyAvailableNotification.kt",
+        "line": 97,
+        "col": 42,
+        "kind": "MemberAccess",
+        "name": "NOTIFICATION_SHOWN"
+      },
+      {
+        "path": "privacy-config/privacy-config-store/src/main/java/com/duckduckgo/privacy/config/store/PrivacyConfigDatabaseModels.kt",
+        "line": 110,
+        "col": 1,
+        "kind": "AnnotationRef",
+        "name": "Entity"
+      },
+      {
+        "path": "app/src/main/java/com/duckduckgo/app/browser/BrowserActivity.kt",
+        "line": 1429,
+        "col": 15,
+        "kind": "TypeRef",
+        "name": "List"
+      },
+      {
+        "path": "network-protection/network-protection-impl/src/main/java/com/duckduckgo/networkprotection/impl/quickaccess/VpnTileService.kt",
+        "line": 134,
+        "col": 23,
+        "kind": "MemberAccess",
+        "name": "state"
+      },
+      {
+        "path": "app-tracking-protection/vpn-internal/src/main/java/com/duckduckgo/vpn/internal/feature/VpnInternalSettingsActivity.kt",
+        "line": 133,
+        "col": 21,
+        "kind": "SimpleRef",
+        "name": "appTrackerRepository"
+      },
+      {
+        "path": "pir/pir-impl/src/main/java/com/duckduckgo/pir/impl/common/PirActionsRunner.kt",
+        "line": 165,
+        "col": 56,
+        "kind": "SimpleRef",
+        "name": "brokerStep"
+      },
+      {
+        "path": "anrs/anrs-impl/src/test/java/com/duckduckgo/app/anr/ndk/NativeCrashInitTest.kt",
+        "line": 67,
+        "col": 5,
+        "kind": "AnnotationRef",
+        "name": "Test"
+      },
+      {
+        "path": "autofill/autofill-impl/src/main/java/com/duckduckgo/autofill/impl/AutofillGlobalCapabilityChecker.kt",
+        "line": 68,
+        "col": 63,
+        "kind": "MemberCall",
+        "name": "isAnException"
+      },
+      {
+        "path": "statistics/statistics-impl/src/main/java/com/duckduckgo/app/statistics/wideevents/db/WideEventEntity.kt",
+        "line": 201,
+        "col": 116,
+        "kind": "SimpleRef",
+        "name": "value"
+      },
+      {
+        "path": "duckchat/duckchat-impl/src/test/kotlin/com/duckduckgo/duckchat/impl/clienttools/SearchBookmarksClientToolTest.kt",
+        "line": 98,
+        "col": 72,
+        "kind": "Call",
+        "name": "runTest"
+      },
+      {
+        "path": "app/src/test/java/com/duckduckgo/app/dispatchers/IntentDispatcherViewModelTest.kt",
+        "line": 360,
+        "col": 34,
+        "kind": "MemberCall",
+        "name": "cacheLocalPdf"
+      },
+      {
+        "path": "app/src/test/java/com/duckduckgo/app/surrogates/ResourceSurrogatesTest.kt",
+        "line": 54,
+        "col": 24,
+        "kind": "SimpleRef",
+        "name": "testee"
+      },
+      {
+        "path": "app/src/test/java/com/duckduckgo/app/browser/omnibar/OmnibarLayoutViewModelTest.kt",
+        "line": 529,
+        "col": 42,
+        "kind": "MemberCall",
+        "name": "Pdf"
+      },
+      {
+        "path": "app/src/main/java/com/duckduckgo/app/browser/BrowserTabViewModel.kt",
+        "line": 776,
+        "col": 13,
+        "kind": "MemberCall",
+        "name": "stateIn"
+      },
+      {
+        "path": "duckchat/duckchat-impl/src/main/java/com/duckduckgo/duckchat/impl/tabswitcher/DuckAiTabGridCardView.kt",
+        "line": 225,
+        "col": 8,
+        "kind": "SimpleRef",
+        "name": "parent"
+      },
+      {
+        "path": "subscriptions/subscriptions-impl/src/test/java/com/duckduckgo/subscriptions/impl/wideevents/AuthTokenRefreshWideEventTest.kt",
+        "line": 672,
+        "col": 115,
+        "kind": "NamedArg",
+        "name": "billingConnect"
+      },
+      {
+        "path": "subscriptions/subscriptions-impl/src/test/java/com/duckduckgo/subscriptions/impl/onboarding/features/SubscriptionOnboardingFeaturesSummaryViewModelTest.kt",
+        "line": 87,
+        "col": 30,
+        "kind": "MemberAccess",
+        "name": "NetP"
+      },
+      {
+        "path": "app/src/test/java/com/duckduckgo/app/cta/ui/CtaTest.kt",
+        "line": 342,
+        "col": 16,
+        "kind": "NamedArg",
+        "name": "isLightTheme"
+      },
+      {
+        "path": "remote-messaging/remote-messaging-impl/src/test/java/com/duckduckgo/remote/messaging/impl/JsonRulesMapperTest.kt",
+        "line": 832,
+        "col": 55,
+        "kind": "TypeRef",
+        "name": "JsonMatchingAttribute"
+      },
+      {
+        "path": "app/src/test/java/com/duckduckgo/app/cta/ui/CtaViewModelTest.kt",
+        "line": 1798,
+        "col": 50,
+        "kind": "MemberAccess",
+        "name": "DAX_END"
+      },
+      {
+        "path": "subscriptions/subscriptions-impl/src/main/java/com/duckduckgo/subscriptions/impl/ui/SubscriptionWebViewViewModel.kt",
+        "line": 283,
+        "col": 64,
+        "kind": "TypeRef",
+        "name": "JSONObject"
+      },
+      {
+        "path": "duckchat/duckchat-impl/src/main/java/com/duckduckgo/duckchat/impl/pixel/DuckChatPixels.kt",
+        "line": 802,
+        "col": 52,
+        "kind": "MemberCall",
+        "name": "io"
+      },
+      {
+        "path": "subscriptions/subscriptions-internal/src/main/java/com/duckduckgo/subscriptions/internal/settings/CopySubscriptionDataView.kt",
+        "line": 86,
+        "col": 70,
+        "kind": "Call",
+        "name": "getData"
+      },
+      {
+        "path": "duckchat/duckchat-impl/src/main/java/com/duckduckgo/duckchat/impl/models/DuckAiModelManager.kt",
+        "line": 450,
+        "col": 51,
+        "kind": "SimpleRef",
+        "name": "Tool"
+      },
+      {
+        "path": "app/src/test/java/com/duckduckgo/app/global/model/SiteMonitorTest.kt",
+        "line": 159,
+        "col": 12,
+        "kind": "NamedArg",
+        "name": "duckPlayer"
+      },
+      {
+        "path": "autofill/autofill-impl/src/main/java/com/duckduckgo/autofill/impl/reporting/AutofillBreakageReportSender.kt",
+        "line": 91,
+        "col": 83,
+        "kind": "TypeRef",
+        "name": "String"
+      },
+      {
+        "path": "site-permissions/site-permissions-impl/src/test/java/com/duckduckgo/site/permissions/impl/drmblock/RealDrmBlockTest.kt",
+        "line": 185,
+        "col": 66,
+        "kind": "MemberCall",
+        "name": "apply"
+      },
+      {
+        "path": "duckchat/duckchat-impl/src/test/kotlin/com/duckduckgo/duckchat/impl/responding/DuckAiRespondingServiceControllerImplTest.kt",
+        "line": 451,
+        "col": 18,
+        "kind": "MemberCall",
+        "name": "runCurrent"
+      },
+      {
+        "path": "autoconsent/autoconsent-impl/src/test/java/com/duckduckgo/autoconsent/impl/handlers/InitMessageHandlerPluginTest.kt",
+        "line": 193,
+        "col": 16,
+        "kind": "MemberCall",
+        "name": "heuristicAction"
+      },
+      {
+        "path": "app/src/main/java/com/duckduckgo/app/browser/favicon/FaviconDownloader.kt",
+        "line": 46,
+        "col": 45,
+        "kind": "TypeRef",
+        "name": "Bitmap"
+      },
+      {
+        "path": "autofill/autofill-impl/src/main/java/com/duckduckgo/autofill/impl/ui/credential/management/viewing/AutofillManagementDisabledMode.kt",
+        "line": 57,
+        "col": 7,
+        "kind": "TypeRef",
+        "name": "View"
+      },
+      {
+        "path": "app-tracking-protection/vpn-impl/src/main/java/com/duckduckgo/mobile/android/vpn/ui/tracker_activity/DeviceShieldTrackerActivityViewModel.kt",
+        "line": 148,
+        "col": 22,
+        "kind": "MemberAccess",
+        "name": "LaunchMostRecentActivity"
+      },
+      {
+        "path": "app/src/main/java/com/duckduckgo/app/browser/menu/BrowserMenuViewStateFactory.kt",
+        "line": 77,
+        "col": 65,
+        "kind": "SimpleRef",
+        "name": "tabId"
+      },
+      {
+        "path": "duckchat/duckchat-impl/src/test/kotlin/com/duckduckgo/duckchat/impl/models/RealDuckAiModelManagerTest.kt",
+        "line": 842,
+        "col": 8,
+        "kind": "Call",
+        "name": "assertEquals"
+      },
+      {
+        "path": "app/src/test/java/com/duckduckgo/app/fire/DuckAiTabsCleanupPluginTest.kt",
+        "line": 147,
+        "col": 110,
+        "kind": "SimpleRef",
+        "name": "BrowserMode"
+      },
+      {
+        "path": "autofill/autofill-impl/src/test/java/com/duckduckgo/autofill/impl/email/EmailProtectionInContextSignupViewModelTest.kt",
+        "line": 48,
+        "col": 86,
+        "kind": "Call",
+        "name": "runTest"
+      },
+      {
+        "path": "feature-toggles/feature-toggles-impl/src/test/java/com/duckduckgo/feature/toggles/api/FeatureTogglesTest.kt",
+        "line": 840,
+        "col": 5,
+        "kind": "TypeRef",
+        "name": "Toggle"
+      },
+      {
+        "path": "remote-messaging/remote-messaging-impl/src/test/java/com/duckduckgo/remote/messaging/impl/modal/cardslist/CardsListRemoteMessageViewModelTest.kt",
+        "line": 64,
+        "col": 12,
+        "kind": "NamedArg",
+        "name": "pixel"
+      },
+      {
+        "path": "duckchat/duckchat-impl/src/main/java/com/duckduckgo/duckchat/impl/nativeinput/RealNativeInputStateStore.kt",
+        "line": 43,
+        "col": 55,
+        "kind": "TypeRef",
+        "name": "NativeInputStateProvider"
+      },
+      {
+        "path": "duckchat/duckchat-impl/src/main/java/com/duckduckgo/duckchat/impl/wideevents/RealDuckAiSessionWideEvent.kt",
+        "line": 60,
+        "col": 42,
+        "kind": "TypeRef",
+        "name": "CoroutineScope"
+      },
+      {
+        "path": "feature-toggles/feature-toggles-impl/src/test/java/com/duckduckgo/feature/toggles/codegen/ContributesRemoteFeatureCodeGeneratorTest.kt",
+        "line": 3233,
+        "col": 35,
+        "kind": "MemberCall",
+        "name": "fooFeature"
+      },
+      {
+        "path": "tracker-detection/tracker-detection-impl/src/main/java/com/duckduckgo/app/trackerdetection/EntityLookupDelegate.kt",
+        "line": 46,
+        "col": 29,
+        "kind": "SimpleRef",
+        "name": "active"
+      },
+      {
+        "path": "duckchat/duckchat-impl/src/test/kotlin/com/duckduckgo/duckchat/impl/voice/RealVoiceSessionStateManagerTest.kt",
+        "line": 205,
+        "col": 8,
+        "kind": "SimpleRef",
+        "name": "testee"
+      },
+      {
+        "path": "duckchat/duckchat-impl/src/main/java/com/duckduckgo/duckchat/impl/nativeinput/footer/attachmentprivacy/AttachmentPrivacyFooterPlugin.kt",
+        "line": 54,
+        "col": 27,
+        "kind": "TypeRef",
+        "name": "Int"
+      },
+      {
+        "path": "sync/sync-impl/src/main/java/com/duckduckgo/sync/impl/engine/RealSyncEngine.kt",
+        "line": 175,
+        "col": 54,
+        "kind": "MemberAccess",
+        "name": "GET"
+      },
+      {
+        "path": "pir/pir-impl/src/test/kotlin/com/duckduckgo/pir/impl/brokers/RealBundledBrokerDataLoaderTest.kt",
+        "line": 158,
+        "col": 17,
+        "kind": "SimpleRef",
+        "name": "mockPirRepository"
+      },
+      {
+        "path": "app/src/main/java/com/duckduckgo/app/browser/ui/ScrollAwareRefreshLayout.kt",
+        "line": 30,
+        "col": 8,
+        "kind": "SimpleRef",
+        "name": "mOriginalOffsetTop"
+      },
+      {
+        "path": "autofill/autofill-impl/src/main/java/com/duckduckgo/autofill/impl/importing/promo/BookmarksInPasswordsImportScreenPromotionPlugin.kt",
+        "line": 135,
+        "col": 13,
+        "kind": "MemberCall",
+        "name": "onEach"
+      },
+      {
+        "path": "ad-blocking/ad-blocking-impl/src/test/java/com/duckduckgo/adblocking/impl/segmentskip/SegmentSkipDatasetSchedulerTest.kt",
+        "line": 282,
+        "col": 35,
+        "kind": "MemberCall",
+        "name": "read"
+      },
+      {
+        "path": "network-protection/network-protection-impl/src/main/java/com/duckduckgo/networkprotection/impl/configuration/VpnLocalDns.kt",
+        "line": 79,
+        "col": 14,
+        "kind": "MemberCall",
+        "name": "orEmpty"
+      },
+      {
+        "path": "lint-rules/src/test/java/com/duckduckgo/lint/NoFlowTerminalOperatorWithoutValueDetectorTest.kt",
+        "line": 107,
+        "col": 42,
+        "kind": "MemberAccess",
+        "name": "ISSUE"
+      },
+      {
+        "path": "remote-messaging/remote-messaging-impl/src/test/java/com/duckduckgo/remote/messaging/impl/modal/cardslist/CardsListRemoteMessageViewModelTest.kt",
+        "line": 551,
+        "col": 12,
+        "kind": "NamedArg",
+        "name": "primaryAction"
+      },
+      {
+        "path": "ad-blocking/ad-blocking-impl/src/main/java/com/duckduckgo/adblocking/impl/segmentskip/SegmentSkipDatasetScheduler.kt",
+        "line": 139,
+        "col": 49,
+        "kind": "SimpleRef",
+        "name": "enabled"
+      },
+      {
+        "path": "app/src/test/java/com/duckduckgo/app/browser/BrowserTabViewModelTest.kt",
+        "line": 2691,
+        "col": 15,
+        "kind": "MemberCall",
+        "name": "willOverrideUrl"
+      },
+      {
+        "path": "pir/pir-impl/src/test/kotlin/com/duckduckgo/pir/impl/pixels/RealOptOutSubmitRateCalculatorTest.kt",
+        "line": 308,
+        "col": 37,
+        "kind": "MemberAccess",
+        "name": "REQUESTED"
+      },
+      {
+        "path": "app/src/main/java/com/duckduckgo/app/cta/ui/Cta.kt",
+        "line": 1449,
+        "col": 21,
+        "kind": "MemberAccess",
+        "name": "SUBSCRIPTION_PROMO_MODAL_NUDGE_SUBSCRIBE_CLICKED"
+      },
+      {
+        "path": "sync/sync-impl/src/main/java/com/duckduckgo/sync/impl/RealSyncCodeDispatcher.kt",
+        "line": 614,
+        "col": 32,
+        "kind": "MemberCall",
+        "name": "adapter"
+      },
+      {
+        "path": "app/src/main/java/com/duckduckgo/app/browser/WebViewCompatTestHelper.kt",
+        "line": 138,
+        "col": 24,
+        "kind": "SimpleRef",
+        "name": "dispatchers"
+      },
+      {
+        "path": "app/src/test/java/com/duckduckgo/app/browser/BrowserWebViewClientTest.kt",
+        "line": 280,
+        "col": 21,
+        "kind": "SimpleRef",
+        "name": "currentTimeProvider"
+      },
+      {
+        "path": "app/src/test/java/com/duckduckgo/app/onboarding/orchestrator/NewUserOnboardingPlanProviderTest.kt",
+        "line": 2159,
+        "col": 38,
+        "kind": "MemberCall",
+        "name": "fire"
+      },
+      {
+        "path": "sync/sync-internal/src/main/java/com/duckduckgo/sync/internal/ui/SyncInternalSettingsViewModel.kt",
+        "line": 813,
+        "col": 22,
+        "kind": "MemberCall",
+        "name": "update"
+      },
+      {
+        "path": "network-protection/network-protection-impl/src/main/java/com/duckduckgo/networkprotection/impl/pixels/VpnEnableWideEvent.kt",
+        "line": 144,
+        "col": 8,
+        "kind": "Call",
+        "name": "updateWideEventAsync"
+      },
+      {
+        "path": "app/src/test/java/com/duckduckgo/app/brokensite/api/BrokenSiteSubmitterTest.kt",
+        "line": 257,
+        "col": 98,
+        "kind": "MemberAccess",
+        "name": "value"
+      },
+      {
+        "path": "app-tracking-protection/vpn-impl/src/main/java/com/duckduckgo/mobile/android/vpn/apps/ManageAppsProtectionViewModel.kt",
+        "line": 302,
+        "col": 33,
+        "kind": "MemberCall",
+        "name": "ShowDisableProtectionDialog"
+      },
+      {
+        "path": "duckchat/duckchat-impl/src/test/kotlin/com/duckduckgo/duckchat/impl/ui/ReasoningModePickerViewModelTest.kt",
+        "line": 481,
+        "col": 19,
+        "kind": "MemberCall",
+        "name": "onModeTapped"
+      },
+      {
+        "path": "network-protection/network-protection-impl/src/main/java/com/duckduckgo/networkprotection/impl/autoexclude/NewAppBroadcastReceiver.kt",
+        "line": 69,
+        "col": 43,
+        "kind": "SimpleRef",
+        "name": "Intent"
+      },
+      {
+        "path": "app/src/test/java/com/duckduckgo/app/browser/BrowserTabViewModelTest.kt",
+        "line": 3573,
+        "col": 74,
+        "kind": "Call",
+        "name": "State"
+      },
+      {
+        "path": "privacy-dashboard/privacy-dashboard-impl/src/test/java/com/duckduckgo/privacy/dashboard/impl/ui/PrivacyDashboardHybridViewModelTest.kt",
+        "line": 408,
+        "col": 12,
+        "kind": "Call",
+        "name": "whenever"
+      },
+      {
+        "path": "autofill/autofill-impl/src/main/java/com/duckduckgo/autofill/impl/ui/credential/management/importpassword/google/ImportFromGooglePasswordsDialog.kt",
+        "line": 457,
+        "col": 82,
+        "kind": "TypeRef",
+        "name": "Boolean"
+      },
+      {
+        "path": "android-design-system/design-system/src/main/java/com/duckduckgo/common/ui/compose/contextmenu/DaxInsetContextMenuItem.kt",
+        "line": 61,
+        "col": 8,
+        "kind": "NamedArg",
+        "name": "trailingIcon"
+      },
+      {
+        "path": "sync/sync-impl/src/main/java/com/duckduckgo/sync/impl/engine/SyncGzipInterceptor.kt",
+        "line": 49,
+        "col": 52,
+        "kind": "SimpleRef",
+        "name": "SyncService"
+      },
+      {
+        "path": "page-translation/page-translation-impl/src/test/java/com/duckduckgo/pagetranslation/impl/manifest/ModelsManifestWorkerTest.kt",
+        "line": 71,
+        "col": 28,
+        "kind": "MemberCall",
+        "name": "success"
+      },
+      {
+        "path": "app/src/test/java/com/duckduckgo/app/browser/returnsession/RealReturnSessionWideEventTest.kt",
+        "line": 940,
+        "col": 23,
+        "kind": "Call",
+        "name": "argThat"
+      },
+      {
+        "path": "duckchat/duckchat-impl/src/test/kotlin/com/duckduckgo/duckchat/impl/history/ChatHistoryRepositoryTest.kt",
+        "line": 208,
+        "col": 40,
+        "kind": "MemberCall",
+        "name": "onChatsDeleted"
+      },
+      {
+        "path": "app/src/test/java/com/duckduckgo/app/global/install/AppInstallSharedPreferencesTest.kt",
+        "line": 79,
+        "col": 8,
+        "kind": "Call",
+        "name": "transferDefaultBrowserHistory"
+      },
+      {
+        "path": "downloads/downloads-impl/src/test/java/com/duckduckgo/downloads/impl/FileDownloadCallbackTest.kt",
+        "line": 285,
+        "col": 86,
+        "kind": "SimpleRef",
+        "name": "item"
+      },
+      {
+        "path": "pir/pir-impl/src/test/kotlin/com/duckduckgo/pir/impl/pixels/RealPirEngagementReporterTest.kt",
+        "line": 320,
+        "col": 8,
+        "kind": "Call",
+        "name": "verify"
+      },
+      {
+        "path": "duckchat/duckchat-impl/src/test/kotlin/com/duckduckgo/duckchat/impl/messaging/GetMigrationInfoHandlerTest.kt",
+        "line": 78,
+        "col": 12,
+        "kind": "NamedArg",
+        "name": "method"
+      },
+      {
+        "path": "app/src/test/java/com/duckduckgo/app/browser/BrowserTabViewModelTest.kt",
+        "line": 11110,
+        "col": 63,
+        "kind": "MemberCall",
+        "name": "copy"
+      },
+      {
+        "path": "app/src/main/java/com/duckduckgo/app/browser/progressbar/IndeterminateSweepGeometry.kt",
+        "line": 177,
+        "col": 69,
+        "kind": "SimpleRef",
+        "name": "EASING_X2"
+      },
+      {
+        "path": "subscriptions/subscriptions-impl/src/main/java/com/duckduckgo/subscriptions/impl/messaging/ItrMessagingInterface.kt",
+        "line": 65,
+        "col": 16,
+        "kind": "SimpleRef",
+        "name": "webView"
+      },
+      {
+        "path": "sync/sync-impl/src/test/java/com/duckduckgo/sync/impl/exchange/v2/ExchangeV2StateMachineTest.kt",
+        "line": 158,
+        "col": 8,
+        "kind": "Call",
+        "name": "assertTrue"
+      },
+      {
+        "path": "app/src/main/java/com/duckduckgo/app/browser/pdf/PdfViewerActivity.kt",
+        "line": 76,
+        "col": 26,
+        "kind": "MemberAccess",
+        "name": "title"
+      },
+      {
+        "path": "browser/browser-ui/src/test/java/com/duckduckgo/browser/ui/newtab/hatch/NewTabReturnHatchViewModelTest.kt",
+        "line": 556,
+        "col": 28,
+        "kind": "NamedArg",
+        "name": "tabId"
+      },
+      {
+        "path": "duckchat/duckchat-impl/src/test/kotlin/com/duckduckgo/duckchat/impl/contextual/DuckChatContextualWebViewViewModelTest.kt",
+        "line": 924,
+        "col": 24,
+        "kind": "SimpleRef",
+        "name": "hidden"
+      },
+      {
+        "path": "app/src/main/java/com/duckduckgo/app/browser/omnibar/animations/addressbar/AddressBarTrackersAnimator.kt",
+        "line": 187,
+        "col": 24,
+        "kind": "Call",
+        "name": "AnimatorSet"
+      },
+      {
+        "path": "duckchat/duckchat-impl/src/test/kotlin/com/duckduckgo/duckchat/impl/models/NewChatDefaultsTest.kt",
+        "line": 423,
+        "col": 43,
+        "kind": "MemberAccess",
+        "name": "id"
+      },
+      {
+        "path": "app/src/main/java/com/duckduckgo/app/browser/BrowserWebViewClient.kt",
+        "line": 521,
+        "col": 68,
+        "kind": "SimpleRef",
+        "name": "DUCK_PLAYER_OPEN_IN_YOUTUBE_PATH"
+      },
+      {
+        "path": "app/src/test/java/com/duckduckgo/widget/WidgetPrivacyConfigUpdateListenerTest.kt",
+        "line": 38,
+        "col": 59,
+        "kind": "SimpleRef",
+        "name": "context"
+      },
+      {
+        "path": "duckchat/duckchat-impl/src/test/kotlin/com/duckduckgo/duckchat/impl/models/RealDuckAiModelManagerTest.kt",
+        "line": 1647,
+        "col": 69,
+        "kind": "SimpleRef",
+        "name": "limits"
+      },
+      {
+        "path": "app/src/main/java/com/duckduckgo/app/settings/SettingsPixelDispatcher.kt",
+        "line": 51,
+        "col": 20,
+        "kind": "NamedArg",
+        "name": "scope"
+      },
+      {
+        "path": "autofill/autofill-impl/src/main/java/com/duckduckgo/autofill/impl/ui/credential/management/viewing/AutofillManagementListMode.kt",
+        "line": 140,
+        "col": 34,
+        "kind": "TypeRef",
+        "name": "AutofillManagementRecyclerAdapter"
+      },
+      {
+        "path": "app-tracking-protection/vpn-impl/src/main/java/com/duckduckgo/mobile/android/vpn/bugreport/NetworkTypeMonitor.kt",
+        "line": 61,
+        "col": 47,
+        "kind": "MemberCall",
+        "name": "newSingleThreadExecutor"
+      },
+      {
+        "path": "app/src/main/java/com/duckduckgo/app/browser/nativeinput/NativeInputManager.kt",
+        "line": 975,
+        "col": 27,
+        "kind": "SimpleRef",
+        "name": "queryUrlPredictor"
+      },
+      {
+        "path": "sync/sync-impl/src/test/java/com/duckduckgo/sync/impl/auditlog/RealNewLoginNotifierTest.kt",
+        "line": 211,
+        "col": 16,
+        "kind": "MemberAccess",
+        "name": "notificationEnabled"
+      },
+      {
+        "path": "android-design-system/design-system/src/main/java/com/duckduckgo/common/ui/view/shape/OffsetEndTreatment.kt",
+        "line": 25,
+        "col": 16,
+        "kind": "TypeRef",
+        "name": "Float"
+      },
+      {
+        "path": "app/src/main/java/com/duckduckgo/app/tabs/ui/TabSwitcherActivity.kt",
+        "line": 460,
+        "col": 37,
+        "kind": "SimpleRef",
+        "name": "com"
+      },
+      {
+        "path": "lint-rules/src/test/java/com/duckduckgo/lint/strings/MissingInstructionDetectorTest.kt",
+        "line": 181,
+        "col": 47,
+        "kind": "MemberAccess",
+        "name": "MISSING_INSTRUCTION"
+      },
+      {
+        "path": "app/src/test/java/com/duckduckgo/app/browser/tabs/DefaultTabManagerTest.kt",
+        "line": 150,
+        "col": 8,
+        "kind": "Call",
+        "name": "verify"
+      },
+      {
+        "path": "sync/sync-impl/src/main/java/com/duckduckgo/sync/impl/SyncAccountRepository.kt",
+        "line": 316,
+        "col": 32,
+        "kind": "SimpleRef",
+        "name": "EXCHANGE_FAILED"
+      },
+      {
+        "path": "sync/sync-impl/src/main/java/com/duckduckgo/sync/impl/exchange/v2/ExchangeV2Channel.kt",
+        "line": 174,
+        "col": 28,
+        "kind": "SimpleRef",
+        "name": "channelSecret"
+      },
+      {
+        "path": "page-translation/page-translation-impl/src/test/java/com/duckduckgo/pagetranslation/impl/session/RealTabTranslationTest.kt",
+        "line": 696,
+        "col": 27,
+        "kind": "SimpleRef",
+        "name": "TranslationOffer"
+      },
+      {
+        "path": "duckchat/duckchat-impl/src/test/kotlin/com/duckduckgo/duckchat/impl/messaging/sync/EncryptWithSyncMasterKeyHandlerTest.kt",
+        "line": 263,
+        "col": 98,
+        "kind": "MemberCall",
+        "name": "applyUrlSafetyFromB64"
+      },
+      {
+        "path": "codegen/codegen-ksp/src/test/java/com/duckduckgo/codegen/ksp/ContributesPluginPointProcessorTest.kt",
+        "line": 106,
+        "col": 37,
+        "kind": "MemberCall",
+        "name": "findGeneratedSource"
+      },
+      {
+        "path": "pir/pir-impl/src/main/java/com/duckduckgo/pir/impl/store/PirDatabase.kt",
+        "line": 129,
+        "col": 92,
+        "kind": "MemberAccess",
+        "name": "java"
+      },
+      {
+        "path": "app/src/main/java/com/duckduckgo/app/browser/BrowserActivity.kt",
+        "line": 2327,
+        "col": 69,
+        "kind": "MemberAccess",
+        "name": "largeShapeCornerRadius"
+      },
+      {
+        "path": "autofill/autofill-impl/src/test/java/com/duckduckgo/autofill/impl/AutofillStoredBackJavascriptInterfaceTest.kt",
+        "line": 471,
+        "col": 92,
+        "kind": "SimpleRef",
+        "name": "CredentialUpdateType"
+      },
+      {
+        "path": "pir/pir-impl/src/test/java/com/duckduckgo/pir/impl/dashboard/messaging/handlers/PirWebMaintenanceScanStatusMessageHandlerTest.kt",
+        "line": 267,
+        "col": 87,
+        "kind": "MemberAccess",
+        "name": "foundDate"
+      },
+      {
+        "path": "duckchat/duckchat-impl/src/test/kotlin/com/duckduckgo/duckchat/impl/nativeinput/footer/usagewarnings/RealUsageWarningPixelSenderTest.kt",
+        "line": 66,
+        "col": 31,
+        "kind": "MemberCall",
+        "name": "fire"
+      },
+      {
+        "path": "app/src/main/java/com/duckduckgo/app/onboarding/orchestrator/NewUserOnboardingPlanProvider.kt",
+        "line": 1127,
+        "col": 24,
+        "kind": "SimpleRef",
+        "name": "Advance"
+      },
+      {
+        "path": "duckchat/duckchat-impl/src/main/java/com/duckduckgo/duckchat/impl/contextual/suggestions/ContextualSuggestedPromptsProvider.kt",
+        "line": 106,
+        "col": 12,
+        "kind": "Call",
+        "name": "logcat"
+      },
+      {
+        "path": "event-hub/event-hub-impl/src/test/java/com/duckduckgo/eventhub/impl/pixels/EventHubDeduplicationSpecTest.kt",
+        "line": 102,
+        "col": 21,
+        "kind": "Call",
+        "name": "reason"
+      },
+      {
+        "path": "duckchat/duckchat-impl/src/main/java/com/duckduckgo/duckchat/impl/store/DuckChatDataStore.kt",
+        "line": 237,
+        "col": 12,
+        "kind": "SimpleRef",
+        "name": "store"
+      },
+      {
+        "path": "subscriptions/subscriptions-impl/src/test/java/com/duckduckgo/subscriptions/impl/withdrawal/RealSubscriptionWithdrawalTest.kt",
+        "line": 114,
+        "col": 29,
+        "kind": "NamedArg",
+        "name": "refund"
+      },
+      {
+        "path": "anrs/anrs-store/src/main/java/com/duckduckgo/app/anrs/store/ExceptionEntity.kt",
+        "line": 26,
+        "col": 17,
+        "kind": "TypeRef",
+        "name": "String"
+      },
+      {
+        "path": "feedback/feedback-impl/src/main/java/com/duckduckgo/feedback/impl/ui/common/FeedbackViewModel.kt",
+        "line": 106,
+        "col": 16,
+        "kind": "SimpleRef",
+        "name": "updateViewCommand"
+      },
+      {
+        "path": "app/src/test/java/com/duckduckgo/app/brokensite/api/BrokenSiteSubmitterTest.kt",
+        "line": 247,
+        "col": 42,
+        "kind": "TypeRef",
+        "name": "Map"
+      },
+      {
+        "path": "pir/pir-impl/src/test/java/com/duckduckgo/pir/impl/wideevents/PirScanWideEventTest.kt",
+        "line": 1350,
+        "col": 19,
+        "kind": "SimpleRef",
+        "name": "PirExecutionType"
+      },
+      {
+        "path": "app/src/main/java/com/duckduckgo/app/browser/nativeinput/NativeInputManager.kt",
+        "line": 1654,
+        "col": 43,
+        "kind": "MemberAccess",
+        "name": "id"
+      },
+      {
+        "path": "lint-rules/src/test/java/com/duckduckgo/lint/ui/NoSetContentDetectorTest.kt",
+        "line": 154,
+        "col": 16,
+        "kind": "SimpleRef",
+        "name": "composeStub"
+      },
+      {
+        "path": "app/src/main/java/com/duckduckgo/app/dispatchers/IntentDispatcherActivity.kt",
+        "line": 79,
+        "col": 62,
+        "kind": "NamedArg",
+        "name": "isTaskRoot"
+      },
+      {
+        "path": "duckchat/duckchat-impl/src/test/kotlin/com/duckduckgo/duckchat/impl/ui/nativeinput/views/NewChatHintsViewModelTest.kt",
+        "line": 218,
+        "col": 16,
+        "kind": "Call",
+        "name": "model"
+      },
+      {
+        "path": "autofill/autofill-impl/src/main/java/com/duckduckgo/autofill/store/AutofillPrefsStore.kt",
+        "line": 38,
+        "col": 49,
+        "kind": "TypeRef",
+        "name": "Boolean"
+      },
+      {
+        "path": "app/src/test/java/com/duckduckgo/app/browser/BrowserTabViewModelTest.kt",
+        "line": 14288,
+        "col": 55,
+        "kind": "TypeRef",
+        "name": "Int"
+      },
+      {
+        "path": "duckchat/duckchat-impl/src/test/kotlin/com/duckduckgo/duckchat/impl/history/ChatHistoryViewModelTest.kt",
+        "line": 100,
+        "col": 86,
+        "kind": "MemberAccess",
+        "name": "testScope"
+      },
+      {
+        "path": "duckchat/duckchat-impl/src/test/kotlin/com/duckduckgo/duckchat/impl/pixel/RealDuckChatPixelsTest.kt",
+        "line": 194,
+        "col": 12,
+        "kind": "NamedArg",
+        "name": "parameters"
+      },
+      {
+        "path": "app/src/test/java/com/duckduckgo/app/browser/nativeinput/NewDuckAiChatUrlTest.kt",
+        "line": 40,
+        "col": 69,
+        "kind": "MemberCall",
+        "name": "getArgument"
+      },
+      {
+        "path": "page-translation/page-translation-impl/src/test/java/com/duckduckgo/pagetranslation/impl/session/RealTranslationSessionTest.kt",
+        "line": 540,
+        "col": 52,
+        "kind": "MemberAccess",
+        "name": "injected"
+      },
+      {
+        "path": "pir/pir-impl/src/main/java/com/duckduckgo/pir/impl/pixels/PirPixel.kt",
+        "line": 351,
+        "col": 8,
+        "kind": "NamedArg",
+        "name": "baseName"
+      },
+      {
+        "path": "android-design-system/design-system/src/test/java/com/duckduckgo/common/ui/view/MessageCtaRebrandTest.kt",
+        "line": 520,
+        "col": 116,
+        "kind": "SimpleRef",
+        "name": "body"
+      },
+      {
+        "path": "pir/pir-impl/src/test/kotlin/com/duckduckgo/pir/impl/optout/RealPirOptOutTest.kt",
+        "line": 687,
+        "col": 8,
+        "kind": "Call",
+        "name": "verify"
+      },
+      {
+        "path": "content-scope-scripts/content-scope-scripts-impl/src/main/java/com/duckduckgo/contentscopescripts/impl/features/contentscopeexperiments/RealContentScopeExperiments.kt",
+        "line": 102,
+        "col": 20,
+        "kind": "SimpleRef",
+        "name": "contentScopeExperimentsFeature"
+      },
+      {
+        "path": "app/src/test/java/com/duckduckgo/app/browser/nativeinput/RealNativeInputAnimatorTest.kt",
+        "line": 183,
+        "col": 88,
+        "kind": "NamedArg",
+        "name": "show"
+      },
+      {
+        "path": "app/src/test/java/com/duckduckgo/app/browser/logindetection/NextPageLoginDetectionTest.kt",
+        "line": 41,
+        "col": 24,
+        "kind": "Call",
+        "name": "CoroutineTestRule"
+      },
+      {
+        "path": "duckchat/duckchat-impl/src/test/kotlin/com/duckduckgo/duckchat/impl/clienttools/RealClientToolsExecutorTest.kt",
+        "line": 972,
+        "col": 31,
+        "kind": "MemberAccess",
+        "name": "prompts"
+      },
+      {
+        "path": "sync/sync-internal/src/test/java/com/duckduckgo/sync/internal/debug/SyncDebugCommandsTest.kt",
+        "line": 350,
+        "col": 63,
+        "kind": "MemberCall",
+        "name": "run"
+      },
+      {
+        "path": "device-migration/device-migration-impl/src/test/java/com/duckduckgo/devicemigration/impl/RealDeviceMigrationTest.kt",
+        "line": 255,
+        "col": 65,
+        "kind": "SimpleRef",
+        "name": "KEY_IS_NEW_INSTALL"
+      },
+      {
+        "path": "ad-blocking/ad-blocking-impl/src/test/java/com/duckduckgo/adblocking/impl/ui/AdBlockingSettingsViewModelTest.kt",
+        "line": 457,
+        "col": 123,
+        "kind": "MemberAccess",
+        "name": "PixelType"
+      },
+      {
+        "path": "next-steps/next-steps-impl/src/test/java/com/duckduckgo/nextsteps/impl/ui/checklist/NextStepsCheckListViewModelTest.kt",
+        "line": 623,
+        "col": 28,
+        "kind": "MemberCall",
+        "name": "isEmpty"
+      },
+      {
+        "path": "malicious-site-protection/malicious-site-protection-impl/src/test/kotlin/com/duckduckgo/malicioussiteprotection/impl/MaliciousSiteProtectionHashPrefixesUpdateWorkerTest.kt",
+        "line": 198,
+        "col": 21,
+        "kind": "SimpleRef",
+        "name": "expectedInterval"
+      },
+      {
+        "path": "app/src/test/java/com/duckduckgo/app/pixels/campaign/params/BrowserAdditionalPixelParamPluginTest.kt",
+        "line": 63,
+        "col": 59,
+        "kind": "Call",
+        "name": "mock"
+      },
+      {
+        "path": "autofill/autofill-impl/src/test/java/com/duckduckgo/autofill/impl/partialsave/PartialCredentialSaveInMemoryStoreTest.kt",
+        "line": 172,
+        "col": 17,
+        "kind": "SimpleRef",
+        "name": "mockTimeProvider"
+      },
+      {
+        "path": "pir/pir-impl/src/test/kotlin/com/duckduckgo/pir/impl/email/RealPirEmailConfirmationTest.kt",
+        "line": 462,
+        "col": 61,
+        "kind": "MemberCall",
+        "name": "thenReturn"
+      },
+      {
+        "path": "codegen/codegen-ksp/src/test/java/com/duckduckgo/codegen/ksp/ContributesActivePluginPointProcessorTest.kt",
+        "line": 674,
+        "col": 37,
+        "kind": "MemberCall",
+        "name": "getResource"
+      },
+      {
+        "path": "app/src/androidTest/java/com/duckduckgo/app/browser/favicon/DuckDuckGoFaviconManagerTest.kt",
+        "line": 232,
+        "col": 76,
+        "kind": "SimpleRef",
+        "name": "view"
+      },
+      {
+        "path": "app/src/main/java/com/duckduckgo/app/browser/nativeinput/DuckAiIcon.kt",
+        "line": 39,
+        "col": 56,
+        "kind": "SimpleRef",
+        "name": "com"
+      },
+      {
+        "path": "app-tracking-protection/vpn-impl/src/test/java/com/duckduckgo/mobile/android/app/tracking/AppTrackerDetectorTest.kt",
+        "line": 163,
+        "col": 12,
+        "kind": "Call",
+        "name": "listOf"
+      },
+      {
+        "path": "app/src/androidTest/java/com/duckduckgo/cookies/impl/SQLCookieRemoverTest.kt",
+        "line": 102,
+        "col": 12,
+        "kind": "Call",
+        "name": "suspendCoroutine"
+      },
+      {
+        "path": "app/src/test/java/com/duckduckgo/app/browser/BrowserTabViewModelTest.kt",
+        "line": 7093,
+        "col": 23,
+        "kind": "Call",
+        "name": "File"
+      },
+      {
+        "path": "app/src/main/java/com/duckduckgo/app/browser/webshare/WebShareChooser.kt",
+        "line": 58,
+        "col": 38,
+        "kind": "SimpleRef",
+        "name": "data"
+      },
+      {
+        "path": "app/src/test/java/com/duckduckgo/app/browser/BrowserTabViewModelTest.kt",
+        "line": 8720,
+        "col": 49,
+        "kind": "MemberCall",
+        "name": "NonHttpAppLink"
+      },
+      {
+        "path": "app/src/androidTest/java/com/duckduckgo/app/browser/WebViewDataManagerTest.kt",
+        "line": 176,
+        "col": 12,
+        "kind": "Call",
+        "name": "verify"
+      },
+      {
+        "path": "pir/pir-impl/src/test/kotlin/com/duckduckgo/pir/impl/pixels/RealOptOutConfirmationReporterTest.kt",
+        "line": 159,
+        "col": 8,
+        "kind": "Call",
+        "name": "verify"
+      },
+      {
+        "path": "app/src/main/java/com/duckduckgo/app/cta/ui/DaxMainNetworkContextualCta.kt",
+        "line": 62,
+        "col": 13,
+        "kind": "MemberCall",
+        "name": "findViewById"
+      },
+      {
+        "path": "app/src/main/java/com/duckduckgo/app/browser/BrowserActivity.kt",
+        "line": 472,
+        "col": 28,
+        "kind": "SimpleRef",
+        "name": "newInstanceState"
+      },
+      {
+        "path": "privacy-dashboard/privacy-dashboard-impl/src/test/java/com/duckduckgo/privacy/dashboard/impl/ui/AppProtectionStatusViewStateMapperTest.kt",
+        "line": 84,
+        "col": 20,
+        "kind": "SimpleRef",
+        "name": "viewState"
+      },
+      {
+        "path": "app/src/test/java/com/duckduckgo/app/browser/BrowserTabViewModelTest.kt",
+        "line": 4035,
+        "col": 30,
+        "kind": "SimpleRef",
+        "name": "result"
+      },
+      {
+        "path": "ad-blocking/ad-blocking-impl/src/test/java/com/duckduckgo/adblocking/impl/ScriptletDownloadWorkerTest.kt",
+        "line": 57,
+        "col": 58,
+        "kind": "SimpleRef",
+        "name": "AdBlockingExtensionFeature"
+      },
+      {
+        "path": "network-protection/network-protection-impl/src/test/java/com/duckduckgo/networkprotection/impl/settings/geoswitching/NetpGeoSwitchingViewModelTest.kt",
+        "line": 297,
+        "col": 8,
+        "kind": "SimpleRef",
+        "name": "testee"
+      },
+      {
+        "path": "app-tracking-protection/vpn-impl/src/main/java/com/duckduckgo/mobile/android/vpn/VpnFeaturesRegistryImpl.kt",
+        "line": 72,
+        "col": 66,
+        "kind": "Call",
+        "name": "withContext"
+      },
+      {
+        "path": "sync/sync-store/src/test/java/com/duckduckgo/sync/store/dao/SyncApiErrorDaoTest.kt",
+        "line": 66,
+        "col": 20,
+        "kind": "SimpleRef",
+        "name": "dao"
+      },
+      {
+        "path": "downloads/downloads-impl/src/main/java/com/duckduckgo/downloads/impl/notifications/DownloadNotificationChannels.kt",
+        "line": 30,
+        "col": 12,
+        "kind": "SimpleRef",
+        "name": "FileDownloadNotificationChannelType"
+      },
+      {
+        "path": "network-protection/network-protection-impl/src/main/java/com/duckduckgo/networkprotection/impl/configuration/WgServerApi.kt",
+        "line": 33,
+        "col": 23,
+        "kind": "TypeRef",
+        "name": "String"
+      },
+      {
+        "path": "app/src/test/java/com/duckduckgo/app/cta/ui/CtaViewModelTest.kt",
+        "line": 2714,
+        "col": 8,
+        "kind": "NamedArg",
+        "name": "isOmnibarBottom"
+      },
+      {
+        "path": "app/src/main/java/com/duckduckgo/app/onboarding/orchestrator/NewUserOnboardingPlanProvider.kt",
+        "line": 655,
+        "col": 15,
+        "kind": "Call",
+        "name": "NewUserOnboardingActivityStep"
+      },
+      {
+        "path": "sync/sync-impl/src/test/java/com/duckduckgo/sync/impl/RealConnectedDevicesRepositoryTest.kt",
+        "line": 625,
+        "col": 56,
+        "kind": "SimpleRef",
+        "name": "deviceName"
+      },
+      {
+        "path": "app/src/test/java/com/duckduckgo/app/browser/postidle/RealPostIdleSessionWideEventTest.kt",
+        "line": 218,
+        "col": 22,
+        "kind": "MemberAccess",
+        "name": "testScope"
+      },
+      {
+        "path": "credential-exchange/credential-exchange-impl/src/test/java/com/duckduckgo/credentialexchange/impl/RealCredentialExchangeLauncherTest.kt",
+        "line": 80,
+        "col": 77,
+        "kind": "Call",
+        "name": "runTest"
+      },
+      {
+        "path": "android-design-system/design-system/src/main/java/com/duckduckgo/common/ui/compose/checkbox/DaxCheckbox.kt",
+        "line": 57,
+        "col": 25,
+        "kind": "SimpleRef",
+        "name": "Modifier"
+      },
+      {
+        "path": "statistics/statistics-impl/src/test/java/com/duckduckgo/app/statistics/wideevents/db/migration/WideEventsMigration7To8Test.kt",
+        "line": 99,
+        "col": 29,
+        "kind": "SimpleRef",
+        "name": "WideEventEntity"
+      },
+      {
+        "path": "app/src/test/java/com/duckduckgo/app/browser/BrowserTabViewModelTest.kt",
+        "line": 15876,
+        "col": 27,
+        "kind": "MemberAccess",
+        "name": "currentItem"
+      },
+      {
+        "path": "app/src/test/java/com/duckduckgo/app/browser/BrowserWebViewClientTest.kt",
+        "line": 1509,
+        "col": 8,
+        "kind": "Call",
+        "name": "verify"
+      },
+      {
+        "path": "statistics/statistics-impl/src/test/java/com/duckduckgo/app/statistics/api/RxPixelSenderTest.kt",
+        "line": 1120,
+        "col": 33,
+        "kind": "SimpleRef",
+        "name": "name"
+      },
+      {
+        "path": "app/src/test/java/com/duckduckgo/app/global/view/SingleTabFireDialogViewModelTest.kt",
+        "line": 594,
+        "col": 17,
+        "kind": "SimpleRef",
+        "name": "mockTabRepository"
+      },
+      {
+        "path": "autofill/autofill-impl/src/main/java/com/duckduckgo/autofill/impl/email/incontext/EmailProtectionInContextSignupActivity.kt",
+        "line": 286,
+        "col": 57,
+        "kind": "MemberAccess",
+        "name": "url"
+      },
+      {
+        "path": "app/src/main/java/com/duckduckgo/widget/SearchAndFavoritesWidget.kt",
+        "line": 213,
+        "col": 12,
+        "kind": "SimpleRef",
+        "name": "landsWidth"
+      },
+      {
+        "path": "pir/pir-impl/src/test/kotlin/com/duckduckgo/pir/impl/pixels/RealWeeklyPixelReporterTest.kt",
+        "line": 395,
+        "col": 62,
+        "kind": "MemberCall",
+        "name": "thenReturn"
+      },
+      {
+        "path": "subscriptions/subscriptions-impl/src/main/java/com/duckduckgo/subscriptions/impl/ui/SubscriptionWebViewViewModel.kt",
+        "line": 842,
+        "col": 15,
+        "kind": "Call",
+        "name": "SubscriptionOptionsJson"
+      },
+      {
+        "path": "sync/sync-impl/src/test/java/com/duckduckgo/sync/impl/exchange/v2/RealExchangeV2RunnerTest.kt",
+        "line": 1155,
+        "col": 8,
+        "kind": "SimpleRef",
+        "name": "runner"
+      },
+      {
+        "path": "app/src/test/java/com/duckduckgo/app/onboarding/ui/page/welcome/ContentValueStoreTest.kt",
+        "line": 59,
+        "col": 55,
+        "kind": "SimpleRef",
+        "name": "OmnibarType"
+      },
+      {
+        "path": "pir/pir-impl/src/test/kotlin/com/duckduckgo/pir/impl/common/actions/BrokerStepCompletedEventHandlerTest.kt",
+        "line": 114,
+        "col": 30,
+        "kind": "SimpleRef",
+        "name": "BrokerAction"
+      },
+      {
+        "path": "app-database/src/main/java/com/duckduckgo/app/bookmarks/migration/AppDatabaseBookmarksMigrationCallback.kt",
+        "line": 234,
+        "col": 20,
+        "kind": "SimpleRef",
+        "name": "relations"
+      },
+      {
+        "path": "sync/sync-lib/src/androidTest/java/com/duckduckgo/sync/crypto/SyncNativeLibTest.kt",
+        "line": 111,
+        "col": 36,
+        "kind": "SimpleRef",
+        "name": "decryptedResult"
+      },
+      {
+        "path": "pir/pir-impl/src/test/kotlin/com/duckduckgo/pir/impl/brokers/RealBrokerJsonUpdaterTest.kt",
+        "line": 372,
+        "col": 29,
+        "kind": "SimpleRef",
+        "name": "mockDbpService"
+      },
+      {
+        "path": "autofill/autofill-impl/src/test/java/com/duckduckgo/autofill/impl/service/RealAutofillParserTest.kt",
+        "line": 143,
+        "col": 21,
+        "kind": "MemberCall",
+        "name": "autofillId"
+      },
+      {
+        "path": "sync/sync-impl/src/test/java/com/duckduckgo/sync/impl/autorestore/RealSyncAutoRestoreManagerTest.kt",
+        "line": 91,
+        "col": 69,
+        "kind": "Call",
+        "name": "runTest"
+      },
+      {
+        "path": "app/src/test/java/com/duckduckgo/app/fire/promo/RealFireTabsPromosTest.kt",
+        "line": 40,
+        "col": 57,
+        "kind": "Call",
+        "name": "mock"
+      },
+      {
+        "path": "pir/pir-impl/src/test/kotlin/com/duckduckgo/pir/impl/scheduling/RealEligibleScanJobProviderTest.kt",
+        "line": 684,
+        "col": 12,
+        "kind": "NamedArg",
+        "name": "lastScanDateInMillis"
+      },
+      {
+        "path": "privacy-config/privacy-config-impl/src/test/java/com/duckduckgo/privacy/config/impl/features/contentblocking/RealContentBlockingTest.kt",
+        "line": 57,
+        "col": 26,
+        "kind": "MemberCall",
+        "name": "isAnException"
+      },
+      {
+        "path": "app/src/test/java/com/duckduckgo/app/browser/BrowserViewModelTest.kt",
+        "line": 443,
+        "col": 28,
+        "kind": "SimpleRef",
+        "name": "testee"
+      },
+      {
+        "path": "autofill/autofill-impl/src/test/java/com/duckduckgo/autofill/impl/ui/credential/management/CredentialGrouperTest.kt",
+        "line": 218,
+        "col": 19,
+        "kind": "MemberCall",
+        "name": "assertIsCredentialWithTitle"
+      },
+      {
+        "path": "sync/sync-impl/src/test/java/com/duckduckgo/sync/impl/RealConnectedDevicesRepositoryTest.kt",
+        "line": 80,
+        "col": 62,
+        "kind": "SimpleRef",
+        "name": "SyncFeature"
+      },
+      {
+        "path": "content-scope-scripts/content-scope-scripts-impl/src/main/java/com/duckduckgo/contentscopescripts/impl/messaging/ContentScopeScriptsJsMessaging.kt",
+        "line": 257,
+        "col": 26,
+        "kind": "MemberAccess",
+        "name": "method"
+      },
+      {
+        "path": "duckchat/duckchat-impl/src/test/kotlin/com/duckduckgo/duckchat/impl/ui/nativeinput/views/VoiceChatViewModelTest.kt",
+        "line": 97,
+        "col": 8,
+        "kind": "SimpleRef",
+        "name": "accepted"
+      },
+      {
+        "path": "duckchat/duckchat-internal/src/main/java/com/duckduckgo/duckchat/internal/store/DuckAiLongChatsSeederCapabilityPlugin.kt",
+        "line": 78,
+        "col": 58,
+        "kind": "SimpleRef",
+        "name": "chatId"
+      },
+      {
+        "path": "sync/sync-impl/src/test/java/com/duckduckgo/sync/impl/AppSyncAccountRepositoryTest.kt",
+        "line": 378,
+        "col": 29,
+        "kind": "SimpleRef",
+        "name": "syncRepo"
+      },
+      {
+        "path": "android-design-system/design-system/src/main/java/com/duckduckgo/common/ui/compose/snackbar/DaxSnackbar.kt",
+        "line": 173,
+        "col": 21,
+        "kind": "Call",
+        "name": "DaxAction"
+      },
+      {
+        "path": "pir/pir-impl/src/test/kotlin/com/duckduckgo/pir/impl/pixels/RealPirEngagementReporterTest.kt",
+        "line": 298,
+        "col": 67,
+        "kind": "Call",
+        "name": "runTest"
+      },
+      {
+        "path": "autofill/autofill-impl/src/test/java/com/duckduckgo/autofill/impl/username/RealAutofillUsernameComparerTest.kt",
+        "line": 71,
+        "col": 8,
+        "kind": "Call",
+        "name": "assertTrue"
+      },
+      {
+        "path": "site-permissions/site-permissions-impl/src/main/java/com/duckduckgo/site/permissions/impl/ui/GlobalPermissionDialog.kt",
+        "line": 99,
+        "col": 39,
+        "kind": "SimpleRef",
+        "name": "selectedItem"
+      },
+      {
+        "path": "browser/browser-ui/src/main/java/com/duckduckgo/browser/ui/newtab/hatch/NewTabReturnHatchView.kt",
+        "line": 123,
+        "col": 47,
+        "kind": "MemberAccess",
+        "name": "LaunchTabSwitcher"
+      },
+      {
+        "path": "autofill/autofill-impl/src/main/java/com/duckduckgo/autofill/impl/importing/ImportPasswordsResultPixelObserver.kt",
+        "line": 42,
+        "col": 12,
+        "kind": "SimpleRef",
+        "name": "AppScope"
+      },
+      {
+        "path": "app/src/main/java/com/duckduckgo/app/browser/BrowserActivity.kt",
+        "line": 264,
+        "col": 5,
+        "kind": "AnnotationRef",
+        "name": "Inject"
+      },
+      {
+        "path": "pir/pir-impl/src/test/kotlin/com/duckduckgo/pir/impl/common/actions/ExecuteBrokerStepActionEventHandlerTest.kt",
+        "line": 933,
+        "col": 16,
+        "kind": "NamedArg",
+        "name": "extractedProfile"
+      },
+      {
+        "path": "app/src/test/java/com/duckduckgo/app/browser/defaultbrowsing/prompts/AdditionalDefaultBrowserPromptsImplTest.kt",
+        "line": 512,
+        "col": 62,
+        "kind": "SimpleRef",
+        "name": "result"
+      },
+      {
+        "path": "app/src/test/java/com/duckduckgo/app/cta/ui/CtaViewModelTest.kt",
+        "line": 2396,
+        "col": 89,
+        "kind": "Call",
+        "name": "runTest"
+      },
+      {
+        "path": "pir/pir-impl/src/main/java/com/duckduckgo/pir/impl/pixels/PirPixelSender.kt",
+        "line": 1443,
+        "col": 15,
+        "kind": "TypeRef",
+        "name": "Int"
+      },
+      {
+        "path": "experiments/experiments-impl/src/test/java/com/duckduckgo/experiments/impl/ExperimentVariantRepositoryImplTest.kt",
+        "line": 54,
+        "col": 15,
+        "kind": "SimpleRef",
+        "name": "store"
+      },
+      {
+        "path": "app/src/test/java/com/duckduckgo/app/global/view/SingleTabFireDialogViewModelTest.kt",
+        "line": 1230,
+        "col": 8,
+        "kind": "SimpleRef",
+        "name": "testee"
+      },
+      {
+        "path": "app/src/test/java/com/duckduckgo/app/browser/errorpage/BadUrlErrorPageWideEventTest.kt",
+        "line": 215,
+        "col": 21,
+        "kind": "SimpleRef",
+        "name": "Result"
+      },
+      {
+        "path": "duckchat/duckchat-internal/src/main/java/com/duckduckgo/duckchat/internal/store/DuckAiLongChatsSeederCapabilityPlugin.kt",
+        "line": 105,
+        "col": 52,
+        "kind": "SimpleRef",
+        "name": "turns"
+      },
+      {
+        "path": "app/src/main/java/com/duckduckgo/app/browser/BrowserTabFragment.kt",
+        "line": 4247,
+        "col": 44,
+        "kind": "MemberCall",
+        "name": "onTabsButtonPressed"
+      },
+      {
+        "path": "duckchat/duckchat-impl/src/test/kotlin/com/duckduckgo/duckchat/impl/ui/settings/DuckChatSettingsViewModelTest.kt",
+        "line": 928,
+        "col": 12,
+        "kind": "SimpleRef",
+        "name": "testee"
+      },
+      {
+        "path": "pir/pir-impl/src/main/java/com/duckduckgo/pir/impl/store/PirEventsRepository.kt",
+        "line": 191,
+        "col": 60,
+        "kind": "MemberAccess",
+        "name": "extractedProfile"
+      },
+      {
+        "path": "sync/sync-impl/src/test/java/com/duckduckgo/sync/impl/SyncServiceRemoteTest.kt",
+        "line": 569,
+        "col": 21,
+        "kind": "SimpleRef",
+        "name": "Result"
+      },
+      {
+        "path": "sync/sync-impl/src/main/java/com/duckduckgo/sync/impl/exchange/v2/ExchangeV2Message.kt",
+        "line": 460,
+        "col": 16,
+        "kind": "NamedArg",
+        "name": "reason"
+      },
+      {
+        "path": "duckchat/duckchat-impl/src/main/java/com/duckduckgo/duckchat/impl/contextual/suggestions/ContextualSuggestionsMatcher.kt",
+        "line": 171,
+        "col": 18,
+        "kind": "MemberCall",
+        "name": "to"
+      },
+      {
+        "path": "duckchat/duckchat-impl/src/test/kotlin/com/duckduckgo/duckchat/impl/clienttools/ListOpenTabsClientToolTest.kt",
+        "line": 125,
+        "col": 37,
+        "kind": "SimpleRef",
+        "name": "regular"
+      },
+      {
+        "path": "app/src/main/java/com/duckduckgo/app/icon/api/AppIconModifier.kt",
+        "line": 113,
+        "col": 8,
+        "kind": "SimpleRef",
+        "name": "AppIcon"
+      },
+      {
+        "path": "statistics/statistics-impl/src/test/java/com/duckduckgo/app/statistics/api/RxPixelSenderTest.kt",
+        "line": 368,
+        "col": 8,
+        "kind": "Call",
+        "name": "givenFireWithoutAtbFails"
+      },
+      {
+        "path": "app/src/test/java/com/duckduckgo/app/browser/BrowserTabViewModelTest.kt",
+        "line": 8602,
+        "col": 64,
+        "kind": "MemberCall",
+        "name": "thenReturn"
+      },
+      {
+        "path": "sync/sync-impl/src/main/java/com/duckduckgo/sync/impl/RealSyncStateMonitor.kt",
+        "line": 40,
+        "col": 28,
+        "kind": "AnnotationRef",
+        "name": "Inject"
+      },
+      {
+        "path": "app/src/test/java/com/duckduckgo/app/browser/newtab/NewTabPageViewModelTest.kt",
+        "line": 163,
+        "col": 15,
+        "kind": "MemberAccess",
+        "name": "viewState"
+      },
+      {
+        "path": "app/src/test/java/com/duckduckgo/app/systemsearch/SystemSearchViewModelTest.kt",
+        "line": 447,
+        "col": 34,
+        "kind": "MemberAccess",
+        "name": "favorites"
+      },
+      {
+        "path": "next-steps/next-steps-impl/src/test/java/com/duckduckgo/nextsteps/impl/RealNextStepsTelemetryTest.kt",
+        "line": 117,
+        "col": 15,
+        "kind": "SimpleRef",
+        "name": "pixels"
+      },
+      {
+        "path": "app/src/test/java/com/duckduckgo/app/sync/RealSavedSitesFormFactorSyncMigrationTest.kt",
+        "line": 67,
+        "col": 17,
+        "kind": "Call",
+        "name": "RealSavedSitesFormFactorSyncMigration"
+      },
+      {
+        "path": "autofill/autofill-impl/src/test/java/com/duckduckgo/autofill/impl/ui/credential/management/AutofillSettingsActivityScreenViewModelTest.kt",
+        "line": 539,
+        "col": 15,
+        "kind": "MemberCall",
+        "name": "onEditCredentials"
+      },
+      {
+        "path": "app/src/internal/java/com/duckduckgo/app/mockenvironment/MockEnvironmentReadiness.kt",
+        "line": 74,
+        "col": 45,
+        "kind": "Call",
+        "name": "stateSummary"
+      },
+      {
+        "path": "app/src/test/java/com/duckduckgo/app/onboarding/ui/page/welcome/WelcomePageViewModelTest.kt",
+        "line": 334,
+        "col": 28,
+        "kind": "MemberAccess",
+        "name": "Intro"
+      },
+      {
+        "path": "sync/sync-impl/src/main/java/com/duckduckgo/sync/impl/SyncServiceRemote.kt",
+        "line": 349,
+        "col": 82,
+        "kind": "SimpleRef",
+        "name": "AuditLogResult"
+      },
+      {
+        "path": "remote-messaging/remote-messaging-impl/src/main/java/com/duckduckgo/remote/messaging/impl/store/RemoteMessageImageStore.kt",
+        "line": 192,
+        "col": 36,
+        "kind": "SimpleRef",
+        "name": "CARD_ITEM_IMAGES_DIR"
+      },
+      {
+        "path": "autofill/autofill-impl/src/test/java/com/duckduckgo/autofill/store/keys/RealSecureStorageKeyStoreTest.kt",
+        "line": 577,
+        "col": 22,
+        "kind": "MemberCall",
+        "name": "fire"
+      },
+      {
+        "path": "feature-toggles/feature-toggles-impl/src/test/java/com/duckduckgo/feature/toggles/codegen/ContributesActivePluginPointCodeGeneratorTest.kt",
+        "line": 410,
+        "col": 12,
+        "kind": "SimpleRef",
+        "name": "clazz"
+      },
+      {
+        "path": "duckchat/duckchat-impl/src/main/java/com/duckduckgo/duckchat/impl/nativeinput/footer/usagelimits/UsageLimitFooterMessage.kt",
+        "line": 77,
+        "col": 56,
+        "kind": "MemberAccess",
+        "name": "string"
+      },
+      {
+        "path": "network-protection/network-protection-impl/src/main/java/com/duckduckgo/networkprotection/impl/settings/geoswitching/CountryUtils.kt",
+        "line": 43,
+        "col": 45,
+        "kind": "MemberCall",
+        "name": "toChars"
+      },
+      {
+        "path": "android-design-system/design-system/src/main/java/com/duckduckgo/common/ui/view/dialog/StackedAlertDialogBuilder.kt",
+        "line": 152,
+        "col": 31,
+        "kind": "SimpleRef",
+        "name": "isDestructive"
+      },
+      {
+        "path": "android-design-system/design-system/src/test/java/com/duckduckgo/common/ui/view/shape/AnimatableOffsetEdgeTreatmentTest.kt",
+        "line": 107,
+        "col": 8,
+        "kind": "SimpleRef",
+        "name": "treatment"
+      },
+      {
+        "path": "app/src/androidTest/java/com/duckduckgo/app/referencetests/HttpsReferenceTest.kt",
+        "line": 75,
+        "col": 9,
+        "kind": "AnnotationRef",
+        "name": "Rule"
+      },
+      {
+        "path": "app/src/test/java/com/duckduckgo/app/browser/BrowserTabViewModelTest.kt",
+        "line": 6049,
+        "col": 15,
+        "kind": "MemberCall",
+        "name": "onUserClickCtaOkButton"
+      },
+      {
+        "path": "sync/sync-impl/src/main/java/com/duckduckgo/sync/impl/ui/auditlog/SyncAuditLogViewModel.kt",
+        "line": 173,
+        "col": 59,
+        "kind": "SimpleRef",
+        "name": "previous"
+      },
+      {
+        "path": "dax-prompts/dax-prompts-impl/src/test/java/com/duckduckgo/daxprompts/impl/ui/DaxPromptBrowserComparisonViewModelTest.kt",
+        "line": 108,
+        "col": 26,
+        "kind": "MemberCall",
+        "name": "test"
+      },
+      {
+        "path": "pir/pir-internal/src/main/java/com/duckduckgo/pir/internal/settings/PirDevEmailActivity.kt",
+        "line": 74,
+        "col": 31,
+        "kind": "MemberAccess",
+        "name": "root"
+      },
+      {
+        "path": "autofill/autofill-impl/src/main/java/com/duckduckgo/autofill/impl/importing/takeout/zip/TakeoutBookmarkExtractor.kt",
+        "line": 107,
+        "col": 16,
+        "kind": "Call",
+        "name": "logcat"
+      },
+      {
+        "path": "app/src/test/java/com/duckduckgo/app/browser/QueryUrlConverterTest.kt",
+        "line": 332,
+        "col": 21,
+        "kind": "SimpleRef",
+        "name": "testee"
+      },
+      {
+        "path": "subscriptions/subscriptions-impl/src/test/java/com/duckduckgo/subscriptions/impl/ui/SubscriptionWebViewViewModelTest.kt",
+        "line": 2044,
+        "col": 91,
+        "kind": "Call",
+        "name": "JSONObject"
+      },
+      {
+        "path": "duckchat/duckchat-impl/src/test/kotlin/com/duckduckgo/duckchat/impl/clearing/DuckChatDataClearingPluginTest.kt",
+        "line": 146,
+        "col": 8,
+        "kind": "Call",
+        "name": "verify"
+      },
+      {
+        "path": "pir/pir-impl/src/test/java/com/duckduckgo/pir/impl/dashboard/state/RealPirDashboardMaintenanceScanDataProviderTest.kt",
+        "line": 958,
+        "col": 26,
+        "kind": "SimpleRef",
+        "name": "currentTime"
+      },
+      {
+        "path": "app-tracking-protection/vpn-impl/src/test/java/com/duckduckgo/mobile/android/vpn/ui/tracker_activity/DeviceShieldActivityFeedViewModelTest.kt",
+        "line": 236,
+        "col": 66,
+        "kind": "MemberAccess",
+        "name": "APPTP_VPN"
+      },
+      {
+        "path": "app/src/test/java/com/duckduckgo/app/browser/BrowserWebViewClientTest.kt",
+        "line": 3389,
+        "col": 32,
+        "kind": "SimpleRef",
+        "name": "SslError"
+      },
+      {
+        "path": "sync/sync-impl/src/test/java/com/duckduckgo/sync/impl/exchange/v2/RealExchangeV2RunnerTest.kt",
+        "line": 75,
+        "col": 9,
+        "kind": "AnnotationRef",
+        "name": "Rule"
+      },
+      {
+        "path": "app/src/main/java/com/duckduckgo/app/onboarding/ui/page/welcome/engine/CardStage.kt",
+        "line": 169,
+        "col": 12,
+        "kind": "SimpleRef",
+        "name": "targets"
+      },
+      {
+        "path": "remote-messaging/remote-messaging-store/src/main/java/com/duckduckgo/remote/messaging/store/RemoteMessageEntity.kt",
+        "line": 21,
+        "col": 8,
+        "kind": "NamedArg",
+        "name": "tableName"
+      },
+      {
+        "path": "network-protection/network-protection-internal/src/main/java/com/duckduckgo/networkprotection/internal/network/WgServerInternalProvider.kt",
+        "line": 44,
+        "col": 30,
+        "kind": "MemberAccess",
+        "name": "name"
+      },
+      {
+        "path": "next-steps/next-steps-impl/src/test/java/com/duckduckgo/nextsteps/impl/RealNextStepsTelemetryTest.kt",
+        "line": 741,
+        "col": 23,
+        "kind": "MemberCall",
+        "name": "sectionShownUnique"
+      },
+      {
+        "path": "attributed-metrics/attributed-metrics-impl/src/main/java/com/duckduckgo/app/attributed/metrics/impl/AttributedMetricsState.kt",
+        "line": 50,
+        "col": 1,
+        "kind": "AnnotationRef",
+        "name": "ContributesBinding"
+      },
+      {
+        "path": "app/src/test/java/com/duckduckgo/app/browser/BrowserTabViewModelTest.kt",
+        "line": 8853,
+        "col": 15,
+        "kind": "MemberCall",
+        "name": "onUserSubmittedQuery"
+      },
+      {
+        "path": "app/src/test/java/com/duckduckgo/app/browser/BrowserTabViewModelTest.kt",
+        "line": 593,
+        "col": 47,
+        "kind": "Call",
+        "name": "MutableStateFlow"
+      },
+      {
+        "path": "app/src/main/java/com/duckduckgo/app/onboarding/ui/view/StepIndicatorDotsView.kt",
+        "line": 121,
+        "col": 20,
+        "kind": "MemberCall",
+        "name": "until"
+      },
+      {
+        "path": "duckchat/duckchat-impl/src/test/kotlin/com/duckduckgo/duckchat/impl/messaging/sync/SetUpSyncHandlerTest.kt",
+        "line": 173,
+        "col": 76,
+        "kind": "SimpleRef",
+        "name": "Intent"
+      },
+      {
+        "path": "subscriptions/subscriptions-impl/src/main/java/com/duckduckgo/subscriptions/impl/billing/RealBillingClientAdapter.kt",
+        "line": 259,
+        "col": 19,
+        "kind": "TypeRef",
+        "name": "List"
+      },
+      {
+        "path": "app/src/test/java/com/duckduckgo/app/browser/defaultbrowsing/DefaultBrowserChangedSurveyManagerTest.kt",
+        "line": 156,
+        "col": 23,
+        "kind": "MemberCall",
+        "name": "contains"
+      },
+      {
+        "path": "lint-rules/src/main/java/com/duckduckgo/lint/ui/NoMaterial3SwitchUsageDetector.kt",
+        "line": 31,
+        "col": 1,
+        "kind": "AnnotationRef",
+        "name": "Suppress"
+      },
+      {
+        "path": "sync/sync-impl/src/main/java/com/duckduckgo/sync/impl/ui/dashboard/SyncActivityViewModel.kt",
+        "line": 790,
+        "col": 23,
+        "kind": "MemberCall",
+        "name": "launch"
+      },
+      {
+        "path": "event-hub/event-hub-impl/src/test/java/com/duckduckgo/eventhub/impl/pixels/WebEventDeduplicatorTest.kt",
+        "line": 117,
+        "col": 61,
+        "kind": "Call",
+        "name": "overlay"
+      },
+      {
+        "path": "sync/sync-impl/src/test/java/com/duckduckgo/sync/impl/ui/pairing/read/camera/ReadSyncCodeCameraIntroViewModelTest.kt",
+        "line": 425,
+        "col": 53,
+        "kind": "MemberCall",
+        "name": "thenReturn"
+      },
+      {
+        "path": "pir/pir-impl/src/test/kotlin/com/duckduckgo/pir/impl/optout/RealPirOptOutTest.kt",
+        "line": 280,
+        "col": 70,
+        "kind": "MemberCall",
+        "name": "thenReturn"
+      },
+      {
+        "path": "event-hub/event-hub-impl/src/test/java/com/duckduckgo/eventhub/impl/metrics/EventHubMetricsSpecTest.kt",
+        "line": 232,
+        "col": 16,
+        "kind": "Call",
+        "name": "Request"
+      },
+      {
+        "path": "remote-messaging/remote-messaging-impl/src/main/java/com/duckduckgo/remote/messaging/impl/mappers/JsonRulesMapper.kt",
+        "line": 75,
+        "col": 8,
+        "kind": "NamedArg",
+        "name": "min"
+      },
+      {
+        "path": "settings/settings-impl/src/main/java/com/duckduckgo/settings/impl/serpsettings/messaging/UpdateNativeSettingsHandler.kt",
+        "line": 56,
+        "col": 63,
+        "kind": "SimpleRef",
+        "name": "AppUrl"
+      },
+      {
+        "path": "app/src/test/java/com/duckduckgo/app/onboarding/store/AppUserStageStoreTest.kt",
+        "line": 151,
+        "col": 64,
+        "kind": "Call",
+        "name": "UserStage"
+      },
+      {
+        "path": "duckchat/duckchat-impl/src/main/java/com/duckduckgo/duckchat/impl/pixel/DuckChatPixels.kt",
+        "line": 597,
+        "col": 12,
+        "kind": "Call",
+        "name": "withContext"
+      },
+      {
+        "path": "web-compat/web-compat-store/src/main/java/com/duckduckgo/webcompat/store/WebCompatRepository.kt",
+        "line": 52,
+        "col": 39,
+        "kind": "TypeRef",
+        "name": "WebCompatEntity"
+      },
+      {
+        "path": "fingerprint-protection/fingerprint-protection-impl/src/test/java/com/duckduckgo/fingerprintprotection/impl/features/fingerprintingtemporarystorage/FingerprintingTemporaryStorageContentScopeConfigPluginTest.kt",
+        "line": 42,
+        "col": 58,
+        "kind": "SimpleRef",
+        "name": "config"
+      },
+      {
+        "path": "app/src/test/java/com/duckduckgo/app/browser/nativeinput/RealNativeInputManagerTest.kt",
+        "line": 1051,
+        "col": 8,
+        "kind": "SimpleRef",
+        "name": "input"
+      },
+      {
+        "path": "feature-toggles/feature-toggles-impl/src/test/java/com/duckduckgo/feature/toggles/codegen/ContributesRemoteFeatureCodeGeneratorTest.kt",
+        "line": 609,
+        "col": 32,
+        "kind": "MemberAccess",
+        "name": "flavor"
+      },
+      {
+        "path": "page-translation/page-translation-impl/src/main/java/com/duckduckgo/pagetranslation/impl/language/DeviceLanguages.kt",
+        "line": 53,
+        "col": 29,
+        "kind": "MemberCall",
+        "name": "getDefault"
+      },
+      {
+        "path": "subscriptions/subscriptions-impl/src/test/java/com/duckduckgo/subscriptions/impl/messaging/SubscriptionMessagingInterfaceTest.kt",
+        "line": 400,
+        "col": 8,
+        "kind": "Call",
+        "name": "assertEquals"
+      },
+      {
+        "path": "app/src/main/java/com/duckduckgo/app/systemsearch/SystemSearchActivity.kt",
+        "line": 475,
+        "col": 64,
+        "kind": "MemberAccess",
+        "name": "IME_ACTION_GO"
+      },
+      {
+        "path": "app-database/src/main/java/com/duckduckgo/app/fire/fireproofwebsite/data/FireproofWebsiteDao.kt",
+        "line": 34,
+        "col": 56,
+        "kind": "TypeRef",
+        "name": "Int"
+      },
+      {
+        "path": "subscriptions/subscriptions-impl/src/test/java/com/duckduckgo/subscriptions/impl/wideevents/AuthTokenRefreshWideEventTest.kt",
+        "line": 999,
+        "col": 8,
+        "kind": "Call",
+        "name": "assertEquals"
+      },
+      {
+        "path": "page-translation/page-translation-impl/src/main/java/com/duckduckgo/pagetranslation/impl/engine/TranslationEngine.kt",
+        "line": 240,
+        "col": 12,
+        "kind": "SimpleRef",
+        "name": "texts"
+      },
+      {
+        "path": "duckchat/duckchat-impl/src/main/java/com/duckduckgo/duckchat/impl/pixel/DuckChatPixels.kt",
+        "line": 2130,
+        "col": 12,
+        "kind": "SimpleRef",
+        "name": "DuckChatPixelName"
+      },
+      {
+        "path": "sync/sync-impl/src/main/java/com/duckduckgo/sync/impl/auditlog/AuditLogChecker.kt",
+        "line": 150,
+        "col": 28,
+        "kind": "Call",
+        "name": "initialise"
+      },
+      {
+        "path": "pir/pir-impl/src/test/kotlin/com/duckduckgo/pir/impl/brokers/RealBrokerJsonUpdaterTest.kt",
+        "line": 320,
+        "col": 8,
+        "kind": "Call",
+        "name": "verify"
+      },
+      {
+        "path": "duckchat/duckchat-impl/src/main/java/com/duckduckgo/duckchat/impl/helper/DuckChatJSHelper.kt",
+        "line": 770,
+        "col": 56,
+        "kind": "SimpleRef",
+        "name": "method"
+      },
+      {
+        "path": "app/src/test/java/com/duckduckgo/app/global/view/SingleTabFireDialogViewModelTest.kt",
+        "line": 1557,
+        "col": 68,
+        "kind": "NamedArg",
+        "name": "replaceCurrentTab"
+      },
+      {
+        "path": "duckchat/duckchat-impl/src/test/kotlin/com/duckduckgo/duckchat/impl/sync/RealDuckChatSyncRepositoryTest.kt",
+        "line": 41,
+        "col": 5,
+        "kind": "AnnotationRef",
+        "name": "Test"
+      },
+      {
+        "path": "duckchat/duckchat-impl/src/test/kotlin/com/duckduckgo/duckchat/impl/contextual/DuckChatContextualWebViewViewModelTest.kt",
+        "line": 329,
+        "col": 22,
+        "kind": "MemberAccess",
+        "name": "testDispatcher"
+      },
+      {
+        "path": "cookies/cookies-impl/src/main/java/com/duckduckgo/cookies/impl/WebViewCookieManager.kt",
+        "line": 79,
+        "col": 16,
+        "kind": "SimpleRef",
+        "name": "continuation"
+      },
+      {
+        "path": "duckchat/duckchat-impl/src/test/kotlin/com/duckduckgo/duckchat/impl/promo/data/RealPromoCampaignDataStoreTest.kt",
+        "line": 251,
+        "col": 55,
+        "kind": "Call",
+        "name": "runTest"
+      },
+      {
+        "path": "autofill/autofill-impl/src/main/java/com/duckduckgo/autofill/impl/partialsave/PartialCredentialSaveStore.kt",
+        "line": 58,
+        "col": 13,
+        "kind": "TypeRef",
+        "name": "String"
+      },
+      {
+        "path": "app/src/test/java/com/duckduckgo/app/browser/BrowserWebViewClientTest.kt",
+        "line": 922,
+        "col": 29,
+        "kind": "MemberCall",
+        "name": "safeCopyBackForwardList"
+      },
+      {
+        "path": "browser/browser-ui/src/main/java/com/duckduckgo/browser/ui/promo/PromoMiniMessageView.kt",
+        "line": 134,
+        "col": 36,
+        "kind": "SimpleRef",
+        "name": "binding"
+      },
+      {
+        "path": "autofill/autofill-impl/src/test/java/com/duckduckgo/autofill/impl/importing/takeout/webflow/journey/RealImportGoogleBookmarksJourneyTest.kt",
+        "line": 145,
+        "col": 91,
+        "kind": "Call",
+        "name": "runTest"
+      },
+      {
+        "path": "app/src/main/java/com/duckduckgo/app/appearance/AppearanceViewModel.kt",
+        "line": 214,
+        "col": 78,
+        "kind": "SimpleRef",
+        "name": "checked"
+      },
+      {
+        "path": "app/src/test/java/com/duckduckgo/app/generalsettings/showonapplaunch/ShowOnAppLaunchOptionHandlerImplTest.kt",
+        "line": 637,
+        "col": 26,
+        "kind": "MemberCall",
+        "name": "add"
+      },
+      {
+        "path": "sync/sync-impl/src/main/java/com/duckduckgo/sync/impl/promotion/bookmarks/SyncBookmarksImportPromotionPlugin.kt",
+        "line": 86,
+        "col": 13,
+        "kind": "TypeRef",
+        "name": "Context"
+      },
+      {
+        "path": "autofill/autofill-impl/src/main/java/com/duckduckgo/autofill/impl/ui/credential/passwordgeneration/AutofillUseGeneratedPasswordDialogFragment.kt",
+        "line": 113,
+        "col": 75,
+        "kind": "MemberAccess",
+        "name": "STATE_EXPANDED"
+      },
+      {
+        "path": "content-scope-scripts/content-scope-scripts-impl/src/test/java/com/duckduckgo/contentscopescripts/impl/RealWebViewCompatContentScopeScriptsTest.kt",
+        "line": 342,
+        "col": 5,
+        "kind": "AnnotationRef",
+        "name": "Test"
+      },
+      {
+        "path": "autofill/autofill-impl/src/test/java/com/duckduckgo/autofill/impl/partialsave/UsernameBackFillerImplTest.kt",
+        "line": 57,
+        "col": 21,
+        "kind": "SimpleRef",
+        "name": "testee"
+      },
+      {
+        "path": "pir/pir-impl/src/test/java/com/duckduckgo/pir/impl/dashboard/messaging/handlers/PirWebSaveProfileMessageHandlerTest.kt",
+        "line": 261,
+        "col": 12,
+        "kind": "NamedArg",
+        "name": "profileQueriesToUpdate"
+      },
+      {
+        "path": "privacy-config/privacy-config-impl/src/test/java/com/duckduckgo/privacy/config/impl/referencetests/privacyconfig/PrivacyConfigMissingReferenceTest.kt",
+        "line": 124,
+        "col": 18,
+        "kind": "TypeRef",
+        "name": "String"
+      },
+      {
+        "path": "app/src/main/java/com/duckduckgo/app/global/view/SingleTabFireDialogViewModel.kt",
+        "line": 490,
+        "col": 22,
+        "kind": "SimpleRef",
+        "name": "isDuckAiTabInBrowser"
+      },
+      {
+        "path": "duckchat/duckchat-impl/src/test/kotlin/com/duckduckgo/duckchat/impl/RealDuckChatTest.kt",
+        "line": 560,
+        "col": 8,
+        "kind": "SimpleRef",
+        "name": "duckChatFeature"
+      },
+      {
+        "path": "app/src/test/java/com/duckduckgo/app/fire/FireModeLastTabObserverTest.kt",
+        "line": 212,
+        "col": 70,
+        "kind": "SimpleRef",
+        "name": "pendingUndoIds"
+      },
+      {
+        "path": "feature-toggles/feature-toggles-api/src/main/java/com/duckduckgo/feature/toggles/api/FeatureToggles.kt",
+        "line": 66,
+        "col": 25,
+        "kind": "TypeRef",
+        "name": "Toggle"
+      },
+      {
+        "path": "autofill/autofill-impl/src/test/java/com/duckduckgo/autofill/impl/importing/gpm/webflow/ImportGooglePasswordsWebFlowViewModelTest.kt",
+        "line": 320,
+        "col": 77,
+        "kind": "Call",
+        "name": "runTest"
+      },
+      {
+        "path": "duckchat/duckchat-impl/src/test/kotlin/com/duckduckgo/duckchat/impl/models/NewChatDefaultsTest.kt",
+        "line": 151,
+        "col": 37,
+        "kind": "NamedArg",
+        "name": "effort"
+      },
+      {
+        "path": "sync/sync-impl/src/test/java/com/duckduckgo/sync/impl/triggers/BackgroundSyncWorkerTest.kt",
+        "line": 76,
+        "col": 12,
+        "kind": "SimpleRef",
+        "name": "worker"
+      },
+      {
+        "path": "pir/pir-impl/src/test/kotlin/com/duckduckgo/pir/impl/scheduling/RealEligibleOptOutJobProviderTest.kt",
+        "line": 365,
+        "col": 76,
+        "kind": "MemberCall",
+        "name": "thenReturn"
+      },
+      {
+        "path": "autofill/autofill-impl/src/test/java/com/duckduckgo/autofill/com.duckduckgo.autofill.store/RealSecureStorageRepositoryTest.kt",
+        "line": 62,
+        "col": 37,
+        "kind": "SimpleRef",
+        "name": "db"
+      },
+      {
+        "path": "app/src/test/java/com/duckduckgo/app/cta/ui/ContextualDaxDialogCtaTest.kt",
+        "line": 424,
+        "col": 35,
+        "kind": "MemberCall",
+        "name": "thenReturn"
+      },
+      {
+        "path": "privacy-config/privacy-config-store/src/main/java/com/duckduckgo/privacy/config/store/features/amplinks/AmpLinksRepository.kt",
+        "line": 48,
+        "col": 16,
+        "kind": "Call",
+        "name": "loadToMemory"
+      },
+      {
+        "path": "app/src/main/java/com/duckduckgo/app/browser/omnibar/animations/addressbar/BrowserLottieTrackersAnimatorHelper.kt",
+        "line": 207,
+        "col": 28,
+        "kind": "Call",
+        "name": "AnimatorSet"
+      },
+      {
+        "path": "autofill/autofill-impl/src/main/java/com/duckduckgo/autofill/impl/ui/credential/management/viewing/AutofillManagementListMode.kt",
+        "line": 313,
+        "col": 38,
+        "kind": "MemberCall",
+        "name": "invalidateOptionsMenu"
+      },
+      {
+        "path": "pir/pir-impl/src/test/kotlin/com/duckduckgo/pir/impl/common/actions/ExecuteBrokerStepEventHandlerTest.kt",
+        "line": 321,
+        "col": 53,
+        "kind": "MemberAccess",
+        "name": "nextState"
+      },
+      {
+        "path": "network-protection/network-protection-impl/src/main/java/com/duckduckgo/networkprotection/impl/exclusion/ui/ManuallyDisableAppProtectionDialog.kt",
+        "line": 120,
+        "col": 53,
+        "kind": "TypeRef",
+        "name": "ManuallyDisableAppProtectionDialog"
+      },
+      {
+        "path": "autofill/autofill-impl/src/test/java/com/duckduckgo/autofill/impl/securestorage/RealSecureStorageTest.kt",
+        "line": 143,
+        "col": 8,
+        "kind": "Call",
+        "name": "whenever"
+      },
+      {
+        "path": "cookies/cookies-impl/src/test/java/com/duckduckgo/cookies/impl/features/CookiesFeatureTogglesPluginTest.kt",
+        "line": 71,
+        "col": 5,
+        "kind": "AnnotationRef",
+        "name": "Test"
+      },
+      {
+        "path": "app/src/test/java/com/duckduckgo/app/browser/BrowserTabViewModelTest.kt",
+        "line": 10427,
+        "col": 36,
+        "kind": "MemberCall",
+        "name": "getUserPreferences"
+      },
+      {
+        "path": "pir/pir-impl/src/test/kotlin/com/duckduckgo/pir/impl/scheduling/RealPirJobsRunnerTest.kt",
+        "line": 1867,
+        "col": 72,
+        "kind": "MemberAccess",
+        "name": "brokerName"
+      },
+      {
+        "path": "ad-blocking/ad-blocking-impl/src/test/java/com/duckduckgo/adblocking/impl/segmentskip/SegmentSkipBinaryStoreTest.kt",
+        "line": 292,
+        "col": 50,
+        "kind": "Call",
+        "name": "full"
+      },
+      {
+        "path": "ad-click/ad-click-impl/src/test/java/com/duckduckgo/adclick/impl/DuckDuckGoAdClickDataTest.kt",
+        "line": 183,
+        "col": 5,
+        "kind": "AnnotationRef",
+        "name": "Test"
+      },
+      {
+        "path": "app/src/test/java/com/duckduckgo/app/bookmarks/model/SyncSavedSitesRepositoryTest.kt",
+        "line": 336,
+        "col": 29,
+        "kind": "SimpleRef",
+        "name": "BookmarkTestUtils"
+      },
+      {
+        "path": "app/src/main/java/com/duckduckgo/app/systemsearch/SystemSearchViewModel.kt",
+        "line": 492,
+        "col": 39,
+        "kind": "MemberAccess",
+        "name": "EDIT_BOOKMARK_ADD_FAVORITE_TOGGLED"
+      },
+      {
+        "path": "duckchat/duckchat-impl/src/main/java/com/duckduckgo/duckchat/impl/ui/AttachmentViewModel.kt",
+        "line": 609,
+        "col": 98,
+        "kind": "SimpleRef",
+        "name": "it"
+      },
+      {
+        "path": "tracker-detection/tracker-detection-impl/src/test/java/com/duckduckgo/app/trackerdetection/TdsClientTest.kt",
+        "line": 469,
+        "col": 33,
+        "kind": "Call",
+        "name": "Domain"
+      },
+      {
+        "path": "sync/sync-impl/src/test/java/com/duckduckgo/sync/impl/exchange/v2/ExchangeV2StateMachineTest.kt",
+        "line": 903,
+        "col": 8,
+        "kind": "SimpleRef",
+        "name": "machine"
+      },
+      {
+        "path": "data-store/data-store-api/src/main/java/com/duckduckgo/data/store/api/DatabaseProvider.kt",
+        "line": 43,
+        "col": 20,
+        "kind": "TypeRef",
+        "name": "List"
+      },
+      {
+        "path": "duckchat/duckchat-impl/src/test/kotlin/com/duckduckgo/duckchat/impl/clienttools/settings/BrowserAccessSettingsViewModelTest.kt",
+        "line": 120,
+        "col": 61,
+        "kind": "MemberCall",
+        "name": "row"
+      },
+      {
+        "path": "app/src/test/java/com/duckduckgo/app/bookmarks/model/SyncSavedSitesRepositoryTest.kt",
+        "line": 607,
+        "col": 42,
+        "kind": "SimpleRef",
+        "name": "bookmark"
+      },
+      {
+        "path": "app/src/test/java/com/duckduckgo/app/startup/StartupMetricsLifecycleObserverTest.kt",
+        "line": 136,
+        "col": 17,
+        "kind": "MemberCall",
+        "name": "onActivityStarted"
+      },
+      {
+        "path": "voice-search/voice-search-impl/src/test/java/com/duckduckgo/voice/impl/RealVoiceSearchAvailabilityTest.kt",
+        "line": 165,
+        "col": 5,
+        "kind": "AnnotationRef",
+        "name": "Test"
+      },
+      {
+        "path": "duckchat/duckchat-impl/src/test/kotlin/com/duckduckgo/duckchat/impl/ui/NativeInputModeWidgetViewModelTest.kt",
+        "line": 370,
+        "col": 60,
+        "kind": "MemberCall",
+        "name": "thenReturn"
+      },
+      {
+        "path": "remote-messaging/remote-messaging-impl/src/test/java/com/duckduckgo/remote/messaging/impl/matchers/ShownMessageMatcherTest.kt",
+        "line": 106,
+        "col": 61,
+        "kind": "Call",
+        "name": "runTest"
+      },
+      {
+        "path": "app/src/main/java/com/duckduckgo/app/fire/store/FireDataStore.kt",
+        "line": 279,
+        "col": 24,
+        "kind": "SimpleRef",
+        "name": "KEY_FIRE_TABS_USED_FIRE_MODE"
+      },
+      {
+        "path": "app/src/main/java/com/duckduckgo/app/browser/newtab/NewTabPageProvider.kt",
+        "line": 53,
+        "col": 18,
+        "kind": "TypeRef",
+        "name": "Boolean"
+      },
+      {
+        "path": "sync/sync-impl/src/main/java/com/duckduckgo/sync/impl/exchange/v2/ExchangeV2QrCode.kt",
+        "line": 104,
+        "col": 78,
+        "kind": "MemberCall",
+        "name": "parseOrUnsupported"
+      },
+      {
+        "path": "sync/sync-impl/src/test/java/com/duckduckgo/sync/impl/DeviceFieldDecryptorTest.kt",
+        "line": 71,
+        "col": 29,
+        "kind": "Call",
+        "name": "DecryptedDevice"
+      },
+      {
+        "path": "network-protection/network-protection-impl/src/main/java/com/duckduckgo/networkprotection/impl/state/NetworkProtectionStateImpl.kt",
+        "line": 92,
+        "col": 24,
+        "kind": "SimpleRef",
+        "name": "DISCONNECTED"
+      },
+      {
+        "path": "pir/pir-impl/src/test/kotlin/com/duckduckgo/pir/impl/scan/RealPirScanSchedulerTest.kt",
+        "line": 405,
+        "col": 23,
+        "kind": "MemberAccess",
+        "name": "scheduler"
+      },
+      {
+        "path": "ad-blocking/ad-blocking-impl/src/main/java/com/duckduckgo/adblocking/impl/duckplayer/DuckPlayerSettingsActivity.kt",
+        "line": 151,
+        "col": 39,
+        "kind": "MemberAccess",
+        "name": "duck_player_mode_always"
+      },
+      {
+        "path": "pir/pir-impl/src/main/java/com/duckduckgo/pir/impl/scan/PirScanScheduler.kt",
+        "line": 223,
+        "col": 34,
+        "kind": "Call",
+        "name": "PeriodicWorkRequestBuilder"
+      },
+      {
+        "path": "feature-toggles/feature-toggles-impl/src/main/java/com/duckduckgo/feature/toggles/impl/metrics/SearchMetricPixelsPlugin.kt",
+        "line": 79,
+        "col": 20,
+        "kind": "NamedArg",
+        "name": "toggle"
+      },
+      {
+        "path": "duckchat/duckchat-impl/src/test/kotlin/com/duckduckgo/duckchat/impl/history/ChatHistoryViewModelTest.kt",
+        "line": 1042,
+        "col": 58,
+        "kind": "NamedArg",
+        "name": "model"
+      },
+      {
+        "path": "app/src/test/java/com/duckduckgo/app/referencetests/RequestBlocklistReferenceTest.kt",
+        "line": 312,
+        "col": 8,
+        "kind": "SimpleRef",
+        "name": "db"
+      },
+      {
+        "path": "app/src/test/java/com/duckduckgo/app/bookmarks/mapper/migration/BookmarksMigrationTest.kt",
+        "line": 294,
+        "col": 12,
+        "kind": "Call",
+        "name": "BookmarkFolderEntity"
+      },
+      {
+        "path": "duckchat/duckchat-impl/src/test/kotlin/com/duckduckgo/duckchat/impl/nativeinput/footer/usagewarnings/UsageWarningMeasurementsTest.kt",
+        "line": 35,
+        "col": 35,
+        "kind": "SimpleRef",
+        "name": "host"
+      },
+      {
+        "path": "app/src/main/java/com/duckduckgo/app/startup/StartupMetricsLifecycleObserver.kt",
+        "line": 270,
+        "col": 100,
+        "kind": "MemberCall",
+        "name": "toString"
+      },
+      {
+        "path": "duckchat/duckchat-impl/src/test/kotlin/com/duckduckgo/duckchat/impl/promo/data/RealPromoCampaignDataStoreTest.kt",
+        "line": 130,
+        "col": 90,
+        "kind": "Call",
+        "name": "runTest"
+      },
+      {
+        "path": "app/src/test/java/com/duckduckgo/app/bookmarks/model/SyncSavedSitesRepositoryTest.kt",
+        "line": 911,
+        "col": 42,
+        "kind": "MemberAccess",
+        "name": "size"
+      },
+      {
+        "path": "app/src/main/java/com/duckduckgo/app/onboarding/ui/FullOnboardingSkipper.kt",
+        "line": 66,
+        "col": 35,
+        "kind": "Call",
+        "name": "DismissedCta"
+      },
+      {
+        "path": "app-tracking-protection/vpn-impl/src/test/java/com/duckduckgo/mobile/android/vpn/ui/newtab/AppTrackingProtectionStateViewTest.kt",
+        "line": 139,
+        "col": 132,
+        "kind": "MemberCall",
+        "name": "toString"
+      },
+      {
+        "path": "app/src/test/java/com/duckduckgo/app/fire/DataClearingTest.kt",
+        "line": 1258,
+        "col": 20,
+        "kind": "SimpleRef",
+        "name": "fireModeDataClearingState"
+      },
+      {
+        "path": "duckchat/duckchat-impl/src/test/kotlin/com/duckduckgo/duckchat/impl/tabswitcher/DuckAiTabGridCardViewTest.kt",
+        "line": 184,
+        "col": 8,
+        "kind": "Call",
+        "name": "assertEquals"
+      },
+      {
+        "path": "pir/pir-impl/src/test/java/com/duckduckgo/pir/impl/dashboard/messaging/handlers/PirWebMaintenanceScanStatusMessageHandlerTest.kt",
+        "line": 94,
+        "col": 16,
+        "kind": "NamedArg",
+        "name": "dateInMillis"
+      },
+      {
+        "path": "saved-sites/saved-sites-impl/src/main/java/com/duckduckgo/savedsites/impl/sync/algorithm/SavedSitesSyncPersisterAlgorithm.kt",
+        "line": 63,
+        "col": 36,
+        "kind": "TypeRef",
+        "name": "String"
+      },
+      {
+        "path": "sync/sync-impl/src/test/java/com/duckduckgo/sync/impl/exchange/v2/RealExchangeV2RunnerTest.kt",
+        "line": 407,
+        "col": 63,
+        "kind": "MemberAccess",
+        "name": "negotiatedVersion"
+      },
+      {
+        "path": "pir/pir-impl/src/test/kotlin/com/duckduckgo/pir/impl/scheduling/RealPirJobsRunnerTest.kt",
+        "line": 1258,
+        "col": 17,
+        "kind": "SimpleRef",
+        "name": "mockEligibleOptOutJobProvider"
+      },
+      {
+        "path": "sync/sync-impl/src/test/java/com/duckduckgo/sync/impl/ui/setup/PreviousSessionReadyViewModelTest.kt",
+        "line": 151,
+        "col": 8,
+        "kind": "Call",
+        "name": "whenever"
+      },
+      {
+        "path": "app/src/test/java/com/duckduckgo/app/privacy/db/NetworkLeaderboardDaoTest.kt",
+        "line": 71,
+        "col": 12,
+        "kind": "MemberCall",
+        "name": "incrementNetworkCount"
+      },
+      {
+        "path": "duckchat/duckchat-impl/src/test/kotlin/com/duckduckgo/duckchat/impl/pixel/RealDuckChatPixelsTest.kt",
+        "line": 976,
+        "col": 8,
+        "kind": "Call",
+        "name": "verify"
+      },
+      {
+        "path": "statistics/statistics-impl/src/main/java/com/duckduckgo/app/statistics/api/PixelRequestLimit.kt",
+        "line": 26,
+        "col": 19,
+        "kind": "Call",
+        "name": "JSONObject"
+      },
+      {
+        "path": "subscriptions/subscriptions-impl/src/main/java/com/duckduckgo/subscriptions/impl/ui/SubscriptionWebViewViewModel.kt",
+        "line": 202,
+        "col": 46,
+        "kind": "TypeRef",
+        "name": "String"
+      },
+      {
+        "path": "app-tracking-protection/vpn-impl/src/test/java/com/duckduckgo/mobile/android/vpn/apps/ManageAppsProtectionViewModelTest.kt",
+        "line": 371,
+        "col": 8,
+        "kind": "SimpleRef",
+        "name": "viewModel"
+      },
+      {
+        "path": "page-translation/page-translation-impl/src/test/java/com/duckduckgo/pagetranslation/impl/session/RealTabTranslationTest.kt",
+        "line": 539,
+        "col": 25,
+        "kind": "MemberAccess",
+        "name": "url"
+      },
+      {
+        "path": "site-permissions/site-permissions-impl/src/test/java/com/duckduckgo/site/permissions/impl/ui/SitePermissionsAdapterTest.kt",
+        "line": 43,
+        "col": 47,
+        "kind": "MemberAccess",
+        "name": "sitePermissionsSettingsAllowedSitesTitle"
+      },
+      {
+        "path": "sync/sync-impl/src/test/java/com/duckduckgo/sync/impl/auth/FailureReasonTest.kt",
+        "line": 44,
+        "col": 69,
+        "kind": "MemberAccess",
+        "name": "entries"
+      },
+      {
+        "path": "duckchat/duckchat-impl/src/main/java/com/duckduckgo/duckchat/impl/ui/nativeinput/views/NativeInputModeWidget.kt",
+        "line": 1488,
+        "col": 50,
+        "kind": "MemberAccess",
+        "name": "lifecycleScope"
+      },
+      {
+        "path": "app/src/main/java/com/duckduckgo/app/onboarding/ui/page/welcome/engine/EmbellishmentController.kt",
+        "line": 179,
+        "col": 59,
+        "kind": "TypeRef",
+        "name": "Animator"
+      },
+      {
+        "path": "pir/pir-impl/src/main/java/com/duckduckgo/pir/impl/notifications/PirNotificationManager.kt",
+        "line": 162,
+        "col": 28,
+        "kind": "MemberCall",
+        "name": "getString"
+      },
+      {
+        "path": "sync/sync-impl/src/test/java/com/duckduckgo/sync/impl/exchange/v2/RealExchangeV2RunnerTest.kt",
+        "line": 382,
+        "col": 24,
+        "kind": "SimpleRef",
+        "name": "ExchangeProtocolVersion"
+      },
+      {
+        "path": "sync/sync-impl/src/main/java/com/duckduckgo/sync/impl/ui/pairing/read/camera/ReadSyncCodeCameraFragment.kt",
+        "line": 371,
+        "col": 29,
+        "kind": "SimpleRef",
+        "name": "ValueAnimator"
+      },
+      {
+        "path": "sync/sync-impl/src/test/java/com/duckduckgo/sync/impl/promotion/bookmarks/addeddialog/SyncBookmarkAddedSetUpPromotionInteractorTest.kt",
+        "line": 158,
+        "col": 40,
+        "kind": "Call",
+        "name": "any"
+      },
+      {
+        "path": "subscriptions/subscriptions-impl/src/test/java/com/duckduckgo/subscriptions/impl/pixels/SubscriptionPixelSenderImplTest.kt",
+        "line": 101,
+        "col": 8,
+        "kind": "SimpleRef",
+        "name": "testee"
+      }
+    ],
+    "correctness_anchors": [
+      {
+        "path": "sync/sync-impl/src/test/java/com/duckduckgo/sync/impl/exchange/v2/ExchangeV2StateMachineTest.kt",
+        "line": 742,
+        "col": 90,
+        "kind": "MemberAccess",
+        "name": "reason"
+      },
+      {
+        "path": "app/src/main/java/com/duckduckgo/app/browser/nativeinput/NativeInputManager.kt",
+        "line": 769,
+        "col": 12,
+        "kind": "Call",
+        "name": "widgetFrom"
+      },
+      {
+        "path": "sync/sync-impl/src/main/java/com/duckduckgo/sync/impl/auth/SyncDeviceAuthenticator.kt",
+        "line": 72,
+        "col": 50,
+        "kind": "TypeRef",
+        "name": "Response"
+      },
+      {
+        "path": "app/src/test/java/com/duckduckgo/app/onboarding/ui/page/welcome/WelcomePageViewModelTest.kt",
+        "line": 882,
+        "col": 16,
+        "kind": "SimpleRef",
+        "name": "NewUserOnboardingEvent"
+      },
+      {
+        "path": "statistics/statistics-impl/src/test/java/com/duckduckgo/app/statistics/wideevents/WideEventCleanerTest.kt",
+        "line": 180,
+        "col": 28,
+        "kind": "SimpleRef",
+        "name": "repository"
+      },
+      {
+        "path": "lint-rules/src/test/java/com/duckduckgo/lint/NoFragmentDetectorTest.kt",
+        "line": 85,
+        "col": 20,
+        "kind": "SimpleRef",
+        "name": "NoLifecycleObserverDetector"
+      },
+      {
+        "path": "pir/pir-impl/src/test/java/com/duckduckgo/pir/impl/dashboard/state/RealPirWebProfileStateHolderTest.kt",
+        "line": 652,
+        "col": 31,
+        "kind": "MemberCall",
+        "name": "toProfileQueries"
+      },
+      {
+        "path": "sync/sync-impl/src/main/java/com/duckduckgo/sync/impl/favicons/SyncFaviconsFetchingStore.kt",
+        "line": 31,
+        "col": 68,
+        "kind": "SimpleRef",
+        "name": "KEY_FAVICONS_FETCHING_ENABLED"
+      },
+      {
+        "path": "subscriptions/subscriptions-impl/src/test/java/com/duckduckgo/subscriptions/impl/pixels/PaywallMetricsManagerTest.kt",
+        "line": 152,
+        "col": 28,
+        "kind": "MemberAccess",
+        "name": "privacyDashboardEverOpened"
+      },
+      {
+        "path": "subscriptions/subscriptions-impl/src/main/java/com/duckduckgo/subscriptions/impl/feedback/SubscriptionFeedbackViewModel.kt",
+        "line": 484,
+        "col": 68,
+        "kind": "MemberCall",
+        "name": "asParams"
+      },
+      {
+        "path": "app/src/androidTest/java/com/duckduckgo/app/fire/fireproofwebsite/ui/FireproofWebsitesViewModelTest.kt",
+        "line": 182,
+        "col": 8,
+        "kind": "SimpleRef",
+        "name": "viewModel"
+      },
+      {
+        "path": "buildSrc/src/main/java/com/duckduckgo/gradle/AiConfigChecker.kt",
+        "line": 239,
+        "col": 12,
+        "kind": "SimpleRef",
+        "name": "INLINE_CODE_REGEX"
+      },
+      {
+        "path": "autofill/autofill-impl/src/main/java/com/duckduckgo/autofill/impl/importing/ImportFromGoogleLauncherImpl.kt",
+        "line": 49,
+        "col": 26,
+        "kind": "SimpleRef",
+        "name": "importFromGoogleAvailability"
+      },
+      {
+        "path": "saved-sites/saved-sites-internal/src/main/java/com/duckduckgo/savedsites/internal/SavedSitesInternalSettingsActivity.kt",
+        "line": 158,
+        "col": 15,
+        "kind": "TypeRef",
+        "name": "ImportSavedSitesResult"
+      },
+      {
+        "path": "duckchat/duckchat-impl/src/main/java/com/duckduckgo/duckchat/impl/nativeinput/footer/usagelimits/UsageLimitFooterView.kt",
+        "line": 62,
+        "col": 29,
+        "kind": "MemberAccess",
+        "name": "title"
+      },
+      {
+        "path": "site-preferences/site-preferences-impl/src/test/java/com/duckduckgo/site/preferences/impl/RealSitePreferencesRepositoryTest.kt",
+        "line": 65,
+        "col": 30,
+        "kind": "MemberCall",
+        "name": "isDesktopModeRemembered"
+      },
+      {
+        "path": "pir/pir-impl/src/test/java/com/duckduckgo/pir/impl/wideevents/PirScanWideEventTest.kt",
+        "line": 1263,
+        "col": 26,
+        "kind": "MemberCall",
+        "name": "fromException"
+      },
+      {
+        "path": "pir/pir-impl/src/main/java/com/duckduckgo/pir/impl/dashboard/messaging/handlers/PirWebSetNameAtIndexInCurrentUserProfileMessageHandler.kt",
+        "line": 84,
+        "col": 23,
+        "kind": "SimpleRef",
+        "name": "PirWebMessageResponse"
+      },
+      {
+        "path": "sync/sync-internal/src/main/java/com/duckduckgo/sync/internal/ui/SyncInternalSettingsActivity.kt",
+        "line": 327,
+        "col": 26,
+        "kind": "MemberCall",
+        "name": "applyScrollableNavigationBarInsets"
+      },
+      {
+        "path": "event-hub/event-hub-impl/src/test/java/com/duckduckgo/eventhub/impl/metrics/RealExperimentMetricsHandlerTest.kt",
+        "line": 57,
+        "col": 8,
+        "kind": "SimpleRef",
+        "name": "metricsExtension"
+      },
+      {
+        "path": "sync/sync-impl/src/main/java/com/duckduckgo/sync/impl/promotion/SyncDesktopAppPromotionInteractionHandler.kt",
+        "line": 25,
+        "col": 78,
+        "kind": "ImportRef",
+        "name": "SOURCE_PROMOTION_BOOKMARKS"
+      },
+      {
+        "path": "subscriptions/subscriptions-impl/src/main/java/com/duckduckgo/subscriptions/impl/repository/AuthRepository.kt",
+        "line": 28,
+        "col": 59,
+        "kind": "ImportRef",
+        "name": "NOT_AUTO_RENEWABLE"
+      },
+      {
+        "path": "app/src/main/java/com/duckduckgo/app/icon/ui/AppIconsAdapter.kt",
+        "line": 45,
+        "col": 15,
+        "kind": "Call",
+        "name": "IconViewHolder"
+      },
+      {
+        "path": "app-tracking-protection/vpn-impl/src/main/java/com/duckduckgo/mobile/android/vpn/ui/tracker_activity/view/message/SubscriptionUpsellDisabledMessagePlugin.kt",
+        "line": 31,
+        "col": 74,
+        "kind": "ImportRef",
+        "name": "AppTPStateMessagePlugin"
+      },
+      {
+        "path": "app/src/main/java/com/duckduckgo/app/browser/webview/MaliciousSiteBlockerWebViewIntegration.kt",
+        "line": 27,
+        "col": 38,
+        "kind": "ImportRef",
+        "name": "SettingsDataStore"
+      },
+      {
+        "path": "autoconsent/autoconsent-impl/src/main/java/com/duckduckgo/autoconsent/impl/handlers/InitMessageHandlerPlugin.kt",
+        "line": 142,
+        "col": 12,
+        "kind": "NamedArg",
+        "name": "enableHeuristicDetection"
+      },
+      {
+        "path": "app/src/test/java/com/duckduckgo/app/global/migrations/LocationPermissionsMigrationPluginTest.kt",
+        "line": 19,
+        "col": 40,
+        "kind": "ImportRef",
+        "name": "LocationPermissionType"
+      },
+      {
+        "path": "app/src/main/java/com/duckduckgo/app/browser/SpecialUrlDetector.kt",
+        "line": 92,
+        "col": 61,
+        "kind": "SimpleRef",
+        "name": "UrlType"
+      },
+      {
+        "path": "app/src/internal/java/com/duckduckgo/app/statistics/InternalStatisticsLibraryConfigModule.kt",
+        "line": 35,
+        "col": 24,
+        "kind": "SupertypeRef",
+        "name": "StatisticsLibraryConfig"
+      },
+      {
+        "path": "app/src/test/java/com/duckduckgo/app/browser/BrowserTabViewModelTest.kt",
+        "line": 11675,
+        "col": 12,
+        "kind": "SimpleRef",
+        "name": "testee"
+      },
+      {
+        "path": "app/src/main/java/com/duckduckgo/app/browser/omnibar/OmnibarLayout.kt",
+        "line": 76,
+        "col": 42,
+        "kind": "ImportRef",
+        "name": "OmnibarLayoutViewModel"
+      },
+      {
+        "path": "app/src/main/java/com/duckduckgo/app/browser/BrowserTabFragment.kt",
+        "line": 2546,
+        "col": 26,
+        "kind": "Call",
+        "name": "DdgPdfViewerFragment"
+      },
+      {
+        "path": "app/src/test/java/com/duckduckgo/app/bookmarks/model/SavedSitesRepositoryTest.kt",
+        "line": 182,
+        "col": 15,
+        "kind": "SimpleRef",
+        "name": "repository"
+      },
+      {
+        "path": "duckchat/duckchat-impl/src/main/java/com/duckduckgo/duckchat/impl/contextual/DuckChatContextualWebViewViewModel.kt",
+        "line": 187,
+        "col": 45,
+        "kind": "TypeRef",
+        "name": "ViewState"
+      },
+      {
+        "path": "network-protection/network-protection-internal/src/main/java/com/duckduckgo/networkprotection/internal/feature/unsafe_wifi/UnsafeWifiDetectionSettingView.kt",
+        "line": 43,
+        "col": 100,
+        "kind": "ImportRef",
+        "name": "State"
+      },
+      {
+        "path": "saved-sites/saved-sites-impl/src/main/java/com/duckduckgo/savedsites/impl/bookmarks/BookmarksViewModel.kt",
+        "line": 150,
+        "col": 19,
+        "kind": "SimpleRef",
+        "name": "SavedSitesPixelName"
+      },
+      {
+        "path": "duckchat/duckchat-impl/src/main/java/com/duckduckgo/duckchat/impl/subscription/DuckAiPaidSettingsActivity.kt",
+        "line": 31,
+        "col": 42,
+        "kind": "ImportRef",
+        "name": "ContributeToActivityStarter"
+      },
+      {
+        "path": "app/src/test/java/com/duckduckgo/app/onboarding/ui/page/welcome/engine/DialogRenderEngineTest.kt",
+        "line": 258,
+        "col": 62,
+        "kind": "NamedArg",
+        "name": "defaultValue"
+      },
+      {
+        "path": "duckchat/duckchat-impl/src/main/java/com/duckduckgo/duckchat/impl/contextual/DuckChatContextualEntryDialog.kt",
+        "line": 240,
+        "col": 54,
+        "kind": "TypeRef",
+        "name": "MediaCaptureResult"
+      },
+      {
+        "path": "next-steps/next-steps-impl/src/main/java/com/duckduckgo/nextsteps/impl/ui/NextStepsStackedCardsViewModel.kt",
+        "line": 188,
+        "col": 35,
+        "kind": "TypeRef",
+        "name": "ViewState"
+      },
+      {
+        "path": "network-protection/network-protection-impl/src/main/java/com/duckduckgo/networkprotection/impl/exclusion/systemapps/SystemAppsExclusionRepository.kt",
+        "line": 104,
+        "col": 24,
+        "kind": "SimpleRef",
+        "name": "netPSettingsLocalConfig"
+      },
+      {
+        "path": "feedback/feedback-impl/src/main/java/com/duckduckgo/feedback/impl/ui/common/FeedbackViewModel.kt",
+        "line": 293,
+        "col": 27,
+        "kind": "TypeRef",
+        "name": "FragmentState"
+      },
+      {
+        "path": "app/src/test/java/com/duckduckgo/app/fire/DataClearerTimeKeeperTest.kt",
+        "line": 20,
+        "col": 41,
+        "kind": "ImportRef",
+        "name": "ClearWhenOption"
+      },
+      {
+        "path": "sync/sync-impl/src/test/java/com/duckduckgo/sync/impl/wideevents/SyncSetupWideEventImplTest.kt",
+        "line": 625,
+        "col": 72,
+        "kind": "MemberAccess",
+        "name": "SINGLE_DEVICE"
+      },
+      {
+        "path": "privacy-dashboard/privacy-dashboard-impl/src/main/java/com/duckduckgo/privacy/dashboard/impl/ui/PrivacyDashboardHybridActivity.kt",
+        "line": 177,
+        "col": 40,
+        "kind": "SimpleRef",
+        "name": "webView"
+      },
+      {
+        "path": "duckchat/duckchat-impl/src/test/kotlin/com/duckduckgo/duckchat/impl/contextual/suggestions/ContextualSuggestionsViewModelTest.kt",
+        "line": 450,
+        "col": 66,
+        "kind": "SimpleRef",
+        "name": "SuggestionsPageType"
+      },
+      {
+        "path": "duckchat/duckchat-impl/src/test/kotlin/com/duckduckgo/duckchat/impl/helper/RealDuckChatJSHelperTest.kt",
+        "line": 1189,
+        "col": 29,
+        "kind": "SimpleRef",
+        "name": "mockDuckChatPixels"
+      },
+      {
+        "path": "duckchat/duckchat-impl/src/test/kotlin/com/duckduckgo/duckchat/impl/onboarding/OnboardingDuckAiModelChoiceImplTest.kt",
+        "line": 273,
+        "col": 17,
+        "kind": "SimpleRef",
+        "name": "duckAiModelManager"
+      },
+      {
+        "path": "app-tracking-protection/vpn-impl/src/main/java/com/duckduckgo/mobile/android/vpn/breakage/ReportBreakageContract.kt",
+        "line": 32,
+        "col": 27,
+        "kind": "TypeRef",
+        "name": "ReportBreakageScreen"
+      },
+      {
+        "path": "subscriptions/subscriptions-impl/src/main/java/com/duckduckgo/subscriptions/impl/wideevents/SubscriptionPurchaseWideEvent.kt",
+        "line": 181,
+        "col": 8,
+        "kind": "SimpleRef",
+        "name": "wideEventClient"
+      },
+      {
+        "path": "sync/sync-impl/src/main/java/com/duckduckgo/sync/impl/ui/auditlog/RelativeTime.kt",
+        "line": 57,
+        "col": 7,
+        "kind": "TypeRef",
+        "name": "RelativeTime"
+      },
+      {
+        "path": "sync/sync-impl/src/test/java/com/duckduckgo/sync/impl/ui/pairing/show/DisplayQrCodeViewModelTest.kt",
+        "line": 23,
+        "col": 27,
+        "kind": "ImportRef",
+        "name": "TestSyncFixtures"
+      },
+      {
+        "path": "app/src/test/java/com/duckduckgo/app/autocomplete/api/AutoCompleteApiTest.kt",
+        "line": 878,
+        "col": 20,
+        "kind": "Call",
+        "name": "favorite"
+      },
+      {
+        "path": "remote-messaging/remote-messaging-impl/src/test/java/com/duckduckgo/remote/messaging/impl/RemoteMessagingConfigMatcherTest.kt",
+        "line": 845,
+        "col": 12,
+        "kind": "NamedArg",
+        "name": "descriptionText"
+      },
+      {
+        "path": "pir/pir-impl/src/test/kotlin/com/duckduckgo/pir/impl/common/actions/RealPirActionsRunnerStateEngineTest.kt",
+        "line": 361,
+        "col": 26,
+        "kind": "MemberCall",
+        "name": "invoke"
+      },
+      {
+        "path": "remote-messaging/remote-messaging-impl/src/test/java/com/duckduckgo/remote/messaging/impl/matchers/UserAttributeMatcherTest.kt",
+        "line": 329,
+        "col": 28,
+        "kind": "MemberCall",
+        "name": "evaluate"
+      },
+      {
+        "path": "sync/sync-impl/src/main/java/com/duckduckgo/sync/impl/SyncAccountRepository.kt",
+        "line": 42,
+        "col": 39,
+        "kind": "ImportRef",
+        "name": "Error"
+      },
+      {
+        "path": "app-tracking-protection/vpn-impl/src/main/java/com/duckduckgo/mobile/android/vpn/ui/tracker_activity/DeviceShieldTrackerActivity.kt",
+        "line": 453,
+        "col": 25,
+        "kind": "SupertypeRef",
+        "name": "AlwaysOnAlertDialogFragment"
+      },
+      {
+        "path": "codegen/codegen-ksp/src/main/java/com/duckduckgo/codegen/ksp/ContributesRemoteFeatureProcessor.kt",
+        "line": 711,
+        "col": 50,
+        "kind": "SimpleRef",
+        "name": "CONTRIBUTES_REMOTE_FEATURE"
+      },
+      {
+        "path": "event-hub/event-hub-impl/src/main/java/com/duckduckgo/eventhub/impl/pixels/EventHubPixelManager.kt",
+        "line": 151,
+        "col": 69,
+        "kind": "Call",
+        "name": "ParamState"
+      }
+    ],
+    "completion_anchor_ranks": [
+      1,
+      1,
+      0,
+      0,
+      0,
+      0,
+      1,
+      1,
+      1,
+      1,
+      0,
+      0,
+      0,
+      1,
+      1,
+      0,
+      1,
+      2,
+      1,
+      1,
+      0,
+      5,
+      8,
+      1,
+      1,
+      1,
+      1,
+      2,
+      0,
+      3,
+      0,
+      1,
+      0,
+      0,
+      2,
+      1,
+      1,
+      1,
+      0,
+      1,
+      1,
+      1,
+      16,
+      8,
+      1,
+      1,
+      0,
+      0,
+      4,
+      1,
+      1,
+      1,
+      3,
+      0,
+      1,
+      1,
+      0,
+      0,
+      5,
+      3,
+      2,
+      0,
+      6,
+      4,
+      1,
+      1,
+      1,
+      1,
+      1,
+      1,
+      6,
+      0,
+      0,
+      1,
+      0,
+      1,
+      8,
+      0,
+      1,
+      1,
+      3,
+      0,
+      0,
+      1,
+      0,
+      1,
+      0,
+      0,
+      0,
+      1,
+      2,
+      1,
+      1,
+      1,
+      17,
+      1,
+      1,
+      1,
+      0,
+      1,
+      1,
+      1,
+      9,
+      0,
+      2,
+      1,
+      3,
+      0,
+      5,
+      1,
+      2,
+      0,
+      1,
+      1,
+      1,
+      6,
+      12,
+      7,
+      0,
+      0,
+      1,
+      0,
+      1,
+      1,
+      1,
+      0,
+      5,
+      1,
+      0,
+      1,
+      1,
+      1,
+      0,
+      0,
+      1,
+      2,
+      0,
+      0,
+      5,
+      1,
+      1,
+      2,
+      5,
+      1,
+      1,
+      9,
+      0,
+      1,
+      2,
+      1,
+      17,
+      0,
+      0,
+      0,
+      1,
+      1,
+      0,
+      22,
+      1,
+      1,
+      1,
+      4,
+      2,
+      1,
+      2,
+      1,
+      2,
+      0,
+      3,
+      1,
+      0,
+      1,
+      2,
+      1,
+      1,
+      1,
+      1,
+      1,
+      0,
+      1,
+      1,
+      2,
+      2,
+      1,
+      3,
+      2,
+      8,
+      1,
+      7,
+      7,
+      3,
+      1,
+      2,
+      1,
+      1,
+      0,
+      1,
+      0,
+      6,
+      0,
+      1,
+      0,
+      0,
+      2,
+      5,
+      2,
+      1,
+      2,
+      2,
+      1,
+      2,
+      1,
+      2,
+      1,
+      1,
+      0,
+      5,
+      0,
+      1,
+      1,
+      2,
+      2,
+      2,
+      0,
+      0,
+      1,
+      1,
+      1,
+      17,
+      1,
+      2,
+      1,
+      1,
+      1,
+      1,
+      0,
+      0,
+      1,
+      0,
+      2,
+      0,
+      0,
+      1,
+      1,
+      0,
+      0,
+      1,
+      1,
+      0,
+      1,
+      3,
+      2,
+      0,
+      1,
+      3,
+      0,
+      0,
+      1,
+      1,
+      1,
+      0,
+      1,
+      1,
+      8,
+      1,
+      1,
+      0,
+      2,
+      1,
+      1,
+      1,
+      1,
+      1,
+      1,
+      1,
+      1,
+      0,
+      0,
+      0,
+      1,
+      6,
+      9,
+      0,
+      2,
+      1,
+      2,
+      1,
+      1,
+      0,
+      0,
+      0,
+      2,
+      5,
+      1,
+      1,
+      3,
+      2,
+      0,
+      1,
+      1,
+      1,
+      4,
+      2,
+      1,
+      4,
+      0,
+      2,
+      1,
+      1,
+      0,
+      5,
+      1,
+      2,
+      0,
+      2,
+      1,
+      0,
+      1,
+      2,
+      0,
+      1,
+      1,
+      0,
+      1,
+      1,
+      23,
+      1,
+      1,
+      1,
+      1,
+      0,
+      2,
+      0,
+      1,
+      0,
+      1,
+      0,
+      0,
+      2,
+      2,
+      2,
+      0,
+      1,
+      1,
+      2,
+      0,
+      0,
+      1,
+      6,
+      3,
+      0,
+      1,
+      1,
+      1,
+      0,
+      1,
+      4,
+      1,
+      0,
+      2,
+      0,
+      1,
+      2,
+      2,
+      1,
+      1,
+      19,
+      2,
+      1,
+      0,
+      1,
+      7,
+      1,
+      0,
+      2,
+      1,
+      1,
+      0,
+      1,
+      2,
+      3,
+      1,
+      0,
+      23,
+      1,
+      1,
+      1,
+      1,
+      1,
+      1,
+      0,
+      24,
+      0,
+      0,
+      1,
+      0,
+      12,
+      2,
+      1,
+      1
+    ],
     "machine": "aarch64/macos/Apple M1 Max"
   }
 }

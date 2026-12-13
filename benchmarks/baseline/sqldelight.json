@@ -3,32 +3,36 @@
   "machine": "aarch64/macos/Apple M1 Max",
   "report": {
     "root": "/Users/adewan/Documents/workspace/knav/.bench/corpus/sqldelight",
-    "modules": 43,
-    "files": 661,
-    "decls": 5519,
-    "binary_classes": 29349,
-    "android_resources": 23,
-    "cold_index_ms": 1675.15,
-    "warm_index_ms": 226.09,
-    "rss_mb": 263.59,
+    "modules": 41,
+    "files": 628,
+    "decls": 5403,
+    "binary_classes": 29675,
+    "android_resources": 0,
+    "cold_index_ms": 1717.81,
+    "warm_index_ms": 242.12,
+    "rss_mb": 301.48,
+    "cold_peak_rss_mb": 268.19,
+    "warm_rss_mb": 301.48,
+    "post_churn_rss_mb": 331.78,
+    "rss_delta_mb": 30.3,
     "resolution": {
-      "total_occurrences": 64585,
-      "resolved_total": 49887,
-      "resolution_pct": 77.24,
-      "workspace_hits": 20516,
-      "local_hits": 12605,
-      "binary_hits": 16713,
-      "android_res_hits": 53,
-      "type_refs_total": 10098,
-      "type_refs_resolved": 8025,
-      "calls_total": 6148,
-      "calls_resolved": 4580,
-      "member_refs_total": 20075,
-      "member_refs_resolved": 14019,
+      "total_occurrences": 63582,
+      "resolved_total": 48862,
+      "resolution_pct": 76.85,
+      "workspace_hits": 19815,
+      "local_hits": 12474,
+      "binary_hits": 16573,
+      "android_res_hits": 0,
+      "type_refs_total": 9936,
+      "type_refs_resolved": 7914,
+      "calls_total": 6017,
+      "calls_resolved": 4484,
+      "member_refs_total": 19825,
+      "member_refs_resolved": 13459,
       "top_unresolved": [
         [
           "assertThat",
-          1003
+          1013
         ],
         [
           "isEqualTo",
@@ -44,7 +48,11 @@
         ],
         [
           "text",
-          233
+          240
+        ],
+        [
+          "tableName",
+          155
         ],
         [
           "CodeBlock",
@@ -52,11 +60,11 @@
         ],
         [
           "id",
-          139
+          138
         ],
         [
           "name",
-          131
+          130
         ],
         [
           "containsExactly",
@@ -67,12 +75,12 @@
           116
         ],
         [
-          "SqlColumnName",
-          114
+          "parent",
+          115
         ],
         [
-          "parent",
-          113
+          "SqlColumnName",
+          114
         ],
         [
           "configureByText",
@@ -101,48 +109,44 @@
         [
           "ClassName",
           93
-        ],
-        [
-          "SqlAnnotationHolder",
-          90
         ]
       ],
       "buckets": {
         "types": {
-          "total": 9617,
-          "resolved": 7567,
-          "pct": 78.68
+          "total": 9457,
+          "resolved": 7456,
+          "pct": 78.84
         },
         "calls": {
-          "total": 6030,
-          "resolved": 4462,
-          "pct": 74.0
+          "total": 5900,
+          "resolved": 4367,
+          "pct": 74.02
         },
         "members": {
-          "total": 20075,
-          "resolved": 14019,
-          "pct": 69.83
+          "total": 19825,
+          "resolved": 13459,
+          "pct": 67.89
         },
         "named_args": {
-          "total": 1269,
-          "resolved": 906,
-          "pct": 71.39
+          "total": 1247,
+          "resolved": 903,
+          "pct": 72.41
         },
         "refs": {
-          "total": 9219,
-          "resolved": 6808,
-          "pct": 73.85
+          "total": 9056,
+          "resolved": 6756,
+          "pct": 74.6
         },
         "imports": {
-          "total": 5745,
-          "resolved": 3518,
-          "pct": 61.24
+          "total": 5600,
+          "resolved": 3445,
+          "pct": 61.52
         }
       },
       "score": {
         "score_version": 1,
-        "knav_score": 73.47,
-        "bottleneck": 69.83,
+        "knav_score": 73.29,
+        "bottleneck": 67.89,
         "bottleneck_bucket": "members",
         "contributing_buckets": [
           "types",
@@ -151,13 +155,50 @@
           "named_args"
         ]
       },
+      "strict_buckets": {
+        "types": {
+          "total": 9457,
+          "resolved": 7440,
+          "pct": 78.67
+        },
+        "calls": {
+          "total": 5900,
+          "resolved": 4357,
+          "pct": 73.85
+        },
+        "members": {
+          "total": 19825,
+          "resolved": 12105,
+          "pct": 61.06
+        },
+        "named_args": {
+          "total": 1247,
+          "resolved": 891,
+          "pct": 71.45
+        },
+        "refs": {
+          "total": 9056,
+          "resolved": 6756,
+          "pct": 74.6
+        },
+        "imports": {
+          "total": 5600,
+          "resolved": 3445,
+          "pct": 61.52
+        }
+      },
+      "strict_knav_score": 71.26,
+      "strict_bottleneck": 61.06,
+      "strict_bottleneck_bucket": "members",
+      "lenient_only_count": 1402,
+      "lenient_strict_target_mismatch": 107,
       "dependency_unavailable": {
         "by_bucket": {
-          "calls": 1241,
-          "imports": 1847,
-          "members": 260,
-          "refs": 1058,
-          "types": 1687
+          "calls": 1217,
+          "imports": 1807,
+          "members": 256,
+          "refs": 1038,
+          "types": 1667
         },
         "top_missing_packages": [
           [
@@ -244,8 +285,8 @@
       }
     },
     "artifact_resolution": {
-      "declared": 70,
-      "resolved": 12,
+      "declared": 63,
+      "resolved": 13,
       "unresolved": [
         "dev.lysine.sql-psi:core:0.8.1",
         "mysql:mysql-connector-java:8.0.33",
@@ -264,15 +305,6 @@
         "androidx.paging:paging-common:3.4.2",
         "io.reactivex.rxjava2:rxjava:2.2.21",
         "io.reactivex.rxjava3:rxjava:3.1.12",
-        "app.cash.sqldelight:web-worker-driver",
-        "app.cash.sqldelight:primitive-adapters",
-        "org.jetbrains.kotlinx:kotlinx-html-js:0.12.0",
-        "org.jetbrains.kotlin:kotlin-test",
-        "androidx.recyclerview:recyclerview:1.4.0",
-        "app.cash.sqldelight:android-driver",
-        "org.jetbrains.kotlin:kotlin-test-junit",
-        "app.cash.sqldelight:sqlite-driver",
-        "app.cash.sqldelight:native-driver",
         "org.jgrapht:jgrapht-core:1.5.3",
         "com.squareup.burst:burst-junit4:1.2.0",
         "com.squareup:kotlinpoet:2.4.0",
@@ -301,6 +333,7 @@
         "org.testcontainers:r2dbc:1.21.4",
         "com.pinterest.ktlint:ktlint-cli:1.7.1",
         "net.postgis:postgis-geometry:2025.1.1",
+        "androidx.recyclerview:recyclerview:1.4.0",
         "androidx.test:runner:1.6.1",
         "org.testcontainers:mysql:1.21.4",
         "org.testcontainers:postgresql:1.21.4",
@@ -310,8 +343,8 @@
         {
           "name": "gradle_modules",
           "path": "/Users/adewan/.gradle/caches/modules-2/files-2.1",
-          "declared": 70,
-          "resolved": 12,
+          "declared": 63,
+          "resolved": 13,
           "unresolved": [
             "dev.lysine.sql-psi:core:0.8.1",
             "mysql:mysql-connector-java:8.0.33",
@@ -330,15 +363,6 @@
             "androidx.paging:paging-common:3.4.2",
             "io.reactivex.rxjava2:rxjava:2.2.21",
             "io.reactivex.rxjava3:rxjava:3.1.12",
-            "app.cash.sqldelight:web-worker-driver",
-            "app.cash.sqldelight:primitive-adapters",
-            "org.jetbrains.kotlinx:kotlinx-html-js:0.12.0",
-            "org.jetbrains.kotlin:kotlin-test",
-            "androidx.recyclerview:recyclerview:1.4.0",
-            "app.cash.sqldelight:android-driver",
-            "org.jetbrains.kotlin:kotlin-test-junit",
-            "app.cash.sqldelight:sqlite-driver",
-            "app.cash.sqldelight:native-driver",
             "org.jgrapht:jgrapht-core:1.5.3",
             "com.squareup.burst:burst-junit4:1.2.0",
             "com.squareup:kotlinpoet:2.4.0",
@@ -367,6 +391,7 @@
             "org.testcontainers:r2dbc:1.21.4",
             "com.pinterest.ktlint:ktlint-cli:1.7.1",
             "net.postgis:postgis-geometry:2025.1.1",
+            "androidx.recyclerview:recyclerview:1.4.0",
             "androidx.test:runner:1.6.1",
             "org.testcontainers:mysql:1.21.4",
             "org.testcontainers:postgresql:1.21.4",
@@ -395,116 +420,192 @@
     },
     "completion": {
       "queries": 400,
-      "top1_hits": 304,
-      "top5_hits": 306,
-      "any_hits": 306,
-      "top1_pct": 76.0,
-      "top5_pct": 76.5,
-      "any_pct": 76.5,
-      "mrr": 0.763,
+      "top1_hits": 144,
+      "top5_hits": 182,
+      "any_hits": 200,
+      "top1_pct": 36.0,
+      "top5_pct": 45.5,
+      "any_pct": 50.0,
+      "mrr": 0.404,
       "latency": {
         "count": 400,
-        "p50_ms": 0.274,
-        "p95_ms": 0.684,
-        "p99_ms": 1.187,
-        "max_ms": 2.591
+        "p50_ms": 0.206,
+        "p95_ms": 0.479,
+        "p99_ms": 0.612,
+        "max_ms": 1.044
       },
       "sample_misses": [
-        "MemberAccess:hostIsLinux (prefix=hos)",
-        "SimpleRef:it (prefix=i)",
-        "SimpleRef:fixedPointDataType (prefix=fix)",
-        "MemberCall:replaceRange (prefix=rep)",
-        "MemberCall:asNullable (prefix=asN)",
-        "MemberCall:single (prefix=sin)",
+        "MemberAccess:startOffset (prefix=sta)",
+        "SimpleRef:placementClause (prefix=pla)",
+        "MemberAccess:placementClause (prefix=pla)",
+        "SimpleRef:value (prefix=va)",
+        "SimpleRef:dateDataType (prefix=dat)",
         "MemberAccess:element (prefix=ele)",
-        "MemberCall:applyToComponent (prefix=app)",
         "Call:textField (prefix=tex)",
-        "MemberAccess:columnDefList (prefix=col)",
-        "MemberAccess:text (prefix=te)",
-        "MemberCall:textMatches (prefix=tex)",
-        "MemberCall:textMatches (prefix=tex)",
-        "MemberCall:endsWith (prefix=end)",
-        "SimpleRef:name (prefix=na)"
+        "SimpleRef:argument (prefix=arg)",
+        "MemberCall:any (prefix=a)",
+        "SimpleRef:typeName (prefix=typ)",
+        "SimpleRef:serialDataType (prefix=ser)",
+        "MemberAccess:name (prefix=na)",
+        "SimpleRef:annotationHolder (prefix=ann)",
+        "SimpleRef:columnName (prefix=col)",
+        "MemberAccess:text (prefix=te)"
       ],
       "rank_histogram": [
-        304,
-        2,
-        0,
-        0,
-        0
+        144,
+        22,
+        8,
+        3,
+        5
       ],
       "sample_rank_misses": [
-        "Call:IntermediateType (prefix=Int, rank=2)",
-        "TypeRef:IntArray (prefix=Int, rank=2)"
-      ]
+        "TypeRef:IntermediateType (prefix=Int, rank=5)",
+        "SimpleRef:MySqlType (prefix=MyS, rank=3)",
+        "MemberAccess:TIMESTAMP_TIMEZONE (prefix=TIM, rank=3)",
+        "MemberAccess:fixtures_sqlite_3_18 (prefix=fix, rank=2)",
+        "TypeRef:IntermediateType (prefix=Int, rank=5)",
+        "Call:assertSame (prefix=ass, rank=2)",
+        "Call:assertEquals (prefix=ass, rank=4)",
+        "AnnotationRef:JvmName (prefix=Jvm, rank=3)",
+        "SimpleRef:subscription (prefix=sub, rank=2)",
+        "TypeRef:Properties (prefix=Pro, rank=2)",
+        "SimpleRef:unchangedPlaceholdersStartPos (prefix=unc, rank=3)",
+        "Call:LinkedList (prefix=Lin, rank=2)",
+        "MemberCall:mapToList (prefix=map, rank=2)",
+        "MemberCall:getParentOfType (prefix=get, rank=5)",
+        "TypeRef:IntermediateType (prefix=Int, rank=5)"
+      ],
+      "zero_prefix_member": 11,
+      "zero_prefix_member_queries": 155,
+      "zero_prefix_member_pct": 7.1
     },
     "definition": {
       "count": 250,
-      "p50_ms": 0.02,
-      "p95_ms": 1.3,
-      "p99_ms": 2.903,
-      "max_ms": 13.23
+      "p50_ms": 0.029,
+      "p95_ms": 1.898,
+      "p99_ms": 4.19,
+      "max_ms": 4.401
     },
     "references": {
       "count": 200,
-      "p50_ms": 0.19,
-      "p95_ms": 1.951,
-      "p99_ms": 3.622,
-      "max_ms": 5.417
+      "p50_ms": 0.213,
+      "p95_ms": 2.606,
+      "p99_ms": 6.653,
+      "max_ms": 11.739
     },
     "hover": {
       "count": 250,
       "p50_ms": 0.02,
-      "p95_ms": 0.374,
-      "p99_ms": 0.956,
-      "max_ms": 1.148
+      "p95_ms": 0.225,
+      "p99_ms": 0.434,
+      "max_ms": 1.507
     },
     "workspace_symbol": {
       "count": 100,
-      "p50_ms": 0.164,
-      "p95_ms": 0.341,
-      "p99_ms": 0.517,
-      "max_ms": 0.602
+      "p50_ms": 0.183,
+      "p95_ms": 0.329,
+      "p99_ms": 0.352,
+      "max_ms": 0.361
     },
     "document_symbol": {
       "count": 100,
       "p50_ms": 0.011,
-      "p95_ms": 0.045,
-      "p99_ms": 0.064,
-      "max_ms": 0.082
+      "p95_ms": 0.043,
+      "p99_ms": 0.069,
+      "max_ms": 0.106
     },
     "incremental_edit": {
-      "count": 100,
-      "p50_ms": 0.286,
-      "p95_ms": 0.829,
-      "p99_ms": 1.893,
-      "max_ms": 4.883
+      "count": 10,
+      "p50_ms": 0.641,
+      "p95_ms": 5.19,
+      "p99_ms": 5.19,
+      "max_ms": 5.19
+    },
+    "incremental_decl_edit": {
+      "count": 13,
+      "p50_ms": 0.414,
+      "p95_ms": 2.15,
+      "p99_ms": 5.913,
+      "max_ms": 5.913
+    },
+    "semantic_tokens": {
+      "count": 20,
+      "p50_ms": 1.529,
+      "p95_ms": 36.857,
+      "p99_ms": 99.554,
+      "max_ms": 99.554
+    },
+    "inlay_hint": {
+      "count": 20,
+      "p50_ms": 0.373,
+      "p95_ms": 11.082,
+      "p99_ms": 32.89,
+      "max_ms": 32.89
+    },
+    "code_action": {
+      "count": 40,
+      "p50_ms": 0.327,
+      "p95_ms": 2.345,
+      "p99_ms": 4.23,
+      "max_ms": 4.23
+    },
+    "signature_help": {
+      "count": 13,
+      "p50_ms": 0.037,
+      "p95_ms": 0.087,
+      "p99_ms": 0.216,
+      "max_ms": 0.216
+    },
+    "rename": {
+      "count": 27,
+      "p50_ms": 0.705,
+      "p95_ms": 8.358,
+      "p99_ms": 12.805,
+      "max_ms": 12.805
     },
     "invariants": {
       "invariants": [
         {
           "id": "I1_strict_definition_roundtrip",
-          "passed": 60,
-          "total": 60,
-          "covered": 60,
-          "failures": [],
-          "notes": []
+          "passed": 118,
+          "total": 120,
+          "covered": 120,
+          "failures": [
+            "drivers/native-driver/src/nativeMain/kotlin/app/cash/sqldelight/driver/native/NativeSqlDatabase.kt:197:22 `it` local binding=54 binding_ok=true text_ok=false def_ok=true",
+            "dialects/sqlite-3-25/src/main/kotlin/app/cash/sqldelight/dialects/sqlite_3_25/grammar/mixins/AlterTableRenameColumnMixin.kt:41:29 `it` local binding=8 binding_ok=true text_ok=false def_ok=true"
+          ],
+          "notes": [
+            "I1: skipped NamedParam targets: no hermetic oracle wired for that kind yet",
+            "I1: skipped TypeParam targets: no hermetic oracle wired for that kind yet"
+          ]
         },
         {
           "id": "I2_reference_completeness",
-          "passed": 60,
+          "passed": 54,
           "total": 60,
           "covered": 60,
-          "failures": [],
-          "notes": []
+          "failures": [
+            "extensions/coroutines-extensions/src/testableTest/kotlin/app/cash/sqldelight/coroutines/TestDb.kt: `QueryResult` missing=0 strict_false_negative=25 checked=224 first= first_fn=dialects/hsql/src/main/kotlin/app/cash/sqldelight/dialects/hsql/grammar/mixins/ResultColumnMixin.kt:5:52 `QueryResult`",
+            "sqldelight-compiler/src/main/kotlin/app/cash/sqldelight/core/compiler/model/BindableQuery.kt: `sqFile` missing=0 strict_false_negative=10 checked=30 first= first_fn=sqldelight-compiler/src/main/kotlin/app/cash/sqldelight/core/compiler/QueryGenerator.kt:44:42 `sqFile`",
+            "extensions/rxjava3-extensions/src/test/kotlin/app/cash/sqldelight/rx3/TestDb.kt: `value` missing=0 strict_false_negative=18 checked=233 first= first_fn=drivers/driver-test/src/commonMain/kotlin/com/squareup/sqldelight/driver/test/DriverTest.kt:11:39 `value`",
+            "sqldelight-idea-plugin/src/main/kotlin/app/cash/sqldelight/intellij/SqlDelightClassNameElementAnnotator.kt: `findChildOfType` missing=0 strict_false_negative=8 checked=37 first= first_fn=sqldelight-idea-plugin/src/main/kotlin/app/cash/sqldelight/intellij/SqlDelightCopyPasteProcessor.kt:123:32 `findChildOfType`",
+            "sqldelight-compiler/src/main/kotlin/app/cash/sqldelight/core/lang/util/ExprUtil.kt: `type` missing=0 strict_false_negative=29 checked=276 first= first_fn=sqldelight-compiler/src/main/kotlin/app/cash/sqldelight/core/compiler/model/BindableQuery.kt:132:14 `type`",
+            "sqldelight-compiler/src/test/kotlin/app/cash/sqldelight/core/queries/MutatorQueryFunctionTest.kt: `function` missing=0 strict_false_negative=1 checked=108 first= first_fn=sqldelight-compiler/src/main/kotlin/app/cash/sqldelight/core/compiler/QueriesTypeGenerator.kt:89:28 `function`"
+          ],
+          "notes": [
+            "extensions/coroutines-extensions/src/testableTest/kotlin/app/cash/sqldelight/coroutines/TestDb.kt: file cap reached (50 of 86 candidates) while checking `QueryResult`",
+            "extensions/rxjava3-extensions/src/test/kotlin/app/cash/sqldelight/rx3/TestDb.kt: file cap reached (50 of 64 candidates) while checking `value`"
+          ]
         },
         {
           "id": "I3_rename_contract",
-          "passed": 20,
-          "total": 20,
-          "covered": 20,
+          "passed": 19,
+          "total": 19,
+          "covered": 19,
           "failures": [],
-          "notes": []
+          "notes": [
+            "drivers/sqlite-driver/src/test/kotlin/com/squareup/sqldelight/driver/sqlite/SqliteQueryTest.kt: rename `JdbcSqliteDriver` rejected: Cannot safely rename `JdbcSqliteDriver` because a same-named factory/type with overlapping arity exists"
+          ]
         },
         {
           "id": "I4_negative_control",
@@ -516,19 +617,3647 @@
         },
         {
           "id": "I5_utf16_position_roundtrip",
-          "passed": 3,
-          "total": 3,
-          "covered": 3,
+          "passed": 7,
+          "total": 7,
+          "covered": 7,
           "failures": [],
-          "notes": []
+          "notes": [
+            "sqldelight-gradle-plugin/src/test/kotlin/app/cash/sqldelight/properties/MultiModuleTests.kt:49:30 not renameable, handler round-trip skipped"
+          ]
         }
       ],
-      "lenient_strict_divergence": 0
+      "lenient_strict_divergence": 107
     },
     "seed": 0,
-    "sample_fingerprint": "5a8b2724e6166f2d",
-    "completion_fingerprint": "8fbf8d6ad0ce4d08",
-    "correctness_fingerprint": "fe8248d1d4169126",
+    "sample_fingerprint": "2d04cc4d689bfdca",
+    "completion_fingerprint": "592db6b6e0a3a39a",
+    "correctness_fingerprint": "44f1abd30285f6b1",
+    "completion_anchors": [
+      {
+        "path": "sqldelight-gradle-plugin/src/test/kotlin/app/cash/sqldelight/tests/CompilationUnitTests.kt",
+        "line": 39,
+        "col": 19,
+        "kind": "SimpleRef",
+        "name": "database"
+      },
+      {
+        "path": "drivers/android-driver/src/main/java/app/cash/sqldelight/driver/android/AndroidSqliteDriver.kt",
+        "line": 120,
+        "col": 56,
+        "kind": "TypeRef",
+        "name": "Transaction"
+      },
+      {
+        "path": "dialects/mysql/src/main/kotlin/app/cash/sqldelight/dialects/mysql/MySqlMigrationSquasher.kt",
+        "line": 62,
+        "col": 46,
+        "kind": "MemberAccess",
+        "name": "startOffset"
+      },
+      {
+        "path": "sqldelight-gradle-plugin/src/main/kotlin/app/cash/sqldelight/gradle/SqlDelightDatabase.kt",
+        "line": 388,
+        "col": 67,
+        "kind": "MemberAccess",
+        "name": "flavours"
+      },
+      {
+        "path": "sqldelight-compiler/src/main/kotlin/app/cash/sqldelight/core/lang/psi/ColumnTypeMixin.kt",
+        "line": 152,
+        "col": 41,
+        "kind": "SimpleRef",
+        "name": "type"
+      },
+      {
+        "path": "extensions/rxjava3-extensions/src/test/kotlin/app/cash/sqldelight/rx3/QueryTest.kt",
+        "line": 110,
+        "col": 7,
+        "kind": "MemberCall",
+        "name": "assertValue"
+      },
+      {
+        "path": "sqldelight-compiler/integration-tests/src/test/kotlin/app/cash/sqldelight/core/integration/IntegrationTest.kt",
+        "line": 208,
+        "col": 6,
+        "kind": "Call",
+        "name": "Player"
+      },
+      {
+        "path": "drivers/android-driver/src/main/java/app/cash/sqldelight/driver/android/AndroidSqliteDriver.kt",
+        "line": 81,
+        "col": 6,
+        "kind": "Call",
+        "name": "this"
+      },
+      {
+        "path": "sqldelight-compiler/src/test/kotlin/app/cash/sqldelight/core/queries/SelectQueryFunctionTest.kt",
+        "line": 1617,
+        "col": 15,
+        "kind": "SimpleRef",
+        "name": "FixtureCompiler"
+      },
+      {
+        "path": "sqldelight-compiler/src/test/kotlin/app/cash/sqldelight/core/queries/ExpressionTest.kt",
+        "line": 784,
+        "col": 3,
+        "kind": "AnnotationRef",
+        "name": "Test"
+      },
+      {
+        "path": "sqldelight-compiler/src/main/kotlin/app/cash/sqldelight/core/lang/util/ExprUtil.kt",
+        "line": 68,
+        "col": 35,
+        "kind": "SimpleRef",
+        "name": "columnName"
+      },
+      {
+        "path": "dialects/postgresql/src/main/kotlin/app/cash/sqldelight/dialects/postgresql/grammar/mixins/DistinctOnExpressionMixin.kt",
+        "line": 43,
+        "col": 24,
+        "kind": "MemberCall",
+        "name": "mapNotNull"
+      },
+      {
+        "path": "sqldelight-idea-plugin/src/main/kotlin/app/cash/sqldelight/intellij/lang/SqlDelightHighlighter.kt",
+        "line": 135,
+        "col": 25,
+        "kind": "MemberAccess",
+        "name": "index"
+      },
+      {
+        "path": "sqldelight-compiler/src/test/kotlin/app/cash/sqldelight/core/QueryWrapperTest.kt",
+        "line": 201,
+        "col": 34,
+        "kind": "MemberAccess",
+        "name": "compilerOutput"
+      },
+      {
+        "path": "dialects/postgresql/src/main/kotlin/app/cash/sqldelight/dialects/postgresql/grammar/mixins/AlterTableColumnAliasMixin.kt",
+        "line": 15,
+        "col": 27,
+        "kind": "TypeRef",
+        "name": "PsiBuilder"
+      },
+      {
+        "path": "sqldelight-idea-plugin/src/test/kotlin/app/cash/sqldelight/intellij/annotations/ClassNameAnnotatorTest.kt",
+        "line": 55,
+        "col": 14,
+        "kind": "MemberCall",
+        "name": "checkHighlighting"
+      },
+      {
+        "path": "drivers/native-driver/src/nativeTest/kotlin/com/squareup/sqldelight/drivers/native/NativeEphemeralTest.kt",
+        "line": 18,
+        "col": 23,
+        "kind": "SimpleRef",
+        "name": "type"
+      },
+      {
+        "path": "drivers/android-driver/src/main/java/app/cash/sqldelight/driver/android/AndroidSqliteDriver.kt",
+        "line": 267,
+        "col": 14,
+        "kind": "MemberCall",
+        "name": "close"
+      },
+      {
+        "path": "sqldelight-idea-plugin/src/main/kotlin/app/cash/sqldelight/intellij/LoggerTree.kt",
+        "line": 49,
+        "col": 11,
+        "kind": "MemberCall",
+        "name": "warn"
+      },
+      {
+        "path": "sqldelight-idea-plugin/src/main/kotlin/app/cash/sqldelight/intellij/lang/completion/SqlDelightKeywordCompletionContributor.kt",
+        "line": 69,
+        "col": 31,
+        "kind": "SimpleRef",
+        "name": "AddSpaceInsertHandler"
+      },
+      {
+        "path": "sqldelight-gradle-plugin/src/main/kotlin/app/cash/sqldelight/gradle/squash/AnsiSqlMigrationSquasher.kt",
+        "line": 35,
+        "col": 45,
+        "kind": "MemberAccess",
+        "name": "dropIndexStmt"
+      },
+      {
+        "path": "dialects/postgresql/src/main/kotlin/app/cash/sqldelight/dialects/postgresql/grammar/mixins/CreateTriggerMixin.kt",
+        "line": 36,
+        "col": 88,
+        "kind": "SimpleRef",
+        "name": "stub"
+      },
+      {
+        "path": "sqldelight-idea-plugin/src/test/kotlin/app/cash/sqldelight/intellij/SqlDelightProjectTestCase.kt",
+        "line": 118,
+        "col": 33,
+        "kind": "MemberCall",
+        "name": "iterateContentUnderDirectory"
+      },
+      {
+        "path": "sqldelight-compiler/src/main/kotlin/app/cash/sqldelight/core/SqlDelightPropertiesFile.kt",
+        "line": 65,
+        "col": 14,
+        "kind": "TypeRef",
+        "name": "File"
+      },
+      {
+        "path": "extensions/rxjava2-extensions/src/test/kotlin/app/cash/sqldelight/rx2/QueryTest.kt",
+        "line": 50,
+        "col": 26,
+        "kind": "Call",
+        "name": "Employee"
+      },
+      {
+        "path": "sqldelight-gradle-plugin/src/test/kotlin/app/cash/sqldelight/tests/MigrationTest.kt",
+        "line": 22,
+        "col": 31,
+        "kind": "Call",
+        "name": "File"
+      },
+      {
+        "path": "drivers/web-worker-driver/src/wasmJsMain/kotlin/app/cash/sqldelight/driver/worker/WorkerWrapper.kt",
+        "line": 52,
+        "col": 8,
+        "kind": "SimpleRef",
+        "name": "worker"
+      },
+      {
+        "path": "sqldelight-idea-plugin/src/main/kotlin/app/cash/sqldelight/intellij/run/android/SqlDelightRunAnnotator.kt",
+        "line": 83,
+        "col": 41,
+        "kind": "SimpleRef",
+        "name": "JavaLanguage"
+      },
+      {
+        "path": "sqldelight-compiler/src/test/kotlin/app/cash/sqldelight/core/views/InterfaceGeneration.kt",
+        "line": 129,
+        "col": 51,
+        "kind": "MemberCall",
+        "name": "get"
+      },
+      {
+        "path": "drivers/r2dbc-driver/src/main/kotlin/app/cash/sqldelight/driver/r2dbc/R2dbcDriver.kt",
+        "line": 163,
+        "col": 28,
+        "kind": "SimpleRef",
+        "name": "bytes"
+      },
+      {
+        "path": "drivers/r2dbc-driver/src/main/kotlin/app/cash/sqldelight/driver/r2dbc/R2dbcDriver.kt",
+        "line": 207,
+        "col": 35,
+        "kind": "TypeRef",
+        "name": "Float"
+      },
+      {
+        "path": "sqldelight-compiler/src/main/kotlin/app/cash/sqldelight/core/compiler/SelectQueryGenerator.kt",
+        "line": 326,
+        "col": 18,
+        "kind": "MemberCall",
+        "name": "builder"
+      },
+      {
+        "path": "extensions/androidx-paging3/src/commonTest/kotlin/androidx/recyclerview/widget/DiffUtil.kt",
+        "line": 704,
+        "col": 15,
+        "kind": "SimpleRef",
+        "name": "diagonal"
+      },
+      {
+        "path": "drivers/jdbc-driver/src/main/kotlin/app/cash/sqldelight/driver/jdbc/JdbcDriver.kt",
+        "line": 339,
+        "col": 50,
+        "kind": "SimpleRef",
+        "name": "resultSet"
+      },
+      {
+        "path": "sqldelight-idea-plugin/src/main/kotlin/app/cash/sqldelight/intellij/resolvers/SqlDelightProjectResolverExtension.kt",
+        "line": 20,
+        "col": 55,
+        "kind": "TypeRef",
+        "name": "IdeaModule"
+      },
+      {
+        "path": "dialects/postgresql/src/main/kotlin/app/cash/sqldelight/dialects/postgresql/grammar/mixins/AlterTableRenameColumnMixin.kt",
+        "line": 23,
+        "col": 32,
+        "kind": "MemberAccess",
+        "name": "element"
+      },
+      {
+        "path": "sqldelight-compiler/src/test/kotlin/app/cash/sqldelight/core/queries/SelectQueryFunctionTest.kt",
+        "line": 1120,
+        "col": 4,
+        "kind": "Call",
+        "name": "assertThat"
+      },
+      {
+        "path": "sqldelight-idea-plugin/src/main/kotlin/app/cash/sqldelight/intellij/gradle/FileIndexMap.kt",
+        "line": 80,
+        "col": 61,
+        "kind": "MemberCall",
+        "name": "let"
+      },
+      {
+        "path": "extensions/rxjava3-extensions/src/test/kotlin/app/cash/sqldelight/rx3/TestDb.kt",
+        "line": 48,
+        "col": 23,
+        "kind": "SimpleRef",
+        "name": "key"
+      },
+      {
+        "path": "sqldelight-compiler/src/main/kotlin/app/cash/sqldelight/core/lang/psi/StmtIdentifierMixin.kt",
+        "line": 38,
+        "col": 6,
+        "kind": "SimpleRef",
+        "name": "SqlTypes"
+      },
+      {
+        "path": "sqldelight-compiler/src/test/kotlin/app/cash/sqldelight/core/queries/ExpressionTest.kt",
+        "line": 892,
+        "col": 44,
+        "kind": "MemberAccess",
+        "name": "javaType"
+      },
+      {
+        "path": "sqldelight-idea-plugin/src/main/kotlin/app/cash/sqldelight/intellij/macro/PkMacro.kt",
+        "line": 24,
+        "col": 47,
+        "kind": "SimpleRef",
+        "name": "context"
+      },
+      {
+        "path": "sqldelight-idea-plugin/src/main/kotlin/app/cash/sqldelight/intellij/SqlDelightDirectoryCompletionContributor.kt",
+        "line": 36,
+        "col": 15,
+        "kind": "SimpleRef",
+        "name": "sourceFolderPath"
+      },
+      {
+        "path": "sqldelight-compiler/src/test/kotlin/app/cash/sqldelight/core/QueryWrapperTest.kt",
+        "line": 1051,
+        "col": 32,
+        "kind": "MemberCall",
+        "name": "toString"
+      },
+      {
+        "path": "extensions/rxjava2-extensions/src/test/kotlin/app/cash/sqldelight/rx2/QueryTest.kt",
+        "line": 102,
+        "col": 7,
+        "kind": "MemberCall",
+        "name": "assertValue"
+      },
+      {
+        "path": "sqldelight-gradle-plugin/src/main/kotlin/app/cash/sqldelight/core/SqlDelightEnvironment.kt",
+        "line": 437,
+        "col": 45,
+        "kind": "TypeRef",
+        "name": "PsiElement"
+      },
+      {
+        "path": "dialects/postgresql/src/main/kotlin/app/cash/sqldelight/dialects/postgresql/grammar/mixins/AlterTableDropColumnMixin.kt",
+        "line": 21,
+        "col": 66,
+        "kind": "MemberAccess",
+        "name": "text"
+      },
+      {
+        "path": "sqldelight-compiler/src/test/kotlin/app/cash/sqldelight/core/errors/SyntaxErrors.kt",
+        "line": 22,
+        "col": 15,
+        "kind": "SimpleRef",
+        "name": "result"
+      },
+      {
+        "path": "drivers/web-worker-driver/src/wasmJsMain/kotlin/app/cash/sqldelight/driver/worker/expected/WorkerSqlPreparedStatement.kt",
+        "line": 24,
+        "col": 53,
+        "kind": "TypeRef",
+        "name": "String"
+      },
+      {
+        "path": "sqldelight-gradle-plugin/src/test/kotlin/app/cash/sqldelight/TemporaryFixture.kt",
+        "line": 109,
+        "col": 28,
+        "kind": "MemberAccess",
+        "name": "folder"
+      },
+      {
+        "path": "dialects/mysql/src/main/kotlin/app/cash/sqldelight/dialects/mysql/MySqlTypeResolver.kt",
+        "line": 197,
+        "col": 103,
+        "kind": "SimpleRef",
+        "name": "MySqlType"
+      },
+      {
+        "path": "sqldelight-gradle-plugin/src/test/kotlin/app/cash/sqldelight/dialect/DialectIntegrationTests.kt",
+        "line": 25,
+        "col": 3,
+        "kind": "AnnotationRef",
+        "name": "Test"
+      },
+      {
+        "path": "sqldelight-idea-plugin/src/main/kotlin/app/cash/sqldelight/intellij/inspections/InspectionExt.kt",
+        "line": 26,
+        "col": 14,
+        "kind": "TypeRef",
+        "name": "PsiInvalidElementAccessException"
+      },
+      {
+        "path": "sqldelight-compiler/src/test/kotlin/app/cash/sqldelight/core/queries/ExpressionTest.kt",
+        "line": 169,
+        "col": 44,
+        "kind": "MemberAccess",
+        "name": "javaType"
+      },
+      {
+        "path": "dialects/postgresql/src/main/kotlin/app/cash/sqldelight/dialects/postgresql/PostgreSqlTypeResolver.kt",
+        "line": 324,
+        "col": 44,
+        "kind": "SimpleRef",
+        "name": "argument"
+      },
+      {
+        "path": "sqldelight-gradle-plugin/src/main/kotlin/app/cash/sqldelight/gradle/SqlDelightTask.kt",
+        "line": 63,
+        "col": 3,
+        "kind": "AnnotationRef",
+        "name": "InputFiles"
+      },
+      {
+        "path": "sqldelight-gradle-plugin/src/test/kotlin/app/cash/sqldelight/tests/PluginTest.kt",
+        "line": 175,
+        "col": 7,
+        "kind": "MemberCall",
+        "name": "build"
+      },
+      {
+        "path": "dialects/postgresql/src/main/kotlin/app/cash/sqldelight/dialects/postgresql/grammar/mixins/AlterIndexMixin.kt",
+        "line": 30,
+        "col": 61,
+        "kind": "SimpleRef",
+        "name": "annotationHolder"
+      },
+      {
+        "path": "dialects/sqlite-3-35/src/main/kotlin/app/cash/sqldelight/dialects/sqlite_3_35/SqliteTypeResolver.kt",
+        "line": 18,
+        "col": 6,
+        "kind": "Call",
+        "name": "check"
+      },
+      {
+        "path": "sqldelight-idea-plugin/src/main/kotlin/app/cash/sqldelight/intellij/intentions/IntroduceTableAliasIntention.kt",
+        "line": 81,
+        "col": 9,
+        "kind": "MemberCall",
+        "name": "setResizable"
+      },
+      {
+        "path": "dialects/hsql/src/main/kotlin/app/cash/sqldelight/dialects/hsql/HsqlTypeResolver.kt",
+        "line": 39,
+        "col": 60,
+        "kind": "TypeRef",
+        "name": "IntermediateType"
+      },
+      {
+        "path": "sqldelight-compiler/src/main/kotlin/app/cash/sqldelight/core/lang/util/TreeUtil.kt",
+        "line": 295,
+        "col": 50,
+        "kind": "SimpleRef",
+        "name": "creators"
+      },
+      {
+        "path": "sqldelight-compiler/src/test/kotlin/app/cash/sqldelight/core/CodegenExcludedColumnsTest.kt",
+        "line": 151,
+        "col": 27,
+        "kind": "SimpleRef",
+        "name": "result"
+      },
+      {
+        "path": "drivers/driver-test/src/commonMain/kotlin/com/squareup/sqldelight/driver/test/QueryTest.kt",
+        "line": 61,
+        "col": 4,
+        "kind": "SimpleRef",
+        "name": "driver"
+      },
+      {
+        "path": "sqldelight-compiler/src/test/kotlin/app/cash/sqldelight/core/queries/InterfaceGeneration.kt",
+        "line": 1264,
+        "col": 34,
+        "kind": "MemberAccess",
+        "name": "compilerOutput"
+      },
+      {
+        "path": "drivers/sqlite-driver/src/main/kotlin/app/cash/sqldelight/driver/jdbc/sqlite/JdbcSqliteDriver.kt",
+        "line": 98,
+        "col": 14,
+        "kind": "TypeRef",
+        "name": "Properties"
+      },
+      {
+        "path": "sqldelight-gradle-plugin/src/grammarkitTest/kotlin/app/cash/sqldelight/GrammarkitDialectIntegrationTests.kt",
+        "line": 18,
+        "col": 3,
+        "kind": "AnnotationRef",
+        "name": "Test"
+      },
+      {
+        "path": "dialects/sqlite-3-25/src/main/kotlin/app/cash/sqldelight/dialects/sqlite_3_25/SqliteTypeResolver.kt",
+        "line": 26,
+        "col": 77,
+        "kind": "MemberCall",
+        "name": "lowercase"
+      },
+      {
+        "path": "dialects/postgresql/src/main/kotlin/app/cash/sqldelight/dialects/postgresql/grammar/mixins/AlterTableAlterColumnMixin.kt",
+        "line": 25,
+        "col": 52,
+        "kind": "SimpleRef",
+        "name": "columnName"
+      },
+      {
+        "path": "sqldelight-compiler/src/main/kotlin/app/cash/sqldelight/core/compiler/TableInterfaceGenerator.kt",
+        "line": 62,
+        "col": 69,
+        "kind": "SimpleRef",
+        "name": "columnType"
+      },
+      {
+        "path": "sqldelight-gradle-plugin/src/main/kotlin/app/cash/sqldelight/gradle/GenerateMigrationOutputTask.kt",
+        "line": 68,
+        "col": 8,
+        "kind": "NamedArg",
+        "name": "sourceFolders"
+      },
+      {
+        "path": "sqldelight-idea-plugin/src/main/kotlin/app/cash/sqldelight/intellij/inspections/suppression/SqlDelightInspectionSuppressor.kt",
+        "line": 22,
+        "col": 61,
+        "kind": "TypeRef",
+        "name": "PsiElement"
+      },
+      {
+        "path": "extensions/androidx-paging3/src/commonTest/kotlin/app/cash/sqldelight/paging3/OffsetQueryPagingSourceTest.kt",
+        "line": 628,
+        "col": 129,
+        "kind": "SimpleRef",
+        "name": "LoadType"
+      },
+      {
+        "path": "extensions/androidx-paging3/src/commonTest/kotlin/androidx/paging/AsyncPagingDataDiffer.kt",
+        "line": 304,
+        "col": 45,
+        "kind": "SimpleRef",
+        "name": "placeholdersToInsert"
+      },
+      {
+        "path": "extensions/coroutines-extensions/src/testableTest/kotlin/app/cash/sqldelight/coroutines/MappingTest.kt",
+        "line": 177,
+        "col": 44,
+        "kind": "TypeRef",
+        "name": "Listener"
+      },
+      {
+        "path": "sqldelight-compiler/src/test/kotlin/app/cash/sqldelight/core/queries/SelectQueryFunctionTest.kt",
+        "line": 560,
+        "col": 75,
+        "kind": "SimpleRef",
+        "name": "query"
+      },
+      {
+        "path": "sqldelight-idea-plugin/src/main/kotlin/app/cash/sqldelight/intellij/SqlDelightFindUsagesHandlerFactory.kt",
+        "line": 38,
+        "col": 23,
+        "kind": "TypeRef",
+        "name": "SqlDelightStmtIdentifier"
+      },
+      {
+        "path": "extensions/androidx-paging3/src/commonTest/kotlin/app/cash/sqldelight/paging3/OffsetQueryPagingSourceTest.kt",
+        "line": 304,
+        "col": 38,
+        "kind": "NamedArg",
+        "name": "key"
+      },
+      {
+        "path": "sqldelight-idea-plugin/src/main/kotlin/app/cash/sqldelight/intellij/intentions/QualifyColumnNameIntention.kt",
+        "line": 64,
+        "col": 9,
+        "kind": "MemberCall",
+        "name": "createPopupChooserBuilder"
+      },
+      {
+        "path": "sqldelight-gradle-plugin/src/test/kotlin/app/cash/sqldelight/integrations/GradleVersionsTest.kt",
+        "line": 86,
+        "col": 15,
+        "kind": "SimpleRef",
+        "name": "result"
+      },
+      {
+        "path": "dialects/mysql/src/main/kotlin/app/cash/sqldelight/dialects/mysql/MySqlMigrationSquasher.kt",
+        "line": 45,
+        "col": 31,
+        "kind": "SimpleRef",
+        "name": "createIndex"
+      },
+      {
+        "path": "dialects/sqlite-3-44/src/main/kotlin/app/cash/sqldelight/dialects/sqlite_3_44/SqliteTypeResolver.kt",
+        "line": 15,
+        "col": 44,
+        "kind": "TypeRef",
+        "name": "IntermediateType"
+      },
+      {
+        "path": "sqldelight-compiler/src/test/kotlin/app/cash/sqldelight/core/queries/MutatorQueryTypeTest.kt",
+        "line": 658,
+        "col": 20,
+        "kind": "Call",
+        "name": "MutatorQueryGenerator"
+      },
+      {
+        "path": "sqldelight-compiler/src/test/kotlin/app/cash/sqldelight/core/CodegenExcludedColumnsTest.kt",
+        "line": 245,
+        "col": 56,
+        "kind": "SimpleRef",
+        "name": "result"
+      },
+      {
+        "path": "sqldelight-compiler/src/main/kotlin/app/cash/sqldelight/core/compiler/SqlDelightCompiler.kt",
+        "line": 83,
+        "col": 18,
+        "kind": "Call",
+        "name": "DatabaseExposerGenerator"
+      },
+      {
+        "path": "sqldelight-compiler/src/test/kotlin/app/cash/sqldelight/core/queries/InterfaceGeneration.kt",
+        "line": 557,
+        "col": 15,
+        "kind": "SimpleRef",
+        "name": "result"
+      },
+      {
+        "path": "drivers/sqlite-driver/src/main/kotlin/app/cash/sqldelight/driver/jdbc/sqlite/JdbcSqliteSchema.kt",
+        "line": 37,
+        "col": 31,
+        "kind": "MemberAccess",
+        "name": "version"
+      },
+      {
+        "path": "sqldelight-compiler/src/test/kotlin/app/cash/sqldelight/core/queries/MutatorQueryFunctionTest.kt",
+        "line": 245,
+        "col": 48,
+        "kind": "MemberCall",
+        "name": "isEqualTo"
+      },
+      {
+        "path": "drivers/jdbc-driver/src/main/kotlin/app/cash/sqldelight/driver/jdbc/JdbcDriver.kt",
+        "line": 290,
+        "col": 46,
+        "kind": "TypeRef",
+        "name": "Int"
+      },
+      {
+        "path": "sqldelight-compiler/src/test/kotlin/app/cash/sqldelight/core/QueriesTypeTest.kt",
+        "line": 1052,
+        "col": 80,
+        "kind": "MemberAccess",
+        "name": "withUnderscores"
+      },
+      {
+        "path": "extensions/androidx-paging3/src/commonTest/kotlin/app/cash/sqldelight/paging3/OffsetQueryPagingSourceTest.kt",
+        "line": 290,
+        "col": 16,
+        "kind": "SimpleRef",
+        "name": "ITEMS_LIST"
+      },
+      {
+        "path": "sqldelight-idea-plugin/src/test/kotlin/app/cash/sqldelight/intellij/SqlDelightParameterInfoHandlerTest.kt",
+        "line": 27,
+        "col": 24,
+        "kind": "MemberCall",
+        "name": "isNotNull"
+      },
+      {
+        "path": "sqldelight-compiler/src/main/kotlin/app/cash/sqldelight/core/compiler/model/NamedQuery.kt",
+        "line": 296,
+        "col": 24,
+        "kind": "MemberAccess",
+        "name": "children"
+      },
+      {
+        "path": "sqldelight-gradle-plugin/src/main/kotlin/app/cash/sqldelight/gradle/VerifyMigrationTask.kt",
+        "line": 132,
+        "col": 41,
+        "kind": "MemberCall",
+        "name": "apply"
+      },
+      {
+        "path": "extensions/rxjava2-extensions/src/test/kotlin/app/cash/sqldelight/rx2/TestDb.kt",
+        "line": 53,
+        "col": 7,
+        "kind": "MemberCall",
+        "name": "close"
+      },
+      {
+        "path": "sqldelight-idea-plugin/src/main/kotlin/app/cash/sqldelight/intellij/gradle/FileIndexMap.kt",
+        "line": 54,
+        "col": 89,
+        "kind": "MemberAccess",
+        "name": "pluginClassLoader"
+      },
+      {
+        "path": "dialects/postgresql/src/main/kotlin/app/cash/sqldelight/dialects/postgresql/PostgreSqlTypeResolver.kt",
+        "line": 240,
+        "col": 49,
+        "kind": "MemberAccess",
+        "name": "TSRANGE"
+      },
+      {
+        "path": "drivers/android-driver/src/main/java/app/cash/sqldelight/driver/android/AndroidSqliteDriver.kt",
+        "line": 132,
+        "col": 37,
+        "kind": "TypeRef",
+        "name": "Transacter"
+      },
+      {
+        "path": "extensions/androidx-paging3/src/commonTest/kotlin/androidx/recyclerview/widget/DiffUtil.kt",
+        "line": 477,
+        "col": 16,
+        "kind": "TypeRef",
+        "name": "Int"
+      },
+      {
+        "path": "drivers/android-driver/src/main/java/app/cash/sqldelight/driver/android/AndroidSqliteDriver.kt",
+        "line": 281,
+        "col": 10,
+        "kind": "SimpleRef",
+        "name": "index"
+      },
+      {
+        "path": "dialects/sqlite-3-38/src/test/kotlin/app/cash/sqldelight/dialects/sqlite_3_38/Sqlite338FixturesTest.kt",
+        "line": 33,
+        "col": 36,
+        "kind": "MemberAccess",
+        "name": "fixtures_sqlite_3_18"
+      },
+      {
+        "path": "sqldelight-compiler/src/test/kotlin/app/cash/sqldelight/core/triggers/TriggerNotificationTest.kt",
+        "line": 516,
+        "col": 16,
+        "kind": "SimpleRef",
+        "name": "TestDialect"
+      },
+      {
+        "path": "sqldelight-compiler/src/test/kotlin/app/cash/sqldelight/core/tables/InterfaceGeneration.kt",
+        "line": 47,
+        "col": 15,
+        "kind": "SimpleRef",
+        "name": "generatedInterface"
+      },
+      {
+        "path": "sqldelight-compiler/src/test/kotlin/app/cash/sqldelight/core/tables/OptimisticLockTest.kt",
+        "line": 13,
+        "col": 7,
+        "kind": "AnnotationRef",
+        "name": "Rule"
+      },
+      {
+        "path": "extensions/rxjava3-extensions/src/test/java/app/cash/sqldelight/rx3/QueryJavaTest.java",
+        "line": 49,
+        "col": 59,
+        "kind": "SimpleRef",
+        "name": "SELECT_EMPLOYEES"
+      },
+      {
+        "path": "sqldelight-compiler/src/test/kotlin/app/cash/sqldelight/core/queries/MutatorQueryTypeTest.kt",
+        "line": 805,
+        "col": 15,
+        "kind": "SimpleRef",
+        "name": "FixtureCompiler"
+      },
+      {
+        "path": "dialects/postgresql/src/main/kotlin/app/cash/sqldelight/dialects/postgresql/grammar/mixins/TableOrSubqueryMixin.kt",
+        "line": 21,
+        "col": 29,
+        "kind": "Call",
+        "name": "ModifiableFileLazy"
+      },
+      {
+        "path": "sqldelight-compiler/src/main/kotlin/app/cash/sqldelight/core/compiler/DatabaseGenerator.kt",
+        "line": 86,
+        "col": 11,
+        "kind": "MemberCall",
+        "name": "addParameter"
+      },
+      {
+        "path": "sqldelight-idea-plugin/src/main/kotlin/app/cash/sqldelight/intellij/SqlDelightCopyPasteProcessor.kt",
+        "line": 106,
+        "col": 19,
+        "kind": "SimpleRef",
+        "name": "editor"
+      },
+      {
+        "path": "sqldelight-compiler/dialect/src/main/kotlin/app/cash/sqldelight/dialect/api/TypeResolver.kt",
+        "line": 36,
+        "col": 56,
+        "kind": "TypeRef",
+        "name": "IntermediateType"
+      },
+      {
+        "path": "sqldelight-gradle-plugin/src/test/kotlin/app/cash/sqldelight/properties/PropertiesFileTest.kt",
+        "line": 15,
+        "col": 22,
+        "kind": "Call",
+        "name": "File"
+      },
+      {
+        "path": "dialects/postgresql/src/main/kotlin/app/cash/sqldelight/dialects/postgresql/grammar/mixins/DropTriggerMixin.kt",
+        "line": 23,
+        "col": 37,
+        "kind": "MemberAccess",
+        "name": "TRIGGER_NAME"
+      },
+      {
+        "path": "sqldelight-idea-plugin/src/test/kotlin/app/cash/sqldelight/intellij/SourceSetsTest.kt",
+        "line": 21,
+        "col": 23,
+        "kind": "MemberAccess",
+        "name": "name"
+      },
+      {
+        "path": "sqldelight-idea-plugin/src/main/kotlin/app/cash/sqldelight/intellij/run/SqlDelightRunVisitor.kt",
+        "line": 21,
+        "col": 4,
+        "kind": "SimpleRef",
+        "name": "holder"
+      },
+      {
+        "path": "runtime/src/commonMain/kotlin/app/cash/sqldelight/logs/LogSqliteDriver.kt",
+        "line": 124,
+        "col": 11,
+        "kind": "TypeRef",
+        "name": "Int"
+      },
+      {
+        "path": "sqldelight-compiler/src/test/kotlin/app/cash/sqldelight/core/triggers/TriggerNotificationTest.kt",
+        "line": 520,
+        "col": 42,
+        "kind": "SimpleRef",
+        "name": "mutator"
+      },
+      {
+        "path": "sqlite-migrations/src/main/kotlin/app/cash/sqlite/migrations/ObjectDifferDatabaseComparator.kt",
+        "line": 74,
+        "col": 22,
+        "kind": "SimpleRef",
+        "name": "base"
+      },
+      {
+        "path": "sqldelight-compiler/src/test/kotlin/app/cash/sqldelight/core/queries/BindableQueryTest.kt",
+        "line": 88,
+        "col": 32,
+        "kind": "MemberCall",
+        "name": "map"
+      },
+      {
+        "path": "drivers/native-driver/src/nativeTest/kotlin/com/squareup/sqldelight/drivers/native/connectionpool/WalConcurrencyTest.kt",
+        "line": 184,
+        "col": 11,
+        "kind": "SimpleRef",
+        "name": "times"
+      },
+      {
+        "path": "drivers/android-driver/src/main/java/app/cash/sqldelight/driver/android/AndroidSqliteDriver.kt",
+        "line": 289,
+        "col": 4,
+        "kind": "SimpleRef",
+        "name": "binds"
+      },
+      {
+        "path": "drivers/native-driver/src/nativeMain/kotlin/app/cash/sqldelight/driver/native/NativeSqlDatabase.kt",
+        "line": 418,
+        "col": 15,
+        "kind": "MemberCall",
+        "name": "close"
+      },
+      {
+        "path": "sqldelight-compiler/dialect/src/main/kotlin/app/cash/sqldelight/dialect/api/PragmaWithResults.kt",
+        "line": 11,
+        "col": 48,
+        "kind": "SimpleRef",
+        "name": "pragmaStmt"
+      },
+      {
+        "path": "sqldelight-idea-plugin/src/main/kotlin/app/cash/sqldelight/intellij/gradle/FileIndexMap.kt",
+        "line": 99,
+        "col": 36,
+        "kind": "SimpleRef",
+        "name": "dialectPath"
+      },
+      {
+        "path": "sqldelight-idea-plugin/src/main/kotlin/app/cash/sqldelight/intellij/GradleSystemListener.kt",
+        "line": 18,
+        "col": 8,
+        "kind": "SimpleRef",
+        "name": "SqlDelightProjectService"
+      },
+      {
+        "path": "sqldelight-compiler/src/test/kotlin/app/cash/sqldelight/core/queries/ExpressionTest.kt",
+        "line": 1367,
+        "col": 65,
+        "kind": "MemberCall",
+        "name": "isEqualTo"
+      },
+      {
+        "path": "sqldelight-compiler/src/test/kotlin/app/cash/sqldelight/core/queries/async/AsyncSelectQueryTypeTest.kt",
+        "line": 188,
+        "col": 36,
+        "kind": "MemberCall",
+        "name": "toString"
+      },
+      {
+        "path": "sqldelight-gradle-plugin/src/main/kotlin/app/cash/sqldelight/core/SqlDelightEnvironment.kt",
+        "line": 202,
+        "col": 19,
+        "kind": "SimpleRef",
+        "name": "columnName"
+      },
+      {
+        "path": "dialects/sqlite-3-38/src/main/kotlin/app/cash/sqldelight/dialects/sqlite_3_38/grammar/mixins/JsonExpressionMixin.kt",
+        "line": 18,
+        "col": 45,
+        "kind": "SimpleRef",
+        "name": "firstChild"
+      },
+      {
+        "path": "sqldelight-compiler/dialect/src/main/kotlin/app/cash/sqldelight/dialect/api/ReturningQueryable.kt",
+        "line": 27,
+        "col": 28,
+        "kind": "MemberCall",
+        "name": "getParentOfType"
+      },
+      {
+        "path": "sqldelight-idea-plugin/src/test/kotlin/app/cash/sqldelight/intellij/rename/SqlStmtIdentifierTests.kt",
+        "line": 77,
+        "col": 14,
+        "kind": "MemberCall",
+        "name": "renameElement"
+      },
+      {
+        "path": "sqldelight-compiler/src/test/kotlin/app/cash/sqldelight/core/util/TreeUtilTest.kt",
+        "line": 70,
+        "col": 23,
+        "kind": "MemberCall",
+        "name": "rawSqlText"
+      },
+      {
+        "path": "sqldelight-idea-plugin/src/test/kotlin/app/cash/sqldelight/intellij/annotations/ClassNameAnnotatorTest.kt",
+        "line": 59,
+        "col": 4,
+        "kind": "SimpleRef",
+        "name": "myFixture"
+      },
+      {
+        "path": "sqldelight-idea-plugin/src/main/kotlin/app/cash/sqldelight/intellij/intentions/IntroduceTableAliasIntention.kt",
+        "line": 59,
+        "col": 8,
+        "kind": "SimpleRef",
+        "name": "it"
+      },
+      {
+        "path": "drivers/driver-test/src/commonMain/kotlin/com/squareup/sqldelight/driver/test/TransacterTest.kt",
+        "line": 168,
+        "col": 15,
+        "kind": "MemberCall",
+        "name": "transaction"
+      },
+      {
+        "path": "sqldelight-idea-plugin/src/main/kotlin/app/cash/sqldelight/intellij/lang/SqlDelightFileViewProviderFactory.kt",
+        "line": 98,
+        "col": 26,
+        "kind": "MemberCall",
+        "name": "set"
+      },
+      {
+        "path": "runtime/src/commonMain/kotlin/app/cash/sqldelight/Query.kt",
+        "line": 84,
+        "col": 51,
+        "kind": "SimpleRef",
+        "name": "fileName"
+      },
+      {
+        "path": "sqldelight-gradle-plugin/src/test/kotlin/app/cash/sqldelight/tests/MigrationTest.kt",
+        "line": 248,
+        "col": 15,
+        "kind": "SimpleRef",
+        "name": "output"
+      },
+      {
+        "path": "sqldelight-idea-plugin/src/main/kotlin/app/cash/sqldelight/intellij/inspections/suppression/SqlDelightSuppressInspectionQuickFix.kt",
+        "line": 33,
+        "col": 21,
+        "kind": "SimpleRef",
+        "name": "newLine"
+      },
+      {
+        "path": "sqldelight-compiler/src/main/kotlin/app/cash/sqldelight/core/compiler/model/NamedQuery.kt",
+        "line": 115,
+        "col": 24,
+        "kind": "MemberCall",
+        "name": "parentAdapter"
+      },
+      {
+        "path": "dialects/mysql/src/main/kotlin/app/cash/sqldelight/dialects/mysql/MySqlMigrationSquasher.kt",
+        "line": 127,
+        "col": 10,
+        "kind": "SimpleRef",
+        "name": "placementClause"
+      },
+      {
+        "path": "extensions/rxjava3-extensions/src/test/kotlin/app/cash/sqldelight/rx3/NeverDisposedTestScheduler.kt",
+        "line": 16,
+        "col": 39,
+        "kind": "Call",
+        "name": "LinkedList"
+      },
+      {
+        "path": "sqldelight-idea-plugin/src/main/kotlin/app/cash/sqldelight/intellij/intentions/CreateViewIntention.kt",
+        "line": 33,
+        "col": 29,
+        "kind": "MemberCall",
+        "name": "parentOfType"
+      },
+      {
+        "path": "sqldelight-compiler/src/test/kotlin/app/cash/sqldelight/core/queries/MutatorQueryFunctionTest.kt",
+        "line": 501,
+        "col": 17,
+        "kind": "SimpleRef",
+        "name": "file"
+      },
+      {
+        "path": "drivers/driver-test/src/commonMain/kotlin/com/squareup/sqldelight/driver/test/QueryTest.kt",
+        "line": 129,
+        "col": 4,
+        "kind": "Call",
+        "name": "assertEquals"
+      },
+      {
+        "path": "sqldelight-compiler/integration-tests/src/test/kotlin/app/cash/sqldelight/core/integration/IntegrationTest.kt",
+        "line": 366,
+        "col": 77,
+        "kind": "SimpleRef",
+        "name": "RIGHT"
+      },
+      {
+        "path": "sqldelight-compiler/dialect/src/main/kotlin/timber/log/Timber.kt",
+        "line": 192,
+        "col": 16,
+        "kind": "MemberCall",
+        "name": "forEach"
+      },
+      {
+        "path": "sqldelight-idea-plugin/src/test/kotlin/app/cash/sqldelight/intellij/SqlDelightProjectTestCase.kt",
+        "line": 63,
+        "col": 228,
+        "kind": "SimpleRef",
+        "name": "tempRoot"
+      },
+      {
+        "path": "drivers/web-worker-driver/src/wasmJsMain/kotlin/app/cash/sqldelight/driver/worker/WasmWorkerResultWithRowCount.kt",
+        "line": 11,
+        "col": 35,
+        "kind": "MemberCall",
+        "name": "get"
+      },
+      {
+        "path": "sqldelight-compiler/src/test/kotlin/app/cash/sqldelight/core/queries/ExpressionTest.kt",
+        "line": 1074,
+        "col": 24,
+        "kind": "SimpleRef",
+        "name": "MYSQL"
+      },
+      {
+        "path": "sqldelight-compiler/src/test/kotlin/app/cash/sqldelight/core/queries/MutatorQueryFunctionTest.kt",
+        "line": 24,
+        "col": 31,
+        "kind": "MemberCall",
+        "name": "parseSql"
+      },
+      {
+        "path": "dialects/hsql/src/main/kotlin/app/cash/sqldelight/dialects/hsql/HsqlTypeResolver.kt",
+        "line": 29,
+        "col": 38,
+        "kind": "Call",
+        "name": "IntermediateType"
+      },
+      {
+        "path": "sqldelight-compiler/src/main/kotlin/app/cash/sqldelight/core/lang/MigrationFile.kt",
+        "line": 35,
+        "col": 23,
+        "kind": "Call",
+        "name": "lazy"
+      },
+      {
+        "path": "sqldelight-compiler/src/test/kotlin/app/cash/sqldelight/core/BindArgsTest.kt",
+        "line": 94,
+        "col": 26,
+        "kind": "MemberCall",
+        "name": "isEqualTo"
+      },
+      {
+        "path": "sqldelight-compiler/src/test/kotlin/app/cash/sqldelight/core/queries/SelectQueryFunctionTest.kt",
+        "line": 1363,
+        "col": 25,
+        "kind": "MemberCall",
+        "name": "defaultResultTypeFunction"
+      },
+      {
+        "path": "sqldelight-gradle-plugin/src/main/kotlin/app/cash/sqldelight/gradle/SqlDelightDatabase.kt",
+        "line": 282,
+        "col": 21,
+        "kind": "MemberCall",
+        "name": "set"
+      },
+      {
+        "path": "sqldelight-gradle-plugin/src/main/kotlin/app/cash/sqldelight/gradle/VerifyMigrationTask.kt",
+        "line": 103,
+        "col": 44,
+        "kind": "MemberCall",
+        "name": "get"
+      },
+      {
+        "path": "sqldelight-gradle-plugin/src/test/kotlin/app/cash/sqldelight/properties/MultiModuleTests.kt",
+        "line": 153,
+        "col": 17,
+        "kind": "SimpleRef",
+        "name": "fixtureRoot"
+      },
+      {
+        "path": "sqldelight-idea-plugin/src/main/kotlin/app/cash/sqldelight/intellij/SqlDelightFindUsagesHandlerFactory.kt",
+        "line": 62,
+        "col": 43,
+        "kind": "SimpleRef",
+        "name": "it"
+      },
+      {
+        "path": "sqldelight-compiler/src/test/kotlin/app/cash/sqldelight/core/queries/SelectQueryTypeTest.kt",
+        "line": 182,
+        "col": 16,
+        "kind": "SimpleRef",
+        "name": "file"
+      },
+      {
+        "path": "sqldelight-compiler/src/main/kotlin/app/cash/sqldelight/core/lang/IntermediateType.kt",
+        "line": 31,
+        "col": 2,
+        "kind": "SimpleRef",
+        "name": "Collection"
+      },
+      {
+        "path": "sqldelight-compiler/src/test/kotlin/app/cash/sqldelight/core/tables/InterfaceGeneration.kt",
+        "line": 177,
+        "col": 33,
+        "kind": "MemberCall",
+        "name": "parseSql"
+      },
+      {
+        "path": "sqldelight-gradle-plugin/src/instrumentationTest/kotlin/app/cash/sqldelight/integrations/IntegrationTest.kt",
+        "line": 143,
+        "col": 3,
+        "kind": "AnnotationRef",
+        "name": "Test"
+      },
+      {
+        "path": "extensions/androidx-paging3/src/commonTest/kotlin/androidx/paging/PlaceholderPaddedListDiffHelper.kt",
+        "line": 262,
+        "col": 19,
+        "kind": "MemberCall",
+        "name": "onChanged"
+      },
+      {
+        "path": "drivers/web-worker-driver/src/commonMain/kotlin/app/cash/sqldelight/driver/worker/WebWorkerDriver.kt",
+        "line": 58,
+        "col": 17,
+        "kind": "TypeRef",
+        "name": "Long"
+      },
+      {
+        "path": "dialects/postgresql/src/main/kotlin/app/cash/sqldelight/dialects/postgresql/grammar/mixins/CopyMixin.kt",
+        "line": 14,
+        "col": 43,
+        "kind": "MemberAccess",
+        "name": "name"
+      },
+      {
+        "path": "sqldelight-compiler/src/test/kotlin/app/cash/sqldelight/core/CodegenExcludedColumnsTest.kt",
+        "line": 13,
+        "col": 7,
+        "kind": "AnnotationRef",
+        "name": "Rule"
+      },
+      {
+        "path": "extensions/androidx-paging3/src/nativeTest/kotlin/app/cash/sqldelight/paging3/ProvideDbDriver.kt",
+        "line": 28,
+        "col": 14,
+        "kind": "TypeRef",
+        "name": "SqlDriver"
+      },
+      {
+        "path": "extensions/coroutines-extensions/src/testableTest/kotlin/app/cash/sqldelight/coroutines/TestDb.kt",
+        "line": 73,
+        "col": 66,
+        "kind": "MemberCall",
+        "name": "await"
+      },
+      {
+        "path": "sqldelight-gradle-plugin/src/test/kotlin/app/cash/sqldelight/tests/GenerateSchemaTest.kt",
+        "line": 67,
+        "col": 26,
+        "kind": "SimpleRef",
+        "name": "fixtureRoot"
+      },
+      {
+        "path": "sqldelight-compiler/src/test/kotlin/app/cash/sqldelight/core/util/TreeUtilTest.kt",
+        "line": 184,
+        "col": 11,
+        "kind": "SimpleRef",
+        "name": "file"
+      },
+      {
+        "path": "sqldelight-compiler/src/main/kotlin/app/cash/sqldelight/core/compiler/QueryGenerator.kt",
+        "line": 201,
+        "col": 87,
+        "kind": "NamedArg",
+        "name": "index"
+      },
+      {
+        "path": "sqldelight-gradle-plugin/src/test/kotlin/app/cash/sqldelight/integrations/GradleVersionsTest.kt",
+        "line": 52,
+        "col": 8,
+        "kind": "NamedArg",
+        "name": "enableIsolatedProject"
+      },
+      {
+        "path": "sqldelight-compiler/src/test/kotlin/app/cash/sqldelight/core/QueriesTypeTest.kt",
+        "line": 429,
+        "col": 50,
+        "kind": "SimpleRef",
+        "name": "database"
+      },
+      {
+        "path": "drivers/r2dbc-driver/src/main/kotlin/app/cash/sqldelight/driver/r2dbc/R2dbcDriver.kt",
+        "line": 286,
+        "col": 14,
+        "kind": "SimpleRef",
+        "name": "subscription"
+      },
+      {
+        "path": "sqldelight-idea-plugin/src/main/kotlin/app/cash/sqldelight/intellij/inspections/MixedNamedAndPositionalParamsInspection.kt",
+        "line": 35,
+        "col": 40,
+        "kind": "MemberAccess",
+        "name": "bindParameter"
+      },
+      {
+        "path": "drivers/jdbc-driver/src/main/kotlin/app/cash/sqldelight/driver/jdbc/JdbcDriver.kt",
+        "line": 19,
+        "col": 1,
+        "kind": "AnnotationRef",
+        "name": "JvmName"
+      },
+      {
+        "path": "extensions/androidx-paging3/src/commonTest/kotlin/app/cash/sqldelight/paging3/KeyedQueryPagingSourceTest.kt",
+        "line": 83,
+        "col": 34,
+        "kind": "MemberCall",
+        "name": "chunked"
+      },
+      {
+        "path": "drivers/native-driver/src/nativeTest/kotlin/com/squareup/sqldelight/drivers/native/NativeDriverConcurrencyTest.kt",
+        "line": 73,
+        "col": 40,
+        "kind": "MemberCall",
+        "name": "start"
+      },
+      {
+        "path": "dialects/mysql/src/main/kotlin/app/cash/sqldelight/dialects/mysql/ide/MySqlConnectionDialog.kt",
+        "line": 51,
+        "col": 8,
+        "kind": "Call",
+        "name": "textField"
+      },
+      {
+        "path": "sqldelight-gradle-plugin/src/test/kotlin/app/cash/sqldelight/tests/MigrationTest.kt",
+        "line": 209,
+        "col": 7,
+        "kind": "MemberCall",
+        "name": "withArguments"
+      },
+      {
+        "path": "sqldelight-compiler/src/test/kotlin/app/cash/sqldelight/core/QueryWrapperTest.kt",
+        "line": 957,
+        "col": 27,
+        "kind": "SimpleRef",
+        "name": "result"
+      },
+      {
+        "path": "extensions/rxjava3-extensions/src/main/kotlin/app/cash/sqldelight/rx3/RxJavaExtensions.kt",
+        "line": 59,
+        "col": 9,
+        "kind": "TypeRef",
+        "name": "Any"
+      },
+      {
+        "path": "sqldelight-compiler/src/test/kotlin/app/cash/sqldelight/core/BindArgsTest.kt",
+        "line": 227,
+        "col": 10,
+        "kind": "Call",
+        "name": "assertThat"
+      },
+      {
+        "path": "drivers/web-worker-driver/src/jsMain/kotlin/app/cash/sqldelight/driver/worker/api/JsWorkerRequest.kt",
+        "line": 32,
+        "col": 9,
+        "kind": "SimpleRef",
+        "name": "request"
+      },
+      {
+        "path": "sqldelight-gradle-plugin/src/main/kotlin/app/cash/sqldelight/gradle/SqlDelightPlugin.kt",
+        "line": 144,
+        "col": 12,
+        "kind": "MemberAccess",
+        "name": "pluginManager"
+      },
+      {
+        "path": "sqldelight-compiler/src/test/kotlin/app/cash/sqldelight/core/triggers/TriggerNotificationTest.kt",
+        "line": 227,
+        "col": 47,
+        "kind": "MemberAccess",
+        "name": "id"
+      },
+      {
+        "path": "drivers/web-worker-driver/src/commonMain/kotlin/app/cash/sqldelight/driver/worker/WebWorkerDriver.kt",
+        "line": 44,
+        "col": 31,
+        "kind": "MemberAccess",
+        "name": "exec"
+      },
+      {
+        "path": "sqldelight-compiler/src/test/kotlin/app/cash/sqldelight/core/queries/SelectQueryTypeTest.kt",
+        "line": 2000,
+        "col": 34,
+        "kind": "MemberCall",
+        "name": "first"
+      },
+      {
+        "path": "sqldelight-gradle-plugin/src/main/kotlin/app/cash/sqldelight/core/SqlDelightEnvironment.kt",
+        "line": 522,
+        "col": 33,
+        "kind": "MemberCall",
+        "name": "relativePathUnder"
+      },
+      {
+        "path": "extensions/rxjava2-extensions/src/test/java/app/cash/sqldelight/rx2/QueryJavaTest.java",
+        "line": 21,
+        "col": 10,
+        "kind": "TypeRef",
+        "name": "Employee"
+      },
+      {
+        "path": "sqldelight-compiler/src/main/kotlin/app/cash/sqldelight/core/compiler/model/BindableQuery.kt",
+        "line": 99,
+        "col": 60,
+        "kind": "MemberAccess",
+        "name": "text"
+      },
+      {
+        "path": "sqldelight-gradle-plugin/src/test/kotlin/app/cash/sqldelight/TemporaryFixture.kt",
+        "line": 50,
+        "col": 7,
+        "kind": "MemberCall",
+        "name": "withCommonConfiguration"
+      },
+      {
+        "path": "drivers/web-worker-driver/src/wasmJsMain/kotlin/app/cash/sqldelight/driver/worker/expected/WorkerSqlCursor.kt",
+        "line": 12,
+        "col": 30,
+        "kind": "TypeRef",
+        "name": "JsArray"
+      },
+      {
+        "path": "sqldelight-idea-plugin/src/test/kotlin/app/cash/sqldelight/intellij/SqlDelightColumnRenameProcessorTest.kt",
+        "line": 16,
+        "col": 4,
+        "kind": "SimpleRef",
+        "name": "myFixture"
+      },
+      {
+        "path": "sqldelight-compiler/src/test/kotlin/app/cash/sqldelight/core/queries/ExpressionTest.kt",
+        "line": 591,
+        "col": 41,
+        "kind": "SimpleRef",
+        "name": "it"
+      },
+      {
+        "path": "sqldelight-idea-plugin/src/main/kotlin/app/cash/sqldelight/intellij/run/window/ConnectionListPanel.kt",
+        "line": 131,
+        "col": 33,
+        "kind": "MemberCall",
+        "name": "getKeys"
+      },
+      {
+        "path": "dialects/mysql/src/main/kotlin/app/cash/sqldelight/dialects/mysql/grammar/mixins/AlterTableModifyColumnMixin.kt",
+        "line": 41,
+        "col": 20,
+        "kind": "MemberAccess",
+        "name": "element"
+      },
+      {
+        "path": "sqldelight-gradle-plugin/src/test/kotlin/app/cash/sqldelight/tests/PluginTest.kt",
+        "line": 93,
+        "col": 30,
+        "kind": "MemberCall",
+        "name": "create"
+      },
+      {
+        "path": "sqldelight-idea-plugin/src/main/kotlin/app/cash/sqldelight/intellij/lang/SqlDelightHighlighter.kt",
+        "line": 222,
+        "col": 29,
+        "kind": "SimpleRef",
+        "name": "SQLITE_OPERATOR"
+      },
+      {
+        "path": "sqldelight-compiler/src/main/kotlin/app/cash/sqldelight/core/lang/util/TreeUtil.kt",
+        "line": 290,
+        "col": 23,
+        "kind": "MemberAccess",
+        "name": "extensionStmt"
+      },
+      {
+        "path": "sqldelight-gradle-plugin/src/main/kotlin/app/cash/sqldelight/gradle/kotlin/SourceRoots.kt",
+        "line": 119,
+        "col": 20,
+        "kind": "MemberAccess",
+        "name": "sources"
+      },
+      {
+        "path": "drivers/native-driver/src/nativeTest/kotlin/com/squareup/sqldelight/drivers/native/connectionpool/BaseConcurrencyTest.kt",
+        "line": 44,
+        "col": 29,
+        "kind": "MemberCall",
+        "name": "requestTermination"
+      },
+      {
+        "path": "sqldelight-compiler/src/main/kotlin/app/cash/sqldelight/core/lang/util/ExprUtil.kt",
+        "line": 164,
+        "col": 12,
+        "kind": "MemberAccess",
+        "name": "pragmaStmt"
+      },
+      {
+        "path": "sqldelight-compiler/src/test/kotlin/app/cash/sqldelight/core/queries/ExpressionTest.kt",
+        "line": 401,
+        "col": 6,
+        "kind": "SimpleRef",
+        "name": "String"
+      },
+      {
+        "path": "dialects/postgresql/src/main/kotlin/app/cash/sqldelight/dialects/postgresql/grammar/mixins/CreateIndexMixin.kt",
+        "line": 40,
+        "col": 65,
+        "kind": "SimpleRef",
+        "name": "annotationHolder"
+      },
+      {
+        "path": "sqldelight-compiler/src/main/kotlin/app/cash/sqldelight/core/compiler/model/BindableQuery.kt",
+        "line": 195,
+        "col": 32,
+        "kind": "MemberAccess",
+        "name": "name"
+      },
+      {
+        "path": "sqldelight-compiler/src/main/kotlin/app/cash/sqldelight/core/lang/util/TreeUtil.kt",
+        "line": 362,
+        "col": 28,
+        "kind": "Call",
+        "name": "nameSelector"
+      },
+      {
+        "path": "extensions/rxjava3-extensions/src/test/kotlin/app/cash/sqldelight/rx3/QueryTest.kt",
+        "line": 107,
+        "col": 31,
+        "kind": "MemberCall",
+        "name": "trampoline"
+      },
+      {
+        "path": "sqldelight-compiler/src/test/kotlin/app/cash/sqldelight/core/TestDialect.kt",
+        "line": 11,
+        "col": 34,
+        "kind": "MemberAccess",
+        "name": "dialects"
+      },
+      {
+        "path": "sqldelight-compiler/src/main/kotlin/app/cash/sqldelight/core/lang/IntermediateType.kt",
+        "line": 118,
+        "col": 42,
+        "kind": "SimpleRef",
+        "name": "Queryable"
+      },
+      {
+        "path": "sqldelight-compiler/src/test/kotlin/app/cash/sqldelight/core/QueriesTypeTest.kt",
+        "line": 335,
+        "col": 3,
+        "kind": "AnnotationRef",
+        "name": "Test"
+      },
+      {
+        "path": "dialects/postgresql/src/main/kotlin/app/cash/sqldelight/dialects/postgresql/PostgreSqlTypeResolver.kt",
+        "line": 77,
+        "col": 69,
+        "kind": "MemberCall",
+        "name": "any"
+      },
+      {
+        "path": "drivers/jdbc-driver/src/main/kotlin/app/cash/sqldelight/driver/jdbc/JdbcDriver.kt",
+        "line": 272,
+        "col": 6,
+        "kind": "SimpleRef",
+        "name": "preparedStatement"
+      },
+      {
+        "path": "sqldelight-compiler/src/main/kotlin/app/cash/sqldelight/core/SqlDelightProjectService.kt",
+        "line": 29,
+        "col": 26,
+        "kind": "TypeRef",
+        "name": "SqlDelightDialect"
+      },
+      {
+        "path": "sqldelight-gradle-plugin/src/test/kotlin/app/cash/sqldelight/integrations/IntegrationTest.kt",
+        "line": 119,
+        "col": 31,
+        "kind": "SimpleRef",
+        "name": "clonedRoot"
+      },
+      {
+        "path": "sqldelight-gradle-plugin/src/main/kotlin/app/cash/sqldelight/gradle/SqlDelightDatabase.kt",
+        "line": 356,
+        "col": 8,
+        "kind": "NamedArg",
+        "name": "options"
+      },
+      {
+        "path": "sqldelight-gradle-plugin/src/test/kotlin/app/cash/sqldelight/tests/CompilationUnitTests.kt",
+        "line": 39,
+        "col": 8,
+        "kind": "Call",
+        "name": "assertThat"
+      },
+      {
+        "path": "sqldelight-compiler/src/test/kotlin/app/cash/sqldelight/core/BindArgsTest.kt",
+        "line": 537,
+        "col": 57,
+        "kind": "MemberCall",
+        "name": "asClassName"
+      },
+      {
+        "path": "sqldelight-compiler/src/main/kotlin/app/cash/sqldelight/core/lang/SqlDelightQueriesFile.kt",
+        "line": 63,
+        "col": 72,
+        "kind": "MemberAccess",
+        "name": "updateStmtLimited"
+      },
+      {
+        "path": "sqldelight-idea-plugin/src/main/kotlin/app/cash/sqldelight/intellij/lang/SqlDelightFoldingBuilder.kt",
+        "line": 64,
+        "col": 39,
+        "kind": "MemberCall",
+        "name": "prevSiblingOfType"
+      },
+      {
+        "path": "sqldelight-idea-plugin/src/main/kotlin/app/cash/sqldelight/intellij/lang/SqlDelightFileViewProviderFactory.kt",
+        "line": 169,
+        "col": 20,
+        "kind": "MemberCall",
+        "name": "copy"
+      },
+      {
+        "path": "dialects/postgresql/src/main/kotlin/app/cash/sqldelight/dialects/postgresql/PostgreSqlTypeResolver.kt",
+        "line": 91,
+        "col": 34,
+        "kind": "SimpleRef",
+        "name": "PostgreSqlType"
+      },
+      {
+        "path": "sqldelight-idea-plugin/src/main/kotlin/app/cash/sqldelight/intellij/run/ArgumentsInputDialogImpl.kt",
+        "line": 33,
+        "col": 17,
+        "kind": "MemberCall",
+        "name": "forEach"
+      },
+      {
+        "path": "sqldelight-compiler/src/main/kotlin/app/cash/sqldelight/core/compiler/SelectQueryGenerator.kt",
+        "line": 55,
+        "col": 21,
+        "kind": "TypeRef",
+        "name": "NamedQuery"
+      },
+      {
+        "path": "sqldelight-idea-plugin/src/main/kotlin/app/cash/sqldelight/intellij/intentions/QualifyColumnNameIntention.kt",
+        "line": 48,
+        "col": 26,
+        "kind": "MemberAccess",
+        "name": "document"
+      },
+      {
+        "path": "sqldelight-gradle-plugin/src/test/kotlin/app/cash/sqldelight/properties/MultiModuleTests.kt",
+        "line": 463,
+        "col": 8,
+        "kind": "NamedArg",
+        "name": "outputDirectoryFile"
+      },
+      {
+        "path": "extensions/coroutines-extensions/src/testableTest/kotlin/app/cash/sqldelight/coroutines/QueryAsFlowTest.kt",
+        "line": 59,
+        "col": 10,
+        "kind": "Call",
+        "name": "hasRow"
+      },
+      {
+        "path": "sqldelight-idea-plugin/src/test/kotlin/app/cash/sqldelight/intellij/SqlDelightProjectTestCase.kt",
+        "line": 71,
+        "col": 6,
+        "kind": "NamedArg",
+        "name": "dependencies"
+      },
+      {
+        "path": "sqldelight-compiler/src/test/kotlin/app/cash/sqldelight/core/queries/ExpressionTest.kt",
+        "line": 1011,
+        "col": 6,
+        "kind": "SimpleRef",
+        "name": "ByteArray"
+      },
+      {
+        "path": "dialects/sqlite-3-18/src/main/kotlin/app/cash/sqldelight/dialects/sqlite_3_18/SqliteMigrationStrategy.kt",
+        "line": 34,
+        "col": 13,
+        "kind": "TypeRef",
+        "name": "String"
+      },
+      {
+        "path": "sqldelight-compiler/src/main/kotlin/app/cash/sqldelight/core/lang/util/Arguments.kt",
+        "line": 139,
+        "col": 61,
+        "kind": "SimpleRef",
+        "name": "it"
+      },
+      {
+        "path": "sqldelight-idea-plugin/src/main/kotlin/app/cash/sqldelight/intellij/inspections/suppression/SqlDelightInspectionSuppressor.kt",
+        "line": 40,
+        "col": 8,
+        "kind": "SimpleRef",
+        "name": "element"
+      },
+      {
+        "path": "extensions/rxjava3-extensions/src/test/kotlin/app/cash/sqldelight/rx3/TestDb.kt",
+        "line": 123,
+        "col": 44,
+        "kind": "MemberAccess",
+        "name": "ID"
+      },
+      {
+        "path": "drivers/jdbc-driver/src/main/kotlin/app/cash/sqldelight/driver/jdbc/JdbcDriver.kt",
+        "line": 240,
+        "col": 32,
+        "kind": "SimpleRef",
+        "name": "index"
+      },
+      {
+        "path": "drivers/web-worker-driver/src/commonTest/kotlin/app/cash/sqldelight/drivers/worker/WebWorkerDriverTest.kt",
+        "line": 275,
+        "col": 3,
+        "kind": "AnnotationRef",
+        "name": "Test"
+      },
+      {
+        "path": "extensions/rxjava3-extensions/src/test/kotlin/app/cash/sqldelight/rx3/QueryObservableTest.kt",
+        "line": 21,
+        "col": 48,
+        "kind": "MemberCall",
+        "name": "mapToList"
+      },
+      {
+        "path": "sqldelight-compiler/src/main/kotlin/app/cash/sqldelight/core/compiler/integration/TableIntegration.kt",
+        "line": 35,
+        "col": 78,
+        "kind": "MemberCall",
+        "name": "isExcludedFromCodegen"
+      },
+      {
+        "path": "sqldelight-idea-plugin/src/main/kotlin/app/cash/sqldelight/intellij/SqlDelightFindUsagesHandlerFactory.kt",
+        "line": 74,
+        "col": 15,
+        "kind": "TypeRef",
+        "name": "Processor"
+      },
+      {
+        "path": "dialects/sqlite-3-18/src/main/kotlin/app/cash/sqldelight/dialects/sqlite_3_18/SqliteTypeResolver.kt",
+        "line": 45,
+        "col": 40,
+        "kind": "MemberCall",
+        "name": "asNullable"
+      },
+      {
+        "path": "dialects/postgresql/src/main/kotlin/app/cash/sqldelight/dialects/postgresql/grammar/mixins/CreateIndexMixin.kt",
+        "line": 45,
+        "col": 73,
+        "kind": "SimpleRef",
+        "name": "annotationHolder"
+      },
+      {
+        "path": "extensions/androidx-paging3/src/commonTest/kotlin/androidx/paging/PlaceholderPaddedListDiffHelper.kt",
+        "line": 246,
+        "col": 10,
+        "kind": "SimpleRef",
+        "name": "unchangedPlaceholdersStartPos"
+      },
+      {
+        "path": "extensions/rxjava3-extensions/src/test/kotlin/app/cash/sqldelight/rx3/QueryObservableTest.kt",
+        "line": 46,
+        "col": 41,
+        "kind": "TypeRef",
+        "name": "Listener"
+      },
+      {
+        "path": "sqldelight-compiler/src/test/kotlin/app/cash/sqldelight/core/queries/SelectQueryTypeTest.kt",
+        "line": 1761,
+        "col": 15,
+        "kind": "SimpleRef",
+        "name": "generator"
+      },
+      {
+        "path": "drivers/web-worker-driver/src/commonMain/kotlin/app/cash/sqldelight/driver/worker/WebWorkerDriver.kt",
+        "line": 49,
+        "col": 31,
+        "kind": "Call",
+        "name": "WorkerSqlCursor"
+      },
+      {
+        "path": "drivers/web-worker-driver/src/wasmJsMain/kotlin/app/cash/sqldelight/driver/worker/WasmWorkerResultWithRowCount.kt",
+        "line": 11,
+        "col": 51,
+        "kind": "MemberCall",
+        "name": "unsafeCast"
+      },
+      {
+        "path": "sqldelight-gradle-plugin/src/test/kotlin/app/cash/sqldelight/integrations/IntegrationTest.kt",
+        "line": 46,
+        "col": 7,
+        "kind": "MemberCall",
+        "name": "withArguments"
+      },
+      {
+        "path": "drivers/web-worker-driver/src/wasmJsMain/kotlin/app/cash/sqldelight/driver/worker/WorkerWrapper.kt",
+        "line": 53,
+        "col": 8,
+        "kind": "SimpleRef",
+        "name": "continuation"
+      },
+      {
+        "path": "dialects/postgresql/src/main/kotlin/app/cash/sqldelight/dialects/postgresql/PostgreSqlTypeResolver.kt",
+        "line": 390,
+        "col": 42,
+        "kind": "MemberAccess",
+        "name": "JSON"
+      },
+      {
+        "path": "sqldelight-compiler/src/main/kotlin/app/cash/sqldelight/core/compiler/integration/TableIntegration.kt",
+        "line": 35,
+        "col": 38,
+        "kind": "MemberAccess",
+        "name": "columnDefList"
+      },
+      {
+        "path": "sqldelight-idea-plugin/src/main/kotlin/app/cash/sqldelight/intellij/ProjectService.kt",
+        "line": 186,
+        "col": 29,
+        "kind": "SimpleRef",
+        "name": "dialect"
+      },
+      {
+        "path": "dialects/postgresql/src/main/kotlin/app/cash/sqldelight/dialects/postgresql/ide/PostgresConnectionManager.kt",
+        "line": 27,
+        "col": 32,
+        "kind": "MemberAccess",
+        "name": "password"
+      },
+      {
+        "path": "sqldelight-compiler/src/test/kotlin/app/cash/sqldelight/core/queries/MutatorQueryTypeTest.kt",
+        "line": 899,
+        "col": 4,
+        "kind": "Call",
+        "name": "assertThat"
+      },
+      {
+        "path": "extensions/coroutines-extensions/src/testableTest/kotlin/app/cash/sqldelight/coroutines/MappingTest.kt",
+        "line": 214,
+        "col": 7,
+        "kind": "MemberCall",
+        "name": "mapToOneOrNull"
+      },
+      {
+        "path": "sqldelight-compiler/src/test/kotlin/app/cash/sqldelight/core/queries/async/AsyncSelectQueryTypeTest.kt",
+        "line": 186,
+        "col": 20,
+        "kind": "Call",
+        "name": "ExecuteQueryGenerator"
+      },
+      {
+        "path": "sqldelight-compiler/src/main/kotlin/app/cash/sqldelight/core/lang/util/ExprUtil.kt",
+        "line": 150,
+        "col": 4,
+        "kind": "Call",
+        "name": "with"
+      },
+      {
+        "path": "sqldelight-idea-plugin/src/main/kotlin/app/cash/sqldelight/intellij/SqlDelightGotoDeclarationHandler.kt",
+        "line": 77,
+        "col": 4,
+        "kind": "SimpleRef",
+        "name": "fileIndex"
+      },
+      {
+        "path": "sqldelight-compiler/src/main/kotlin/app/cash/sqldelight/core/lang/MigrationParserDefinition.kt",
+        "line": 26,
+        "col": 58,
+        "kind": "MemberAccess",
+        "name": "stubVersion"
+      },
+      {
+        "path": "sqldelight-compiler/src/test/kotlin/app/cash/sqldelight/core/queries/ExpressionTest.kt",
+        "line": 1214,
+        "col": 3,
+        "kind": "AnnotationRef",
+        "name": "Test"
+      },
+      {
+        "path": "sqldelight-compiler/src/test/kotlin/app/cash/sqldelight/core/queries/SelectQueryFunctionTest.kt",
+        "line": 899,
+        "col": 15,
+        "kind": "SimpleRef",
+        "name": "generator"
+      },
+      {
+        "path": "sqldelight-compiler/src/main/kotlin/app/cash/sqldelight/core/lang/util/TreeUtil.kt",
+        "line": 318,
+        "col": 26,
+        "kind": "Call",
+        "name": "body"
+      },
+      {
+        "path": "dialects/mysql/src/main/kotlin/app/cash/sqldelight/dialects/mysql/MySqlMigrationSquasher.kt",
+        "line": 92,
+        "col": 65,
+        "kind": "MemberAccess",
+        "name": "placementClause"
+      },
+      {
+        "path": "dialects/sqlite-3-18/src/main/kotlin/app/cash/sqldelight/dialects/sqlite_3_18/SqliteMigrationStrategy.kt",
+        "line": 44,
+        "col": 39,
+        "kind": "MemberCall",
+        "name": "isWhitespace"
+      },
+      {
+        "path": "sqldelight-compiler/src/test/kotlin/app/cash/sqldelight/core/queries/InterfaceGeneration.kt",
+        "line": 1560,
+        "col": 67,
+        "kind": "MemberAccess",
+        "name": "outputDirectory"
+      },
+      {
+        "path": "extensions/androidx-paging3/src/commonTest/kotlin/androidx/paging/PlaceholderPaddedListDiffHelper.kt",
+        "line": 320,
+        "col": 17,
+        "kind": "MemberCall",
+        "name": "onInserted"
+      },
+      {
+        "path": "drivers/native-driver/src/nativeMain/kotlin/app/cash/sqldelight/driver/native/NativeSqlDatabase.kt",
+        "line": 276,
+        "col": 50,
+        "kind": "Call",
+        "name": "error"
+      },
+      {
+        "path": "sqldelight-compiler/src/test/kotlin/app/cash/sqldelight/core/queries/SelectQueryFunctionTest.kt",
+        "line": 501,
+        "col": 15,
+        "kind": "SimpleRef",
+        "name": "FixtureCompiler"
+      },
+      {
+        "path": "sqldelight-gradle-plugin/src/test/kotlin/app/cash/sqldelight/properties/MultiModuleTests.kt",
+        "line": 461,
+        "col": 10,
+        "kind": "Call",
+        "name": "SqlDelightSourceFolderImpl"
+      },
+      {
+        "path": "sqldelight-gradle-plugin/src/test/kotlin/app/cash/sqldelight/tests/TaskDependenciesTest.kt",
+        "line": 21,
+        "col": 69,
+        "kind": "MemberAccess",
+        "name": "outcome"
+      },
+      {
+        "path": "extensions/androidx-paging3/src/commonTest/kotlin/app/cash/sqldelight/paging3/OffsetQueryPagingSourceTest.kt",
+        "line": 194,
+        "col": 4,
+        "kind": "Call",
+        "name": "assertContentEquals"
+      },
+      {
+        "path": "sqldelight-compiler/src/test/kotlin/app/cash/sqldelight/core/BindArgsTest.kt",
+        "line": 283,
+        "col": 52,
+        "kind": "MemberCall",
+        "name": "argumentType"
+      },
+      {
+        "path": "sqldelight-idea-plugin/src/main/kotlin/app/cash/sqldelight/intellij/lang/SqlDelightStructureViewFactory.kt",
+        "line": 106,
+        "col": 50,
+        "kind": "SimpleRef",
+        "name": "createVirtualTableStmt"
+      },
+      {
+        "path": "sqldelight-compiler/src/main/kotlin/app/cash/sqldelight/core/compiler/QueriesTypeGenerator.kt",
+        "line": 38,
+        "col": 22,
+        "kind": "SimpleRef",
+        "name": "generateAsync"
+      },
+      {
+        "path": "drivers/android-driver/src/test/java/com/squareup/sqldelight/android/AndroidDriverTest.kt",
+        "line": 87,
+        "col": 4,
+        "kind": "Call",
+        "name": "assertSame"
+      },
+      {
+        "path": "sqldelight-compiler/src/main/kotlin/app/cash/sqldelight/core/compiler/TableInterfaceGenerator.kt",
+        "line": 54,
+        "col": 22,
+        "kind": "SimpleRef",
+        "name": "FunSpec"
+      },
+      {
+        "path": "dialects/postgresql/src/main/kotlin/app/cash/sqldelight/dialects/postgresql/PostgreSqlMigrationSquasher.kt",
+        "line": 28,
+        "col": 72,
+        "kind": "SimpleRef",
+        "name": "createTable"
+      },
+      {
+        "path": "sqldelight-idea-plugin/src/test/kotlin/app/cash/sqldelight/intellij/gotodeclaration/GoToDeclarationTest.kt",
+        "line": 89,
+        "col": 13,
+        "kind": "SimpleRef",
+        "name": "it"
+      },
+      {
+        "path": "sqldelight-idea-plugin/src/test/kotlin/app/cash/sqldelight/intellij/lang/SqlDelightCommenterTest.kt",
+        "line": 38,
+        "col": 14,
+        "kind": "MemberCall",
+        "name": "configureByText"
+      },
+      {
+        "path": "sqldelight-gradle-plugin/src/main/kotlin/app/cash/sqldelight/gradle/SqlDelightPlugin.kt",
+        "line": 77,
+        "col": 35,
+        "kind": "NamedArg",
+        "name": "afterAndroid"
+      },
+      {
+        "path": "dialects/mysql/src/main/kotlin/app/cash/sqldelight/dialects/mysql/MySqlTypeResolver.kt",
+        "line": 211,
+        "col": 8,
+        "kind": "SimpleRef",
+        "name": "dateDataType"
+      },
+      {
+        "path": "extensions/coroutines-extensions/src/commonMain/kotlin/app/cash/sqldelight/coroutines/FlowExtensions.kt",
+        "line": 50,
+        "col": 4,
+        "kind": "Call",
+        "name": "removeListener"
+      },
+      {
+        "path": "sqldelight-idea-plugin/src/main/kotlin/app/cash/sqldelight/intellij/SqlDelightDirectoryCompletionContributor.kt",
+        "line": 44,
+        "col": 52,
+        "kind": "MemberAccess",
+        "name": "path"
+      },
+      {
+        "path": "sqldelight-idea-plugin/src/main/kotlin/app/cash/sqldelight/intellij/actions/GenerateSelectAllQueryAction.kt",
+        "line": 22,
+        "col": 103,
+        "kind": "SimpleRef",
+        "name": "file"
+      },
+      {
+        "path": "sqldelight-compiler/src/test/kotlin/app/cash/sqldelight/core/BindArgsTest.kt",
+        "line": 259,
+        "col": 49,
+        "kind": "SimpleRef",
+        "name": "it"
+      },
+      {
+        "path": "sqldelight-idea-plugin/src/main/kotlin/app/cash/sqldelight/intellij/SqlDelightCopyPasteProcessor.kt",
+        "line": 35,
+        "col": 18,
+        "kind": "TypeRef",
+        "name": "IntArray"
+      },
+      {
+        "path": "sqldelight-compiler/dialect/src/main/kotlin/timber/log/Timber.kt",
+        "line": 128,
+        "col": 24,
+        "kind": "SimpleRef",
+        "name": "pw"
+      },
+      {
+        "path": "dialects/sqlite-3-24/src/main/kotlin/app/cash/sqldelight/dialects/sqlite_3_24/grammar/mixins/InsertStmtMixin.kt",
+        "line": 47,
+        "col": 10,
+        "kind": "SimpleRef",
+        "name": "upsertDoUpdate"
+      },
+      {
+        "path": "sqldelight-compiler/src/main/kotlin/app/cash/sqldelight/core/compiler/model/BindableQuery.kt",
+        "line": 143,
+        "col": 19,
+        "kind": "SimpleRef",
+        "name": "it"
+      },
+      {
+        "path": "drivers/android-driver/src/test/java/com/squareup/sqldelight/android/AndroidTransacterTest.kt",
+        "line": 54,
+        "col": 45,
+        "kind": "SimpleRef",
+        "name": "it"
+      },
+      {
+        "path": "sqldelight-gradle-plugin/src/test/kotlin/app/cash/sqldelight/tests/CompilationUnitTests.kt",
+        "line": 363,
+        "col": 39,
+        "kind": "SimpleRef",
+        "name": "fixtureRoot"
+      },
+      {
+        "path": "sqldelight-compiler/src/test/kotlin/app/cash/sqldelight/core/queries/ExpressionTest.kt",
+        "line": 423,
+        "col": 4,
+        "kind": "Call",
+        "name": "assertThat"
+      },
+      {
+        "path": "dialects/sqlite-3-35/src/test/kotlin/app/cash/sqldelight/dialects/sqlite_3_35/Sqlite335FixturesTest.kt",
+        "line": 16,
+        "col": 30,
+        "kind": "MemberCall",
+        "name": "to"
+      },
+      {
+        "path": "sqldelight-idea-plugin/src/main/kotlin/app/cash/sqldelight/intellij/gradle/FileIndexMap.kt",
+        "line": 74,
+        "col": 24,
+        "kind": "SimpleRef",
+        "name": "uris"
+      },
+      {
+        "path": "sqldelight-idea-plugin/src/main/kotlin/app/cash/sqldelight/intellij/run/ConnectionOptions.kt",
+        "line": 33,
+        "col": 24,
+        "kind": "TypeRef",
+        "name": "String"
+      },
+      {
+        "path": "sqldelight-compiler/src/test/kotlin/app/cash/sqldelight/core/queries/SelectQueryFunctionTest.kt",
+        "line": 1479,
+        "col": 3,
+        "kind": "AnnotationRef",
+        "name": "Test"
+      },
+      {
+        "path": "sqldelight-idea-plugin/src/main/kotlin/app/cash/sqldelight/intellij/SqlDelightColumnRenameProcessor.kt",
+        "line": 29,
+        "col": 67,
+        "kind": "SimpleRef",
+        "name": "collectProcessor"
+      },
+      {
+        "path": "extensions/rxjava2-extensions/src/main/kotlin/app/cash/sqldelight/rx2/RxJavaExtensions.kt",
+        "line": 25,
+        "col": 20,
+        "kind": "MemberCall",
+        "name": "create"
+      },
+      {
+        "path": "dialects/postgresql/src/main/kotlin/app/cash/sqldelight/dialects/postgresql/PostgreSqlTypeResolver.kt",
+        "line": 59,
+        "col": 78,
+        "kind": "SimpleRef",
+        "name": "typeName"
+      },
+      {
+        "path": "drivers/driver-test/src/commonMain/kotlin/com/squareup/sqldelight/driver/test/TransacterTest.kt",
+        "line": 56,
+        "col": 6,
+        "kind": "Call",
+        "name": "afterCommit"
+      },
+      {
+        "path": "sqldelight-compiler/dialect/src/main/kotlin/app/cash/sqldelight/dialect/api/FlattenCompounded.kt",
+        "line": 6,
+        "col": 87,
+        "kind": "MemberAccess",
+        "name": "nullable"
+      },
+      {
+        "path": "sqldelight-compiler/src/test/kotlin/app/cash/sqldelight/core/BindArgsTest.kt",
+        "line": 387,
+        "col": 38,
+        "kind": "MemberCall",
+        "name": "isEqualTo"
+      },
+      {
+        "path": "extensions/coroutines-extensions/src/testableTest/kotlin/app/cash/sqldelight/coroutines/MappingTest.kt",
+        "line": 212,
+        "col": 19,
+        "kind": "SimpleRef",
+        "name": "TABLE_EMPLOYEE"
+      },
+      {
+        "path": "sqldelight-compiler/src/test/kotlin/app/cash/sqldelight/core/queries/SelectQueryTypeTest.kt",
+        "line": 185,
+        "col": 52,
+        "kind": "MemberCall",
+        "name": "isEqualTo"
+      },
+      {
+        "path": "sqldelight-compiler/dialect/src/main/kotlin/timber/log/Timber.kt",
+        "line": 90,
+        "col": 31,
+        "kind": "TypeRef",
+        "name": "Int"
+      },
+      {
+        "path": "sqldelight-idea-plugin/src/main/kotlin/app/cash/sqldelight/intellij/run/android/SqlDelightRunAnnotator.kt",
+        "line": 27,
+        "col": 13,
+        "kind": "TypeRef",
+        "name": "PsiElement"
+      },
+      {
+        "path": "sqldelight-gradle-plugin/src/test/kotlin/app/cash/sqldelight/tests/PluginTest.kt",
+        "line": 66,
+        "col": 17,
+        "kind": "SimpleRef",
+        "name": "GradleRunner"
+      },
+      {
+        "path": "drivers/android-driver/src/main/java/app/cash/sqldelight/driver/android/AndroidSqliteDriver.kt",
+        "line": 68,
+        "col": 9,
+        "kind": "MemberCall",
+        "name": "name"
+      },
+      {
+        "path": "sqldelight-gradle-plugin/src/main/kotlin/app/cash/sqldelight/core/SqlDelightEnvironment.kt",
+        "line": 508,
+        "col": 23,
+        "kind": "SimpleRef",
+        "name": "PsiManager"
+      },
+      {
+        "path": "sqldelight-idea-plugin/src/test/kotlin/app/cash/sqldelight/intellij/rename/SqliteElementTests.kt",
+        "line": 146,
+        "col": 6,
+        "kind": "SimpleRef",
+        "name": "SqlDelightFileType"
+      },
+      {
+        "path": "drivers/android-driver/src/main/java/app/cash/sqldelight/driver/android/AndroidSqliteDriver.kt",
+        "line": 194,
+        "col": 6,
+        "kind": "Call",
+        "name": "execute"
+      },
+      {
+        "path": "sqldelight-gradle-plugin/src/main/kotlin/app/cash/sqldelight/gradle/kotlin/SourceRoots.kt",
+        "line": 43,
+        "col": 10,
+        "kind": "MemberAccess",
+        "name": "extensions"
+      },
+      {
+        "path": "sqldelight-compiler/src/main/kotlin/app/cash/sqldelight/core/lang/DatabaseFileViewProviderFactory.kt",
+        "line": 96,
+        "col": 31,
+        "kind": "MemberCall",
+        "name": "filter"
+      },
+      {
+        "path": "sqldelight-idea-plugin/src/main/kotlin/app/cash/sqldelight/intellij/actions/file/SqlDelightCreateFileAction.kt",
+        "line": 167,
+        "col": 18,
+        "kind": "TypeRef",
+        "name": "Exception"
+      },
+      {
+        "path": "sqldelight-compiler/src/main/kotlin/app/cash/sqldelight/core/GradleCompatibility.kt",
+        "line": 64,
+        "col": 25,
+        "kind": "MemberCall",
+        "name": "split"
+      },
+      {
+        "path": "dialects/postgresql/src/main/kotlin/app/cash/sqldelight/dialects/postgresql/PostgreSqlDialect.kt",
+        "line": 75,
+        "col": 59,
+        "kind": "TypeRef",
+        "name": "TypeResolver"
+      },
+      {
+        "path": "sqldelight-compiler/integration-tests/src/test/kotlin/com/example/TeamQueries.kt",
+        "line": 36,
+        "col": 11,
+        "kind": "MemberCall",
+        "name": "Name"
+      },
+      {
+        "path": "sqldelight-compiler/src/test/kotlin/app/cash/sqldelight/core/queries/MutatorQueryFunctionTest.kt",
+        "line": 185,
+        "col": 15,
+        "kind": "SimpleRef",
+        "name": "FixtureCompiler"
+      },
+      {
+        "path": "sqldelight-compiler/src/main/kotlin/app/cash/sqldelight/core/compiler/QueryGenerator.kt",
+        "line": 75,
+        "col": 12,
+        "kind": "SimpleRef",
+        "name": "notifyBlock"
+      },
+      {
+        "path": "sqldelight-idea-plugin/src/main/kotlin/app/cash/sqldelight/intellij/notifications/FileIndexingNotification.kt",
+        "line": 65,
+        "col": 37,
+        "kind": "MemberAccess",
+        "name": "exception"
+      },
+      {
+        "path": "sqldelight-compiler/src/test/kotlin/app/cash/sqldelight/core/views/InterfaceGeneration.kt",
+        "line": 82,
+        "col": 10,
+        "kind": "MemberCall",
+        "name": "trimMargin"
+      },
+      {
+        "path": "sqldelight-compiler/src/main/kotlin/app/cash/sqldelight/core/lang/SqlDelightFile.kt",
+        "line": 67,
+        "col": 54,
+        "kind": "MemberAccess",
+        "name": "virtualFile"
+      },
+      {
+        "path": "sqldelight-compiler/src/main/kotlin/app/cash/sqldelight/core/compiler/SqlDelightCompiler.kt",
+        "line": 52,
+        "col": 16,
+        "kind": "TypeRef",
+        "name": "InvalidElementDetectedException"
+      },
+      {
+        "path": "sqldelight-idea-plugin/src/test/kotlin/app/cash/sqldelight/intellij/rename/SqliteElementTests.kt",
+        "line": 7,
+        "col": 4,
+        "kind": "SimpleRef",
+        "name": "myFixture"
+      },
+      {
+        "path": "sqldelight-compiler/src/main/kotlin/app/cash/sqldelight/core/lang/util/Arguments.kt",
+        "line": 108,
+        "col": 23,
+        "kind": "SimpleRef",
+        "name": "firstChild"
+      },
+      {
+        "path": "extensions/androidx-paging3/src/commonTest/kotlin/androidx/recyclerview/widget/DiffUtil.kt",
+        "line": 679,
+        "col": 36,
+        "kind": "SimpleRef",
+        "name": "theSame"
+      },
+      {
+        "path": "sqldelight-idea-plugin/src/main/kotlin/app/cash/sqldelight/intellij/actions/file/SqlDelightCreateFileAction.kt",
+        "line": 51,
+        "col": 95,
+        "kind": "MemberCall",
+        "name": "isNotEmpty"
+      },
+      {
+        "path": "sqldelight-idea-plugin/src/main/kotlin/app/cash/sqldelight/intellij/SqlDelightGotoDeclarationHandler.kt",
+        "line": 71,
+        "col": 103,
+        "kind": "Call",
+        "name": "emptyArray"
+      },
+      {
+        "path": "sqldelight-compiler/src/test/kotlin/app/cash/sqldelight/core/queries/ExpressionTest.kt",
+        "line": 377,
+        "col": 6,
+        "kind": "SimpleRef",
+        "name": "LONG"
+      },
+      {
+        "path": "sqldelight-idea-plugin/src/test/kotlin/app/cash/sqldelight/intellij/SqlDelightProjectTestCase.kt",
+        "line": 127,
+        "col": 46,
+        "kind": "SimpleRef",
+        "name": "module"
+      },
+      {
+        "path": "sqldelight-gradle-plugin/src/main/kotlin/app/cash/sqldelight/gradle/VerifyMigrationTask.kt",
+        "line": 185,
+        "col": 25,
+        "kind": "MemberCall",
+        "name": "add"
+      },
+      {
+        "path": "sqldelight-idea-plugin/src/main/kotlin/app/cash/sqldelight/intellij/lang/completion/SqlDelightKeywordCompletionContributor.kt",
+        "line": 140,
+        "col": 42,
+        "kind": "MemberCall",
+        "name": "rawTokenIndex"
+      },
+      {
+        "path": "sqldelight-compiler/dialect/src/main/kotlin/timber/log/Timber.kt",
+        "line": 271,
+        "col": 8,
+        "kind": "SimpleRef",
+        "name": "tree"
+      },
+      {
+        "path": "drivers/jdbc-driver/src/test/kotlin/app/cash/sqldelight/driver/jdbc/JdbcDriverTransactionFailureTest.kt",
+        "line": 79,
+        "col": 11,
+        "kind": "MemberCall",
+        "name": "configureNewConnections"
+      },
+      {
+        "path": "sqldelight-idea-plugin/src/main/kotlin/app/cash/sqldelight/intellij/SqlDelightParameterInfoHandler.kt",
+        "line": 80,
+        "col": 15,
+        "kind": "MemberAccess",
+        "name": "isUIComponentEnabled"
+      },
+      {
+        "path": "sqldelight-compiler/src/test/kotlin/app/cash/sqldelight/core/async/AsyncQueriesTypeTest.kt",
+        "line": 122,
+        "col": 10,
+        "kind": "MemberCall",
+        "name": "assertThat"
+      },
+      {
+        "path": "test-util/src/main/kotlin/app/cash/sqldelight/test/util/FixtureCompiler.kt",
+        "line": 198,
+        "col": 18,
+        "kind": "SimpleRef",
+        "name": "document"
+      },
+      {
+        "path": "sqldelight-compiler/src/test/kotlin/app/cash/sqldelight/core/queries/SelectQueryTypeTest.kt",
+        "line": 1622,
+        "col": 3,
+        "kind": "AnnotationRef",
+        "name": "Test"
+      },
+      {
+        "path": "dialects/postgresql/src/main/kotlin/app/cash/sqldelight/dialects/postgresql/PostgreSqlTypeResolver.kt",
+        "line": 71,
+        "col": 8,
+        "kind": "SimpleRef",
+        "name": "serialDataType"
+      },
+      {
+        "path": "sqldelight-gradle-plugin/src/main/kotlin/app/cash/sqldelight/gradle/SqlDelightDatabase.kt",
+        "line": 392,
+        "col": 12,
+        "kind": "NamedArg",
+        "name": "generateAsync"
+      },
+      {
+        "path": "sqldelight-compiler/integration-tests/src/test/kotlin/app/cash/sqldelight/core/integration/IntegrationTest.kt",
+        "line": 259,
+        "col": 33,
+        "kind": "MemberCall",
+        "name": "insertPlayer"
+      },
+      {
+        "path": "sqldelight-idea-plugin/src/main/kotlin/app/cash/sqldelight/intellij/usages/ReflectiveKotlinFindUsagesFactory.kt",
+        "line": 46,
+        "col": 16,
+        "kind": "TypeRef",
+        "name": "ClassNotFoundException"
+      },
+      {
+        "path": "dialects/postgresql/src/main/kotlin/app/cash/sqldelight/dialects/postgresql/grammar/mixins/OverlapsOperatorExpressionMixin.kt",
+        "line": 24,
+        "col": 64,
+        "kind": "MemberAccess",
+        "name": "firstChild"
+      },
+      {
+        "path": "drivers/native-driver/src/nativeTest/kotlin/com/squareup/sqldelight/drivers/native/connectionpool/WalConcurrencyTest.kt",
+        "line": 134,
+        "col": 53,
+        "kind": "SimpleRef",
+        "name": "block"
+      },
+      {
+        "path": "sqldelight-compiler/src/main/kotlin/app/cash/sqldelight/core/lang/psi/ColumnTypeMixin.kt",
+        "line": 223,
+        "col": 39,
+        "kind": "SimpleRef",
+        "name": "it"
+      },
+      {
+        "path": "extensions/androidx-paging3/src/commonTest/kotlin/androidx/paging/PlaceholderPaddedListDiffHelper.kt",
+        "line": 229,
+        "col": 42,
+        "kind": "SimpleRef",
+        "name": "oldList"
+      },
+      {
+        "path": "sqldelight-compiler/src/main/kotlin/app/cash/sqldelight/core/lang/psi/SignatureData.kt",
+        "line": 22,
+        "col": 9,
+        "kind": "SimpleRef",
+        "name": "columnType"
+      },
+      {
+        "path": "sqldelight-compiler/src/main/kotlin/app/cash/sqldelight/core/lang/util/Arguments.kt",
+        "line": 166,
+        "col": 64,
+        "kind": "MemberCall",
+        "name": "lowercase"
+      },
+      {
+        "path": "extensions/rxjava2-extensions/src/main/kotlin/app/cash/sqldelight/rx2/RxJavaExtensions.kt",
+        "line": 28,
+        "col": 35,
+        "kind": "TypeRef",
+        "name": "Any"
+      },
+      {
+        "path": "sqldelight-idea-plugin/src/main/kotlin/app/cash/sqldelight/intellij/FileIndex.kt",
+        "line": 61,
+        "col": 38,
+        "kind": "MemberAccess",
+        "name": "compilationUnits"
+      },
+      {
+        "path": "sqldelight-gradle-plugin/src/main/kotlin/app/cash/sqldelight/core/SqlDelightEnvironment.kt",
+        "line": 381,
+        "col": 78,
+        "kind": "SimpleRef",
+        "name": "it"
+      },
+      {
+        "path": "sqldelight-compiler/src/main/kotlin/app/cash/sqldelight/core/compiler/DatabaseGenerator.kt",
+        "line": 186,
+        "col": 26,
+        "kind": "SimpleRef",
+        "name": "FunSpec"
+      },
+      {
+        "path": "sqldelight-compiler/src/main/kotlin/app/cash/sqldelight/core/compiler/QueryGenerator.kt",
+        "line": 188,
+        "col": 104,
+        "kind": "MemberAccess",
+        "name": "text"
+      },
+      {
+        "path": "extensions/androidx-paging3/src/commonTest/kotlin/androidx/recyclerview/widget/DiffUtil.kt",
+        "line": 149,
+        "col": 33,
+        "kind": "MemberAccess",
+        "name": "newListEnd"
+      },
+      {
+        "path": "dialects/postgresql/src/main/kotlin/app/cash/sqldelight/dialects/postgresql/PostgreSqlTypeResolver.kt",
+        "line": 354,
+        "col": 91,
+        "kind": "MemberAccess",
+        "name": "TIMESTAMP_TIMEZONE"
+      },
+      {
+        "path": "sqldelight-gradle-plugin/src/main/kotlin/app/cash/sqldelight/core/SqlDelightEnvironment.kt",
+        "line": 489,
+        "col": 20,
+        "kind": "SimpleRef",
+        "name": "compilationUnit"
+      },
+      {
+        "path": "sqldelight-compiler/src/test/kotlin/app/cash/sqldelight/core/CodegenExcludedColumnsTest.kt",
+        "line": 356,
+        "col": 49,
+        "kind": "Call",
+        "name": "File"
+      },
+      {
+        "path": "sqldelight-compiler/src/test/kotlin/app/cash/sqldelight/core/BindArgsTest.kt",
+        "line": 331,
+        "col": 57,
+        "kind": "MemberCall",
+        "name": "asClassName"
+      },
+      {
+        "path": "dialects/postgresql/src/main/kotlin/app/cash/sqldelight/dialects/postgresql/grammar/mixins/OverlapsOperatorExpressionMixin.kt",
+        "line": 22,
+        "col": 84,
+        "kind": "SimpleRef",
+        "name": "columnType"
+      },
+      {
+        "path": "dialects/mysql/src/main/kotlin/app/cash/sqldelight/dialects/mysql/MySqlType.kt",
+        "line": 14,
+        "col": 72,
+        "kind": "SimpleRef",
+        "name": "value"
+      },
+      {
+        "path": "runtime/src/commonMain/kotlin/app/cash/sqldelight/Transacter.kt",
+        "line": 309,
+        "col": 37,
+        "kind": "SimpleRef",
+        "name": "transaction"
+      },
+      {
+        "path": "sqldelight-compiler/integration-tests/src/test/kotlin/com/example/PlayerQueries.kt",
+        "line": 124,
+        "col": 6,
+        "kind": "SimpleRef",
+        "name": "shoots"
+      },
+      {
+        "path": "dialects/sqlite-3-18/src/main/kotlin/app/cash/sqldelight/dialects/sqlite_3_18/SqliteMigrationStrategy.kt",
+        "line": 37,
+        "col": 5,
+        "kind": "TypeRef",
+        "name": "String"
+      },
+      {
+        "path": "dialects/sqlite-3-18/src/main/kotlin/app/cash/sqldelight/dialects/sqlite_3_18/SelectConnectionTypeDialog.kt",
+        "line": 61,
+        "col": 69,
+        "kind": "Call",
+        "name": "MutableProperty"
+      },
+      {
+        "path": "sqldelight-compiler/src/test/kotlin/app/cash/sqldelight/core/queries/InterfaceGeneration.kt",
+        "line": 355,
+        "col": 4,
+        "kind": "Call",
+        "name": "assertThat"
+      },
+      {
+        "path": "sqldelight-idea-plugin/src/main/kotlin/app/cash/sqldelight/intellij/run/RunSqlAction.kt",
+        "line": 48,
+        "col": 69,
+        "kind": "MemberAccess",
+        "name": "name"
+      },
+      {
+        "path": "sqldelight-idea-plugin/src/main/kotlin/app/cash/sqldelight/intellij/run/ArgumentsInputDialogImpl.kt",
+        "line": 46,
+        "col": 36,
+        "kind": "SimpleRef",
+        "name": "project"
+      },
+      {
+        "path": "drivers/driver-test/src/commonMain/kotlin/com/squareup/sqldelight/driver/test/EphemeralTest.kt",
+        "line": 97,
+        "col": 37,
+        "kind": "MemberAccess",
+        "name": "NAMED"
+      },
+      {
+        "path": "sqldelight-compiler/src/main/kotlin/app/cash/sqldelight/core/compiler/integration/TableIntegration.kt",
+        "line": 26,
+        "col": 23,
+        "kind": "MemberCall",
+        "name": "allocateName"
+      },
+      {
+        "path": "sqldelight-compiler/src/test/kotlin/app/cash/sqldelight/core/BindArgsTest.kt",
+        "line": 187,
+        "col": 52,
+        "kind": "MemberCall",
+        "name": "argumentType"
+      },
+      {
+        "path": "sqldelight-compiler/src/test/kotlin/app/cash/sqldelight/core/queries/SelectQueryTypeTest.kt",
+        "line": 624,
+        "col": 34,
+        "kind": "MemberCall",
+        "name": "first"
+      },
+      {
+        "path": "sqldelight-compiler/src/main/kotlin/app/cash/sqldelight/core/compiler/SqlDelightCompiler.kt",
+        "line": 62,
+        "col": 39,
+        "kind": "SimpleRef",
+        "name": "includeAll"
+      },
+      {
+        "path": "sqldelight-gradle-plugin/src/main/kotlin/app/cash/sqldelight/gradle/SqlDelightTask.kt",
+        "line": 98,
+        "col": 17,
+        "kind": "MemberCall",
+        "name": "log"
+      },
+      {
+        "path": "extensions/coroutines-extensions/src/testableTest/kotlin/app/cash/sqldelight/coroutines/TestDb.kt",
+        "line": 71,
+        "col": 29,
+        "kind": "MemberCall",
+        "name": "getLong"
+      },
+      {
+        "path": "sqldelight-compiler/src/test/kotlin/app/cash/sqldelight/core/QueriesTypeTest.kt",
+        "line": 920,
+        "col": 10,
+        "kind": "MemberCall",
+        "name": "trimMargin"
+      },
+      {
+        "path": "sqldelight-idea-plugin/src/main/kotlin/app/cash/sqldelight/intellij/lang/SqlDelightHighlightVisitor.kt",
+        "line": 117,
+        "col": 29,
+        "kind": "MemberCall",
+        "name": "HighlightInfoTypeImpl"
+      },
+      {
+        "path": "drivers/driver-test/src/commonMain/kotlin/com/squareup/sqldelight/driver/test/DriverTest.kt",
+        "line": 112,
+        "col": 20,
+        "kind": "MemberCall",
+        "name": "next"
+      },
+      {
+        "path": "sqldelight-compiler/src/test/kotlin/app/cash/sqldelight/core/tables/InterfaceGeneration.kt",
+        "line": 89,
+        "col": 10,
+        "kind": "MemberCall",
+        "name": "trimMargin"
+      },
+      {
+        "path": "sqldelight-compiler/src/main/kotlin/app/cash/sqldelight/core/compiler/DatabaseGenerator.kt",
+        "line": 138,
+        "col": 17,
+        "kind": "SimpleRef",
+        "name": "it"
+      },
+      {
+        "path": "dialects/sqlite-3-35/src/main/kotlin/app/cash/sqldelight/dialects/sqlite_3_35/grammar/mixins/InsertStmtMixin.kt",
+        "line": 32,
+        "col": 17,
+        "kind": "MemberAccess",
+        "name": "REPLACE"
+      },
+      {
+        "path": "dialects/postgresql/src/main/kotlin/app/cash/sqldelight/dialects/postgresql/grammar/mixins/TableOrSubqueryMixin.kt",
+        "line": 54,
+        "col": 8,
+        "kind": "SimpleRef",
+        "name": "unnestTableFunction"
+      },
+      {
+        "path": "dialects/sqlite-3-35/src/main/kotlin/app/cash/sqldelight/dialects/sqlite_3_35/SqliteMigrationSquasher.kt",
+        "line": 21,
+        "col": 68,
+        "kind": "MemberAccess",
+        "name": "alterTableDropColumn"
+      },
+      {
+        "path": "dialects/postgresql/src/main/kotlin/app/cash/sqldelight/dialects/postgresql/PostgreSqlTypeResolver.kt",
+        "line": 435,
+        "col": 30,
+        "kind": "SimpleRef",
+        "name": "elementType"
+      },
+      {
+        "path": "extensions/androidx-paging3/src/commonTest/kotlin/app/cash/sqldelight/paging3/KeyedQueryPagingSourceTest.kt",
+        "line": 185,
+        "col": 108,
+        "kind": "NamedArg",
+        "name": "sql"
+      },
+      {
+        "path": "sqldelight-compiler/src/test/kotlin/app/cash/sqldelight/core/QueriesTypeTest.kt",
+        "line": 937,
+        "col": 15,
+        "kind": "SimpleRef",
+        "name": "result"
+      },
+      {
+        "path": "sqldelight-compiler/src/main/kotlin/app/cash/sqldelight/core/compiler/model/NamedQuery.kt",
+        "line": 224,
+        "col": 25,
+        "kind": "NamedArg",
+        "name": "dialectType"
+      },
+      {
+        "path": "sqldelight-idea-plugin/src/main/kotlin/app/cash/sqldelight/intellij/FileIndex.kt",
+        "line": 80,
+        "col": 73,
+        "kind": "SimpleRef",
+        "name": "sourceFolder"
+      },
+      {
+        "path": "sqldelight-compiler/src/main/kotlin/app/cash/sqldelight/core/compiler/SqlDelightCompiler.kt",
+        "line": 183,
+        "col": 35,
+        "kind": "SimpleRef",
+        "name": "namedElement"
+      },
+      {
+        "path": "sqldelight-gradle-plugin/src/test/kotlin/app/cash/sqldelight/dialect/DialectIntegrationTests.kt",
+        "line": 36,
+        "col": 7,
+        "kind": "MemberCall",
+        "name": "withCommonConfiguration"
+      },
+      {
+        "path": "dialects/sqlite-3-25/src/main/kotlin/app/cash/sqldelight/dialects/sqlite_3_25/grammar/mixins/AlterTableColumnAliasMixin.kt",
+        "line": 15,
+        "col": 39,
+        "kind": "TypeRef",
+        "name": "Int"
+      },
+      {
+        "path": "dialects/sqlite-3-33/src/test/kotlin/app/cash/sqldelight/dialects/sqlite_3_33/Sqlite333FixturesTest.kt",
+        "line": 31,
+        "col": 38,
+        "kind": "MemberAccess",
+        "name": "fixtures"
+      },
+      {
+        "path": "sqldelight-idea-plugin/src/main/kotlin/app/cash/sqldelight/intellij/SqlDelightLiveTemplateContextType.kt",
+        "line": 11,
+        "col": 74,
+        "kind": "TypeRef",
+        "name": "Boolean"
+      },
+      {
+        "path": "dialects/postgresql/src/main/kotlin/app/cash/sqldelight/dialects/postgresql/PostgreSqlTypeResolver.kt",
+        "line": 286,
+        "col": 31,
+        "kind": "MemberAccess",
+        "name": "name"
+      },
+      {
+        "path": "sqldelight-compiler/src/main/kotlin/app/cash/sqldelight/core/lang/psi/ColumnTypeMixin.kt",
+        "line": 72,
+        "col": 58,
+        "kind": "MemberCall",
+        "name": "indexOf"
+      },
+      {
+        "path": "sqldelight-compiler/src/test/kotlin/app/cash/sqldelight/core/BindArgsTest.kt",
+        "line": 44,
+        "col": 59,
+        "kind": "MemberCall",
+        "name": "asClassName"
+      },
+      {
+        "path": "sqldelight-compiler/src/test/kotlin/app/cash/sqldelight/core/QueriesTypeTest.kt",
+        "line": 873,
+        "col": 23,
+        "kind": "MemberAccess",
+        "name": "compiledFile"
+      },
+      {
+        "path": "extensions/androidx-paging3/src/commonTest/kotlin/androidx/paging/PlaceholderPaddedListDiffHelper.kt",
+        "line": 166,
+        "col": 9,
+        "kind": "SimpleRef",
+        "name": "oldPosition"
+      },
+      {
+        "path": "sqldelight-idea-plugin/src/main/kotlin/app/cash/sqldelight/intellij/SqlDelightCopyPasteProcessor.kt",
+        "line": 47,
+        "col": 69,
+        "kind": "SimpleRef",
+        "name": "file"
+      },
+      {
+        "path": "sqldelight-compiler/src/main/kotlin/app/cash/sqldelight/core/compiler/QueryGenerator.kt",
+        "line": 345,
+        "col": 16,
+        "kind": "MemberAccess",
+        "name": "statement"
+      },
+      {
+        "path": "sqldelight-gradle-plugin/src/main/kotlin/app/cash/sqldelight/gradle/SqlDelightDatabase.kt",
+        "line": 205,
+        "col": 46,
+        "kind": "SimpleRef",
+        "name": "SQLDELIGHT_EXTENSION"
+      },
+      {
+        "path": "dialects/sqlite-3-39/src/test/kotlin/app/cash/sqldelight/dialects/sqlite_3_39/Sqlite339FixturesTest.kt",
+        "line": 18,
+        "col": 30,
+        "kind": "Call",
+        "name": "arrayOf"
+      },
+      {
+        "path": "extensions/androidx-paging3/src/commonTest/kotlin/app/cash/sqldelight/paging3/OffsetQueryPagingSourceTest.kt",
+        "line": 610,
+        "col": 26,
+        "kind": "SimpleRef",
+        "name": "CONFIG"
+      }
+    ],
+    "correctness_anchors": [
+      {
+        "path": "extensions/androidx-paging3/src/commonTest/kotlin/app/cash/sqldelight/paging3/OffsetQueryPagingSourceTest.kt",
+        "line": 283,
+        "col": 31,
+        "kind": "MemberCall",
+        "name": "prepend"
+      },
+      {
+        "path": "dialects/mysql/src/main/kotlin/app/cash/sqldelight/dialects/mysql/MySqlTypeResolver.kt",
+        "line": 80,
+        "col": 12,
+        "kind": "SimpleRef",
+        "name": "TEXT"
+      },
+      {
+        "path": "extensions/coroutines-extensions/src/testableTest/kotlin/app/cash/sqldelight/coroutines/TestDb.kt",
+        "line": 31,
+        "col": 71,
+        "kind": "TypeRef",
+        "name": "QueryResult"
+      },
+      {
+        "path": "sqldelight-compiler/src/test/kotlin/app/cash/sqldelight/core/dialects/DialectTypes.kt",
+        "line": 23,
+        "col": 89,
+        "kind": "SimpleRef",
+        "name": "SQLITE_3_38"
+      },
+      {
+        "path": "sqldelight-compiler/src/test/kotlin/app/cash/sqldelight/core/queries/MutatorQueryFunctionTest.kt",
+        "line": 227,
+        "col": 15,
+        "kind": "SimpleRef",
+        "name": "FixtureCompiler"
+      },
+      {
+        "path": "drivers/sqlite-driver/src/test/kotlin/com/squareup/sqldelight/driver/sqlite/SqliteQueryTest.kt",
+        "line": 11,
+        "col": 19,
+        "kind": "Call",
+        "name": "JdbcSqliteDriver"
+      },
+      {
+        "path": "sqldelight-idea-plugin/src/main/kotlin/app/cash/sqldelight/intellij/util/GeneratedVirtualFile.kt",
+        "line": 39,
+        "col": 17,
+        "kind": "Call",
+        "name": "getOrCreateFile"
+      },
+      {
+        "path": "sqldelight-compiler/src/test/kotlin/app/cash/sqldelight/core/queries/SelectQueryTypeTest.kt",
+        "line": 1379,
+        "col": 31,
+        "kind": "MemberCall",
+        "name": "parseSql"
+      },
+      {
+        "path": "sqldelight-compiler/src/main/kotlin/app/cash/sqldelight/core/compiler/model/BindableQuery.kt",
+        "line": 64,
+        "col": 37,
+        "kind": "MemberCall",
+        "name": "sqFile"
+      },
+      {
+        "path": "sqldelight-idea-plugin/src/main/kotlin/app/cash/sqldelight/intellij/lang/SqlDelightHighlighter.kt",
+        "line": 136,
+        "col": 30,
+        "kind": "SimpleRef",
+        "name": "SQLITE_KEYWORD"
+      },
+      {
+        "path": "drivers/android-driver/src/main/java/app/cash/sqldelight/driver/android/AndroidSqliteDriver.kt",
+        "line": 87,
+        "col": 16,
+        "kind": "TypeRef",
+        "name": "AndroidStatement"
+      },
+      {
+        "path": "extensions/androidx-paging3/src/commonTest/kotlin/androidx/paging/PlaceholderPaddedListDiffHelper.kt",
+        "line": 262,
+        "col": 10,
+        "kind": "SimpleRef",
+        "name": "callback"
+      },
+      {
+        "path": "sqldelight-idea-plugin/src/main/kotlin/app/cash/sqldelight/intellij/run/window/ConnectionListPanel.kt",
+        "line": 138,
+        "col": 6,
+        "kind": "SimpleRef",
+        "name": "connectionOptions"
+      },
+      {
+        "path": "drivers/web-worker-driver/src/commonTest/kotlin/app/cash/sqldelight/drivers/worker/WebWorkerTransacterTest.kt",
+        "line": 43,
+        "col": 6,
+        "kind": "Call",
+        "name": "afterCommit"
+      },
+      {
+        "path": "sqldelight-compiler/src/test/kotlin/app/cash/sqldelight/core/QueriesTypeTest.kt",
+        "line": 547,
+        "col": 125,
+        "kind": "MemberAccess",
+        "name": "withUnderscores"
+      },
+      {
+        "path": "sqldelight-gradle-plugin/src/test/kotlin/app/cash/sqldelight/properties/MultiModuleTests.kt",
+        "line": 78,
+        "col": 6,
+        "kind": "Call",
+        "name": "SqlDelightCompilationUnitImpl"
+      },
+      {
+        "path": "sqldelight-compiler/src/test/kotlin/app/cash/sqldelight/core/queries/InterfaceGeneration.kt",
+        "line": 1779,
+        "col": 67,
+        "kind": "MemberAccess",
+        "name": "outputDirectory"
+      },
+      {
+        "path": "sqldelight-compiler/src/test/kotlin/app/cash/sqldelight/core/queries/MutatorQueryTypeTest.kt",
+        "line": 724,
+        "col": 53,
+        "kind": "TypeRef",
+        "name": "TestDialect"
+      },
+      {
+        "path": "sqldelight-compiler/integration-tests/src/test/kotlin/com/example/PlayerQueries.kt",
+        "line": 233,
+        "col": 26,
+        "kind": "TypeRef",
+        "name": "Name"
+      },
+      {
+        "path": "extensions/rxjava3-extensions/src/test/kotlin/app/cash/sqldelight/rx3/TestDb.kt",
+        "line": 146,
+        "col": 22,
+        "kind": "MemberAccess",
+        "name": "value"
+      },
+      {
+        "path": "sqldelight-idea-plugin/src/main/kotlin/app/cash/sqldelight/intellij/SqlDelightClassNameElementAnnotator.kt",
+        "line": 70,
+        "col": 24,
+        "kind": "MemberCall",
+        "name": "findChildOfType"
+      },
+      {
+        "path": "dialects/postgresql/src/main/kotlin/app/cash/sqldelight/dialects/postgresql/PostgreSqlTypeResolver.kt",
+        "line": 201,
+        "col": 103,
+        "kind": "Call",
+        "name": "resolvedType"
+      },
+      {
+        "path": "extensions/rxjava3-extensions/src/test/kotlin/app/cash/sqldelight/rx3/ObservingTest.kt",
+        "line": 136,
+        "col": 93,
+        "kind": "SimpleRef",
+        "name": "MAPPER"
+      },
+      {
+        "path": "sqldelight-compiler/integration-tests/src/test/kotlin/app/cash/sqldelight/core/integration/IntegrationTest.kt",
+        "line": 13,
+        "col": 19,
+        "kind": "ImportRef",
+        "name": "Player"
+      },
+      {
+        "path": "sqldelight-compiler/src/test/kotlin/app/cash/sqldelight/core/queries/ExpressionTest.kt",
+        "line": 205,
+        "col": 21,
+        "kind": "MemberAccess",
+        "name": "namedQueries"
+      },
+      {
+        "path": "extensions/rxjava3-extensions/src/test/kotlin/app/cash/sqldelight/rx3/TestDb.kt",
+        "line": 136,
+        "col": 42,
+        "kind": "SimpleRef",
+        "name": "USERNAME"
+      },
+      {
+        "path": "sqldelight-compiler/dialect/src/main/kotlin/timber/log/Timber.kt",
+        "line": 316,
+        "col": 44,
+        "kind": "SimpleRef",
+        "name": "trees"
+      },
+      {
+        "path": "extensions/rxjava3-extensions/src/test/kotlin/app/cash/sqldelight/rx3/ObservingTest.kt",
+        "line": 140,
+        "col": 77,
+        "kind": "TypeRef",
+        "name": "Employee"
+      },
+      {
+        "path": "sqldelight-idea-plugin/src/main/kotlin/app/cash/sqldelight/intellij/resolvers/SqlDelightProjectResolverExtension.kt",
+        "line": 63,
+        "col": 31,
+        "kind": "TypeRef",
+        "name": "SqlDelightDatabaseProperties"
+      },
+      {
+        "path": "sqldelight-compiler/src/test/kotlin/app/cash/sqldelight/core/queries/MutatorQueryFunctionTest.kt",
+        "line": 285,
+        "col": 48,
+        "kind": "MemberAccess",
+        "name": "namedMutators"
+      },
+      {
+        "path": "sqldelight-compiler/src/main/kotlin/app/cash/sqldelight/core/lang/util/ExprUtil.kt",
+        "line": 113,
+        "col": 29,
+        "kind": "MemberCall",
+        "name": "type"
+      },
+      {
+        "path": "sqldelight-compiler/src/test/kotlin/app/cash/sqldelight/core/queries/SelectQueryFunctionTest.kt",
+        "line": 1598,
+        "col": 6,
+        "kind": "SimpleRef",
+        "name": "tempFolder"
+      },
+      {
+        "path": "sqldelight-idea-plugin/src/main/kotlin/app/cash/sqldelight/intellij/lang/SqlDelightFoldingBuilder.kt",
+        "line": 20,
+        "col": 41,
+        "kind": "ImportRef",
+        "name": "prevSiblingOfType"
+      },
+      {
+        "path": "extensions/rxjava2-extensions/src/test/kotlin/app/cash/sqldelight/rx2/RecordingObserver.kt",
+        "line": 37,
+        "col": 29,
+        "kind": "TypeRef",
+        "name": "Query"
+      },
+      {
+        "path": "extensions/rxjava2-extensions/src/test/kotlin/app/cash/sqldelight/rx2/QueryObservableTest.kt",
+        "line": 21,
+        "col": 48,
+        "kind": "MemberCall",
+        "name": "mapToList"
+      },
+      {
+        "path": "sqldelight-idea-plugin/src/test/kotlin/app/cash/sqldelight/intellij/rename/SqliteElementTests.kt",
+        "line": 8,
+        "col": 6,
+        "kind": "SimpleRef",
+        "name": "SqlDelightFileType"
+      },
+      {
+        "path": "extensions/androidx-paging3/src/commonTest/kotlin/androidx/paging/PlaceholderPaddedListDiffHelper.kt",
+        "line": 383,
+        "col": 17,
+        "kind": "MemberCall",
+        "name": "onRemoved"
+      },
+      {
+        "path": "sqldelight-gradle-plugin/src/main/kotlin/app/cash/sqldelight/gradle/SqlDelightDatabase.kt",
+        "line": 262,
+        "col": 36,
+        "kind": "MemberAccess",
+        "name": "GROUP"
+      },
+      {
+        "path": "sqldelight-idea-plugin/src/main/kotlin/app/cash/sqldelight/intellij/run/window/ConnectionListPanel.kt",
+        "line": 68,
+        "col": 24,
+        "kind": "SimpleRef",
+        "name": "clearSelectedConnection"
+      },
+      {
+        "path": "sqldelight-compiler/src/test/kotlin/app/cash/sqldelight/core/queries/SelectQueryFunctionTest.kt",
+        "line": 1465,
+        "col": 20,
+        "kind": "Call",
+        "name": "SelectQueryGenerator"
+      },
+      {
+        "path": "sqldelight-compiler/src/main/kotlin/app/cash/sqldelight/core/compiler/model/NamedQuery.kt",
+        "line": 177,
+        "col": 44,
+        "kind": "MemberCall",
+        "name": "capitalize"
+      },
+      {
+        "path": "sqldelight-compiler/integration-tests/src/test/kotlin/com/example/TeamQueries.kt",
+        "line": 27,
+        "col": 64,
+        "kind": "Call",
+        "name": "teamForCoach"
+      },
+      {
+        "path": "sqldelight-compiler/src/main/kotlin/app/cash/sqldelight/core/lang/util/ExprUtil.kt",
+        "line": 256,
+        "col": 59,
+        "kind": "SimpleRef",
+        "name": "BLOB"
+      },
+      {
+        "path": "extensions/androidx-paging3/src/commonTest/kotlin/androidx/recyclerview/widget/DiffUtil.kt",
+        "line": 544,
+        "col": 24,
+        "kind": "SimpleRef",
+        "name": "startX"
+      },
+      {
+        "path": "sqldelight-compiler/src/test/kotlin/app/cash/sqldelight/core/queries/MutatorQueryFunctionTest.kt",
+        "line": 84,
+        "col": 25,
+        "kind": "MemberCall",
+        "name": "function"
+      },
+      {
+        "path": "drivers/driver-test/src/commonMain/kotlin/com/squareup/sqldelight/driver/test/DriverTest.kt",
+        "line": 90,
+        "col": 6,
+        "kind": "SimpleRef",
+        "name": "driver"
+      },
+      {
+        "path": "sqldelight-compiler/src/main/kotlin/app/cash/sqldelight/core/lang/IntermediateType.kt",
+        "line": 47,
+        "col": 23,
+        "kind": "MemberCall",
+        "name": "prepareStatementBinder"
+      },
+      {
+        "path": "sqldelight-compiler/src/test/kotlin/app/cash/sqldelight/core/queries/ExpressionTest.kt",
+        "line": 46,
+        "col": 6,
+        "kind": "SimpleRef",
+        "name": "tempFolder"
+      },
+      {
+        "path": "sqldelight-idea-plugin/src/main/kotlin/app/cash/sqldelight/intellij/SqlDelightReferenceContributor.kt",
+        "line": 2,
+        "col": 37,
+        "kind": "ImportRef",
+        "name": "SqlDelightFile"
+      },
+      {
+        "path": "sqldelight-compiler/src/test/kotlin/app/cash/sqldelight/core/dialects/DialectTypes.kt",
+        "line": 24,
+        "col": 4,
+        "kind": "SimpleRef",
+        "name": "HSQL"
+      },
+      {
+        "path": "dialects/sqlite-3-38/src/test/kotlin/app/cash/sqldelight/dialects/sqlite_3_38/Sqlite338FixturesTest.kt",
+        "line": 4,
+        "col": 48,
+        "kind": "ImportRef",
+        "name": "SqliteTestFixtures"
+      },
+      {
+        "path": "extensions/rxjava2-extensions/src/test/kotlin/app/cash/sqldelight/rx2/QueryTest.kt",
+        "line": 52,
+        "col": 64,
+        "kind": "SimpleRef",
+        "name": "MAPPER"
+      },
+      {
+        "path": "sqldelight-compiler/src/test/kotlin/app/cash/sqldelight/core/queries/InterfaceGeneration.kt",
+        "line": 60,
+        "col": 15,
+        "kind": "SimpleRef",
+        "name": "FixtureCompiler"
+      },
+      {
+        "path": "dialects/sqlite/json-module/src/main/kotlin/app/cash/sqldelight/dialects/sqlite/json/module/JsonModule.kt",
+        "line": 26,
+        "col": 62,
+        "kind": "MemberAccess",
+        "name": "TEXT"
+      },
+      {
+        "path": "sqldelight-idea-plugin/src/main/kotlin/app/cash/sqldelight/intellij/intentions/AddOptimisticLockIntention.kt",
+        "line": 36,
+        "col": 26,
+        "kind": "SimpleRef",
+        "name": "updateElement"
+      },
+      {
+        "path": "dialects/sqlite-3-18/src/main/kotlin/app/cash/sqldelight/dialects/sqlite_3_18/SqliteTypeResolver.kt",
+        "line": 39,
+        "col": 6,
+        "kind": "Call",
+        "name": "IntermediateType"
+      },
+      {
+        "path": "drivers/native-driver/src/nativeMain/kotlin/app/cash/sqldelight/driver/native/NativeSqlDatabase.kt",
+        "line": 335,
+        "col": 89,
+        "kind": "SimpleRef",
+        "name": "threadConnection"
+      },
+      {
+        "path": "sqldelight-compiler/src/test/kotlin/app/cash/sqldelight/core/queries/ExpressionTest.kt",
+        "line": 49,
+        "col": 20,
+        "kind": "Call",
+        "name": "SelectQueryGenerator"
+      },
+      {
+        "path": "sqldelight-gradle-plugin/src/main/kotlin/app/cash/sqldelight/gradle/GenerateMigrationOutputTask.kt",
+        "line": 3,
+        "col": 32,
+        "kind": "ImportRef",
+        "name": "SqlDelightDatabaseProperties"
+      },
+      {
+        "path": "dialects/mysql/src/main/kotlin/app/cash/sqldelight/dialects/mysql/MySqlTypeResolver.kt",
+        "line": 197,
+        "col": 176,
+        "kind": "SimpleRef",
+        "name": "MySqlType"
+      }
+    ],
+    "completion_anchor_ranks": [
+      1,
+      1,
+      0,
+      0,
+      1,
+      0,
+      1,
+      0,
+      0,
+      1,
+      0,
+      0,
+      0,
+      2,
+      1,
+      0,
+      0,
+      0,
+      0,
+      1,
+      0,
+      0,
+      0,
+      1,
+      1,
+      1,
+      0,
+      1,
+      1,
+      0,
+      1,
+      0,
+      0,
+      0,
+      1,
+      0,
+      1,
+      0,
+      0,
+      1,
+      0,
+      0,
+      0,
+      1,
+      0,
+      2,
+      0,
+      1,
+      1,
+      0,
+      3,
+      1,
+      3,
+      0,
+      0,
+      2,
+      1,
+      0,
+      1,
+      0,
+      5,
+      1,
+      1,
+      1,
+      2,
+      2,
+      1,
+      0,
+      0,
+      5,
+      7,
+      1,
+      1,
+      1,
+      7,
+      1,
+      4,
+      0,
+      0,
+      1,
+      1,
+      5,
+      10,
+      1,
+      2,
+      1,
+      0,
+      0,
+      1,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      1,
+      1,
+      1,
+      0,
+      2,
+      2,
+      1,
+      1,
+      1,
+      1,
+      1,
+      0,
+      0,
+      5,
+      1,
+      0,
+      0,
+      0,
+      1,
+      1,
+      0,
+      0,
+      1,
+      1,
+      0,
+      0,
+      1,
+      2,
+      0,
+      0,
+      0,
+      0,
+      5,
+      0,
+      0,
+      0,
+      0,
+      1,
+      0,
+      0,
+      0,
+      1,
+      0,
+      0,
+      2,
+      0,
+      1,
+      4,
+      1,
+      0,
+      1,
+      0,
+      1,
+      1,
+      9,
+      1,
+      0,
+      0,
+      0,
+      0,
+      1,
+      0,
+      1,
+      1,
+      1,
+      1,
+      0,
+      1,
+      0,
+      1,
+      1,
+      0,
+      1,
+      1,
+      13,
+      2,
+      1,
+      2,
+      0,
+      3,
+      0,
+      0,
+      0,
+      2,
+      1,
+      1,
+      1,
+      1,
+      0,
+      0,
+      1,
+      0,
+      0,
+      1,
+      0,
+      11,
+      0,
+      0,
+      0,
+      0,
+      0,
+      1,
+      8,
+      0,
+      0,
+      0,
+      0,
+      1,
+      0,
+      0,
+      0,
+      0,
+      0,
+      1,
+      1,
+      0,
+      0,
+      1,
+      1,
+      2,
+      1,
+      0,
+      0,
+      0,
+      0,
+      12,
+      0,
+      2,
+      0,
+      2,
+      0,
+      0,
+      2,
+      1,
+      0,
+      0,
+      0,
+      0,
+      1,
+      2,
+      0,
+      3,
+      1,
+      0,
+      3,
+      7,
+      1,
+      6,
+      0,
+      2,
+      0,
+      1,
+      0,
+      1,
+      0,
+      1,
+      0,
+      1,
+      1,
+      1,
+      0,
+      1,
+      0,
+      0,
+      0,
+      1,
+      1,
+      0,
+      1,
+      0,
+      1,
+      0,
+      8,
+      0,
+      0,
+      1,
+      2,
+      1,
+      1,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      3,
+      1,
+      1,
+      0,
+      0,
+      0,
+      1,
+      0,
+      0,
+      1,
+      0,
+      1,
+      0,
+      0,
+      0,
+      0,
+      0,
+      1,
+      0,
+      1,
+      1,
+      1,
+      0,
+      3,
+      1,
+      1,
+      0,
+      1,
+      1,
+      0,
+      1,
+      1,
+      1,
+      1,
+      0,
+      12,
+      0,
+      1,
+      0,
+      0,
+      1,
+      1,
+      4,
+      1,
+      0,
+      1,
+      0,
+      0,
+      0,
+      0,
+      0,
+      1,
+      1,
+      0,
+      13,
+      1,
+      7,
+      0,
+      1,
+      0,
+      0,
+      0,
+      0,
+      1,
+      0,
+      0,
+      1,
+      0,
+      0,
+      3,
+      0,
+      1,
+      0,
+      1,
+      0,
+      0,
+      0,
+      1,
+      1,
+      1,
+      0,
+      0,
+      1,
+      1,
+      0,
+      2,
+      0,
+      1,
+      0,
+      12,
+      0,
+      0,
+      12,
+      0,
+      0,
+      0,
+      0,
+      1,
+      8,
+      1,
+      1,
+      0,
+      0,
+      11,
+      1,
+      1,
+      1,
+      0,
+      0,
+      0,
+      1,
+      0,
+      0,
+      0,
+      2,
+      1,
+      1
+    ],
     "machine": "aarch64/macos/Apple M1 Max"
   }
 }
