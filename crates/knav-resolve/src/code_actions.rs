@@ -2423,12 +2423,18 @@ fn override_candidate_compatible(
     };
     match (cand.kind, member.kind) {
         (DeclKind::Function, DeclKind::Function) => {
-            // #401: a same-arity override with an incompatible return type is a compile error.
-            // Only reject when both types are known: an inferred/absent type stays conservative.
-            if let (Some(at), Some(bt)) = (&cand.return_type, &member.return_type) {
-                if !same_type(at, bt) {
-                    return false;
-                }
+            // #472: `suspend` is part of the signature; a non-suspend function cannot override
+            // a suspend one (and vice versa).
+            if cand.modifiers.is_suspend != member.modifiers.is_suspend {
+                return false;
+            }
+            // #401/#472: a same-arity override with an incompatible return type is a compile
+            // error. A missing annotation on a block body means `Unit`, so it is compared too
+            // instead of being treated as unknown.
+            let at = cand.return_type.as_deref().unwrap_or("Unit");
+            let bt = member.return_type.as_deref().unwrap_or("Unit");
+            if !same_type(at, bt) {
+                return false;
             }
             cand.params.len() == member.params.len()
                 && cand.params.iter().zip(member.params.iter()).all(|(a, b)| {
@@ -3204,6 +3210,40 @@ mod tests {
         assert!(
             !actions.iter().any(|a| a.title.contains("override")),
             "return type mismatch must not get an override quickfix: {actions:?}"
+        );
+    }
+
+    /// #472: `suspend` is part of the signature; a plain function cannot override a suspend
+    /// member, so no quickfix may be offered.
+    #[test]
+    fn code_action_no_override_for_suspend_mismatch() {
+        let src = "package p\n\ninterface I {\n    suspend fun f()\n}\n\nclass C : I {\n    fun f() {}\n}\n";
+        let (tmp, idx) = build_single_file(&[("app/src/main/kotlin/p/A.kt", src)]);
+        let fid = idx
+            .file_id_for_path(&tmp.path().join("app/src/main/kotlin/p/A.kt"))
+            .unwrap();
+        let (line, col) = pos_of(src, "fun f()", 1);
+        let actions = code_actions_at(&idx, fid, src, line, col + 4);
+        assert!(
+            !actions.iter().any(|a| a.title.contains("override")),
+            "suspend mismatch must not get an override quickfix: {actions:?}"
+        );
+    }
+
+    /// #472: a block body without a return annotation returns `Unit`, so it cannot override a
+    /// member returning `String`.
+    #[test]
+    fn code_action_no_override_for_missing_return_type_mismatch() {
+        let src = "package p\n\ninterface I {\n    fun f(): String\n}\n\nclass C : I {\n    fun f() {}\n}\n";
+        let (tmp, idx) = build_single_file(&[("app/src/main/kotlin/p/A.kt", src)]);
+        let fid = idx
+            .file_id_for_path(&tmp.path().join("app/src/main/kotlin/p/A.kt"))
+            .unwrap();
+        let (line, col) = pos_of(src, "fun f()", 1);
+        let actions = code_actions_at(&idx, fid, src, line, col + 4);
+        assert!(
+            !actions.iter().any(|a| a.title.contains("override")),
+            "Unit cannot override String: {actions:?}"
         );
     }
 

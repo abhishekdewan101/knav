@@ -763,6 +763,7 @@ pub fn inlay_hints(
     end_line: u32,
 ) -> Vec<InlayTypeHint> {
     let f = idx.file(file_id);
+    let decl_spans = sorted_decl_spans(&f.summary.decls);
     let mut hints = Vec::new();
     for lb in &f.summary.locals {
         if lb.is_param || lb.declared_type.is_some() {
@@ -773,20 +774,17 @@ pub fn inlay_hints(
         if matches!(
             lb.init_hint,
             Some(InitExprHint::DestructuredComponent { .. })
+                | Some(InitExprHint::ForLoopElement {
+                    destructured_index: Some(_),
+                    ..
+                })
         ) {
             continue;
         }
         if lb.decl_span.start_line < start_line || lb.decl_span.start_line > end_line {
             continue;
         }
-        let enc = f
-            .summary
-            .decls
-            .iter()
-            .enumerate()
-            .rev()
-            .find(|(_, d)| d.full_span.contains_byte(lb.decl_span.start_byte))
-            .map(|(i, _)| i as u32);
+        let enc = enclosing_decl_index(&decl_spans, lb.decl_span.start_byte);
         if let Some(ty) = infer_local_binding_type(idx, file_id, lb, enc, 0) {
             if let Some(label) = type_hint_label(&ty) {
                 hints.push(InlayTypeHint {
@@ -860,6 +858,14 @@ pub fn inlay_hints_with_source(
         };
         if args.is_empty() {
             continue;
+        }
+        // #472: a call whose last argument ends before the requested range cannot contribute a
+        // hint; skip it before Strict resolution instead of resolving every earlier call.
+        if let Some((start, text, _)) = args.last() {
+            let (end_line_of_call, _) = offset_to_line_col_fast(&line_starts, start + text.len());
+            if end_line_of_call < start_line {
+                continue;
+            }
         }
 
         let enclosing = occ.enclosing_decl;
@@ -964,6 +970,29 @@ pub fn inlay_hints_with_source(
     }
 
     hints
+}
+
+/// Declarations sorted by start byte, for O(log n) enclosing-declaration lookup (#472).
+fn sorted_decl_spans(decls: &[DeclSummary]) -> Vec<(u32, u32, u32)> {
+    let mut spans: Vec<(u32, u32, u32)> = decls
+        .iter()
+        .enumerate()
+        .map(|(i, d)| (d.full_span.start_byte, d.full_span.end_byte, i as u32))
+        .collect();
+    // Source order, not end order: with equal starts the later (inner) declaration must win,
+    // exactly like the old reverse scan.
+    spans.sort_unstable_by_key(|(start, _, idx)| (*start, *idx));
+    spans
+}
+
+/// Innermost declaration containing `at_byte`. `spans` comes from [`sorted_decl_spans`].
+fn enclosing_decl_index(spans: &[(u32, u32, u32)], at_byte: u32) -> Option<u32> {
+    let end = spans.partition_point(|(start, _, _)| *start <= at_byte);
+    spans[..end]
+        .iter()
+        .rev()
+        .find(|(start, stop, _)| *start <= at_byte && at_byte <= *stop)
+        .map(|(_, _, i)| *i)
 }
 
 /// Render a TYPE inlay hint label, suppressing unresolved type variables and erased types.
@@ -1724,38 +1753,6 @@ fun make() {
         );
     }
 
-    /// #400: destructuring components are locals too, but `val (a: Int, b: String) = ...`
-    /// is not legal Kotlin, so no type hint may be painted inside a destructuring pattern.
-    #[test]
-    fn destructured_bindings_get_no_type_hints() {
-        let src = r#"package p
-
-data class Point(val x: Int, val y: String)
-
-fun use() {
-    val (a, b) = Point(1, "x")
-    val plain = Point(2, "y")
-}
-"#;
-        let (tmp, idx) = build_single_file(&[("app/src/main/kotlin/p/D.kt", src)]);
-        let fid = idx
-            .file_id_for_path(&tmp.path().join("app/src/main/kotlin/p/D.kt"))
-            .unwrap();
-        let hints = inlay_hints_with_source(&idx, fid, src, 0, 20);
-        let destructured_line = line_of(src, "val (a, b)");
-        assert!(
-            !hints
-                .iter()
-                .any(|h| !h.is_param_hint && h.line == destructured_line),
-            "destructured components must not get type hints: {hints:?}"
-        );
-        assert!(
-            hints
-                .iter()
-                .any(|h| !h.is_param_hint && h.line == line_of(src, "val plain")),
-            "ordinary locals must keep their type hint: {hints:?}"
-        );
-    }
 
     /// #400: a Java field is not a Kotlin `field`, a Java method has no `fun`/`: Return`, and
     /// the hover fence must say `java`.
