@@ -422,3 +422,25 @@ Once `Wave 0` through `Wave 5` are merged and baselines re-recorded:
 | `WP-10.4` | #511 | `crates/knav-resolve/src/completion.rs` (`[SERIALIZE]`) | None |
 
 Each package must be measured before/after with `knav bench <repo> --queries 250` on nowinandroid and synth250; a package that does not raise top1 (or `zero_prefix_member_pct`) is reverted rather than kept.
+
+---
+
+## Wave 11 - Autocomplete Recall & Dot-Menu (`#513`-`#518`)
+
+> Sliced from the read-only completion-recall audit. `WP-11.1`-`WP-11.5` all lock `crates/knav-resolve/src/completion.rs` and are **strictly serialized**; `WP-11.6` is independent (`knav-project`).
+
+| WP | Issue | Exclusive File Lock | Cache Bump |
+| --- | --- | --- | --- |
+| `WP-11.1` | #513 | `crates/knav-resolve/src/completion.rs` | None |
+| `WP-11.2` | #514 | `crates/knav-resolve/src/completion.rs` (`[SERIALIZE]`) | None |
+| `WP-11.3` | #515 | `crates/knav-resolve/src/completion.rs` (`[SERIALIZE]`) | None |
+| `WP-11.4` | #516 | `crates/knav-resolve/src/completion.rs` (`[SERIALIZE]`) | None |
+| `WP-11.5` | #517 | `crates/knav-resolve/src/completion.rs` (`[SERIALIZE]`) | None |
+| `WP-11.6` | #518 | `crates/knav-project/src/{sdk.rs,gradle_static.rs}` | None |
+
+- **`WP-11.1`** Remove the early `return` that makes the workspace auto-import path dead for member extensions with an out-of-scope owner (~10 LOC).
+- **`WP-11.2`** Empty-prefix `expr.` ranking (in-file/popularity/expected type) and a larger member page while `is_incomplete` stays true.
+- **`WP-11.3`** Name-index fallback when the receiver type cannot be inferred.
+- **`WP-11.4`** Emit sub-package candidates for package qualifiers.
+- **`WP-11.5`** Type-position 1-char prefix gate and bare labels (qualification in `detail`).
+- **`WP-11.6`** Discover `testImplementation` / `androidTestImplementation` / BOM-managed versions and lockfile coordinates (the measured 55.1% recall lever).
