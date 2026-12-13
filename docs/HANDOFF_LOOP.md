@@ -12,21 +12,29 @@ Read this first, then `AGENTS.md`, `docs/SWARM_WORK_QUEUE.md`, `docs/AUTONOMOUS_
 - **Cheaper Worker Swarm Execution:** Delegate `[Tier: Swarm Worker]` packages from [`docs/SWARM_WORK_QUEUE.md`](./SWARM_WORK_QUEUE.md) in parallel waves (max 4 concurrent subagents, `isolation: "worktree"`, strictly disjoint **Exclusive File Locks**), and **gate every worker commit through a read-only `subq-savant` (`thinking: high`) Red-Team review** before merging into `improvements-vN`.
 - **Recurring Autonomous Audits:** Fire a full Staff Audit Wave following [`docs/AUTONOMOUS_AUDIT_PLAYBOOK.md`](./AUTONOMOUS_AUDIT_PLAYBOOK.md) every **10 fix iterations**, whenever scores plateau (`< +0.15` across 3 waves), or on new Kotlin/AGP/Compose releases.
 
-## State at handoff (2026-12-12, after iteration 65)
+## State at handoff (2026-12-13, after iteration 66 / Wave 0)
 
-- `main` = `1f0a804`, **pushed to origin** (no local-only work).
-- 65 loop iterations recorded. Live scores: NowInAndroid **87.89**, synth250 **100.00**.
+- `main` = Wave 0 integration (`improvements-v0`), **pushed to origin**.
+- 66 loop iterations recorded. Live scores: NowInAndroid **87.89**, synth250 **100.00**.
   Last full `./scripts/run-regression.sh` PASSED (ground truth NIA 9/9, synth 19/19).
-- **The 12-repo corpus is blocked at Metro** by a documented correctness-vs-ratchet conflict (#430):
-  enforcing container visibility removes 615 wrong cross-file bindings, dropping Metro members
-  81.33 -> 80.61 (tol 0.25). The baseline was deliberately NOT re-anchored (never lower a
-  baseline) and the fix was NOT reverted (never weaken Strict-mode resolution).
-- Open issues: **#250** (tracking), **#408** (sampler stability; the stable-sampler migration was
-  measured then reverted because Coil redrew lower - `fix/v57-sampler` has the code), **#430**,
-  plus a newly filed P1 architecture/metrics/coverage audit **#482-#493** (not yet worked).
-- Cache versions: `WORKSPACE_CACHE_VERSION` 45, `CACHE_FORMAT_VERSION` 38,
+- **Wave 0 ("fix the yardstick") is DONE** (`#491`, `#492`, `#493` partial, `#408` redo):
+  leakage-free completion, Strict/Lenient dual buckets, full-population divergence,
+  bottom-k paired-anchor sampling+replay, realistic `didChange`, keystroke handler p95s,
+  3-point RSS, hardened I1-I5. The honest completion numbers are much lower than the old
+  leaky ones (NIA top1 43.8 / top5 58.0 / MRR 0.504; synth 46.2 / 70.2 / 0.546) - the old
+  gate floors were recalibrated once with a written justification and every baseline was
+  re-anchored.
+- **Metro is unblocked** (#430 closed): the code fix was already on `main`, the precision
+  re-anchor rule removed the ratchet deadlock, and `./scripts/bench-corpus.sh` is green for
+  nowinandroid/circuit/metro/catchup/coil/sqldelight/detekt/arrow/thunderbird/newpipe.
+  okhttp needs its `max_edit_p95_ms` raised to 20 (real didChange, re-measured twice);
+  duckduckgo still fails the absolute refs p95 gate (16.1-16.8 vs 15) - that is the
+  pre-existing unpruned reference scan WP-4.1 targets.
+- Open issues: **#250** (tracking), **#482-#490**, **#493** (ground-truth expansion left),
+  **#494** (I1 local-binding def/text mismatches), **#495** (I2 Strict false negatives).
+- Cache versions: `WORKSPACE_CACHE_VERSION` 48, `CACHE_FORMAT_VERSION` 38,
   `ANDROID_RES_CACHE_VERSION` 9.
-- Startup: NIA cold ~1.55-1.65 s, warm ~0.17-0.19 s; Circuit cold peak ~369 MB.
+- Startup: NIA cold ~1.61 s, warm ~0.18 s; okhttp cold peak ~359 MB.
 - VS Code extension lives in `editors/vscode-extension` (verified against real VS Code 1.150:
   multi-root integration test 4 passing, VSIX packaged and installed).
 

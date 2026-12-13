@@ -363,3 +363,23 @@ It is engineered specifically for a **two-tier multi-agent swarm**:
 Once `Wave 0` through `Wave 5` are merged and baselines re-recorded:
 1. Execute an **Autonomous Audit Wave** following [`docs/AUTONOMOUS_AUDIT_PLAYBOOK.md`](./AUTONOMOUS_AUDIT_PLAYBOOK.md) (using `subq-savant` on **high effort**).
 2. Onboard the next Android project archetypes (Navigation SafeArgs showcase, mixed Java/Kotlin legacy app, Compose Multiplatform app, multi-variant pre-built KSP/Hilt snapshot, and offline K2 differential oracle truth tables) and repeat the `Audit -> Decompose into WP-* -> 4-Worktree Swarm -> Red-Team Gate` cycle!
+
+---
+
+## Wave 6 — Post-Wave-0 Oracle Findings (`#494`, `#495`)
+
+> Filed by the hardened I1/I2 oracles that landed in Wave 0. Triage first: each case is either a real resolver gap or an over-permissive oracle, and the fix must never be "delete the check".
+
+### `WP-6.1` — I1 Local-Binding Definition/Text Mismatch Triage (`#494`)
+- **Tier:** `subq-savant (high)`
+- **Parent Issue:** [#494](https://github.com/abhishekdewan101/knav/issues/494)
+- **Exclusive File Lock:** `crates/knav-resolve/src/resolve.rs`, `crates/knav-cli/src/bench.rs` (I1 oracle only)
+- **Exact Pointers:** `Feature164Screen.kt:28:18` `factory` (`def_ok=false`), `CacheTest.kt:475:27` `it` (`text_ok=false`), `Player.java:1611:28` `ErrorInfo` (`def_ok=false`).
+- **Verify:** `cargo test -p knav-resolve -p knav-cli`.
+
+### `WP-6.2` — I2 Strict False-Negative Triage (`#495`)
+- **Tier:** `Swarm Worker`
+- **Parent Issue:** [#495](https://github.com/abhishekdewan101/knav/issues/495)
+- **Exclusive File Lock:** `crates/knav-resolve/src/references.rs`
+- **Exact Pointers:** okhttp `build` 7 / `headers` 1 / `protocols` 19, metro `optionalKeys` 2, circuit `headerResId` 1.
+- **Verify:** `cargo test -p knav-resolve`.
