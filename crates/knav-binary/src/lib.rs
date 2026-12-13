@@ -1732,7 +1732,17 @@ impl BinaryIndex {
                 collected_aliases.push((alias_pkg, ta.clone(), alias_fqn, cls.jar_id));
             }
         }
+        // Deduplicate alias declarations by `(jar_id, alias_fqn)` exactly like classes: a
+        // conflicting JAR version must stay resolvable and be selectable by `JarScope` (#530).
+        let mut seen_alias_versions: rustc_hash::FxHashSet<(u32, String)> =
+            rustc_hash::FxHashSet::default();
+        // Alias FQNs registered by this loop, so a *real* class sharing the FQN keeps owning it.
+        let mut registered_alias_fqns: rustc_hash::FxHashSet<String> =
+            rustc_hash::FxHashSet::default();
         for (alias_pkg, ta, alias_fqn, jar_id) in collected_aliases {
+            if !seen_alias_versions.insert((jar_id, alias_fqn.clone())) {
+                continue;
+            }
             let aname = ta.name.clone();
             let target_ty = ta.target.clone();
             let target_base = target_ty
@@ -1752,7 +1762,10 @@ impl BinaryIndex {
             if !simple_entry.contains(&alias_fqn) {
                 simple_entry.push(alias_fqn.clone());
             }
-            if self.by_fqn.contains_key(&alias_fqn) {
+            // A real class (not an alias registered above) owns this FQN: never shadow it.
+            if self.by_fqn.contains_key(&alias_fqn)
+                && !registered_alias_fqns.contains(&alias_fqn)
+            {
                 continue;
             }
             // Point directly at target BinaryClass if indexed; otherwise synthesize a lightweight alias stub
@@ -1784,17 +1797,23 @@ impl BinaryIndex {
                 new_ci
             };
             self.by_fqn.entry(alias_fqn.clone()).or_insert(ci);
-            self.by_fqn_all.entry(alias_fqn).or_default().push(ci);
+            let versions = self.by_fqn_all.entry(alias_fqn.clone()).or_default();
+            let new_target = !versions.contains(&ci);
+            versions.push(ci);
             self.by_simple_name
                 .entry(aname.clone())
                 .or_default()
                 .push(ci);
-            self.by_package
-                .entry(alias_pkg.clone())
-                .or_default()
-                .push(ci);
-            self.sorted_classes
-                .push((aname.to_lowercase().into_boxed_str(), ci));
+            registered_alias_fqns.insert(alias_fqn.clone());
+            // Package/prefix indexes only need one entry per distinct target class.
+            if new_target {
+                self.by_package
+                    .entry(alias_pkg.clone())
+                    .or_default()
+                    .push(ci);
+                self.sorted_classes
+                    .push((aname.to_lowercase().into_boxed_str(), ci));
+            }
             if !alias_pkg.is_empty() {
                 let mut segs = alias_pkg.split('.');
                 if let Some(first) = segs.next() {
@@ -8746,6 +8765,111 @@ mod tests {
         );
         assert!(idx.lookup_typealias("com.example.Missing").is_none());
     }
+
+    /// #530: two JARs can ship different versions of the same typealias. Every version must
+    /// stay in `by_fqn_all`/`by_simple_name` so a module's `JarScope` selects its own target
+    /// instead of the first one indexed.
+    #[test]
+    fn typealias_versions_from_every_jar_stay_scoped() {
+        fn class(fqn: &str, jar_id: u32) -> BinaryClass {
+            BinaryClass {
+                fqn: fqn.to_string(),
+                simple_name: fqn.rsplit('.').next().unwrap_or(fqn).to_string(),
+                package: fqn
+                    .rsplit_once('.')
+                    .map(|(p, _)| p)
+                    .unwrap_or("")
+                    .to_string(),
+                kind: BinaryClassKind::Class,
+                super_fqn: None,
+                interfaces: Vec::new(),
+                members: Vec::new(),
+                ctor_params: Vec::new(),
+                type_params: Vec::new(),
+                type_param_decls: Vec::new(),
+                typealiases: Vec::new(),
+                value_class_underlying: None,
+                jar_id,
+                is_deprecated: false,
+            }
+        }
+        fn facade(name: &str, alias: &str, target: &str, jar_id: u32) -> BinaryClass {
+            BinaryClass {
+                fqn: format!("com.example.{name}"),
+                simple_name: name.to_string(),
+                package: "com.example".to_string(),
+                kind: BinaryClassKind::FileFacade,
+                super_fqn: None,
+                interfaces: Vec::new(),
+                members: Vec::new(),
+                ctor_params: Vec::new(),
+                type_params: Vec::new(),
+                type_param_decls: Vec::new(),
+                typealiases: vec![BinaryTypeAlias {
+                    name: alias.to_string(),
+                    target: target.to_string(),
+                    type_params: Vec::new(),
+                }],
+                value_class_underlying: None,
+                jar_id,
+                is_deprecated: false,
+            }
+        }
+
+        let mut idx = BinaryIndex {
+            jars: vec![
+                (PathBuf::from("first.jar"), None),
+                (PathBuf::from("second.jar"), None),
+            ],
+            classes: vec![
+                class("com.example.First", 0),
+                class("com.example.Second", 1),
+                facade("FirstKt", "Shared", "com.example.First", 0),
+                facade("SecondKt", "Shared", "com.example.Second", 1),
+            ],
+            ..BinaryIndex::default()
+        };
+        idx.rebuild_maps();
+
+        assert_eq!(
+            idx.by_fqn_all
+                .get("com.example.Shared")
+                .map(Vec::len),
+            Some(2),
+            "both JAR versions of the alias must be retained"
+        );
+        // No scope keeps the historical first-indexed behavior.
+        assert_eq!(
+            idx.lookup_fqn("com.example.Shared").unwrap().fqn,
+            "com.example.First"
+        );
+
+        let set = |ids: &[u32]| {
+            let mut set = JarSet::default();
+            for &id in ids {
+                set.insert(id);
+            }
+            Arc::new(set)
+        };
+        let second_scope = JarScope {
+            preferred: set(&[1]),
+            build_script_only: set(&[]),
+        };
+        assert_eq!(
+            idx.lookup_fqn_with_scope("com.example.Shared", Some(&second_scope))
+                .unwrap()
+                .fqn,
+            "com.example.Second",
+            "the scope's JAR version must win over the first-indexed one"
+        );
+        let simple: Vec<&str> = idx
+            .lookup_simple_with_scope("Shared", Some(&second_scope))
+            .iter()
+            .map(|c| c.fqn.as_str())
+            .collect();
+        assert_eq!(simple, vec!["com.example.Second", "com.example.First"]);
+    }
+
     #[test]
     fn value_class_parameters_unbox_for_jvm_matching() {
         // #284: `Duration` erases to `long`, `UInt` to `int`; without the map they are counted
