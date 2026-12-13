@@ -3853,9 +3853,12 @@ pub fn ratchet_metrics(r: &BenchmarkReport) -> RatchetMetrics {
 
 pub const TOL_BUCKET: f64 = 0.25;
 pub const TOL_SCORE: f64 = 0.25;
-/// Strict is the refactoring-safe measurement: any drop is real quality loss, so there is
-/// no noise tolerance (#497). A Lenient-only fallback must never pass the ratchet.
-pub const TOL_STRICT: f64 = 0.0;
+/// Strict is the refactoring-safe measurement, so a real bucket loss is quality loss. But
+/// a rate is rounded to 2 decimals and one occurrence on a ~10k denominator moves it by
+/// ~0.01pp: a zero tolerance fails the ratchet on a single occurrence and trains everyone
+/// to reach for `--force`, which destroys the ratchet's value (#497). 0.1pp absorbs
+/// rounding-scale drift while still catching a real bucket loss (many occurrences).
+pub const TOL_STRICT: f64 = 0.1;
 pub const TOL_COMPLETION: f64 = 2.0;
 pub const TOL_MRR: f64 = 0.02;
 /// Invariant totals move with resolution (I4 = unresolved occurrences), so an exact
@@ -3913,8 +3916,8 @@ pub fn compare_ratchet(cur: &RatchetMetrics, base: &RatchetMetrics) -> (Vec<Stri
         base.legacy_resolution,
         TOL_BUCKET,
     );
-    // Strict-monotone (#497): compared with zero tolerance and independently of the
-    // Lenient numbers above. A Lenient-only fallback raises Lenient while Strict drops;
+    // Strict-monotone (#497): compared independently of the Lenient numbers above, with a
+    // rounding-scale tolerance. A Lenient-only fallback raises Lenient while Strict drops;
     // the Lenient comparison alone would call that an improvement.
     if let (Some(c), Some(b)) = (cur.strict_score, base.strict_score) {
         cmp("strict knav_score", c, b, TOL_STRICT);
@@ -3924,10 +3927,19 @@ pub fn compare_ratchet(cur: &RatchetMetrics, base: &RatchetMetrics) -> (Vec<Stri
             cmp(&format!("strict {name}"), *c, *b, TOL_STRICT);
         }
     }
+    // A growing Lenient-only count is a Goodhart signal, not a regression by itself: it
+    // grows whenever Lenient finds a target Strict cannot, including while Strict is
+    // genuinely improving. Fail only when it grew AND Strict did not improve (#497), so a
+    // change that trades Strict recall for Lenient fallbacks is still rejected. Both
+    // fields are `None` on a pre-#497 baseline: keep the old behavior (no failure).
     if let (Some(c), Some(b)) = (cur.lenient_only_count, base.lenient_only_count) {
-        if c > b {
+        let strict_improved = matches!(
+            (cur.strict_score, base.strict_score),
+            (Some(cs), Some(bs)) if cs > bs
+        );
+        if c > b && !strict_improved {
             fail.push(format!(
-                "lenient_only_count {c} > baseline {b} (Lenient-only false positives grew)"
+                "lenient_only_count {c} > baseline {b} (Lenient-only false positives grew without a Strict improvement)"
             ));
         } else if c < b {
             imp.push(format!("lenient_only_count {c} < baseline {b}"));
@@ -5445,6 +5457,58 @@ mod tests {
         let (fail, _) = compare_ratchet(&cur, &base);
         assert!(
             fail.iter().any(|f| f.contains("lenient_only_count")),
+            "{fail:?}"
+        );
+    }
+
+    /// #497: the real nowinandroid/circuit shape. Lenient-only fallbacks grew, but Strict
+    /// (the refactoring-safe measurement) improved - so this is not a regression and the
+    /// ratchet must not train everyone to reach for `--force`.
+    #[test]
+    fn ratchet_passes_when_lenient_only_grows_but_strict_improves() {
+        let base = strict_metrics(86.69, 88.0, 267);
+        let cur = strict_metrics(86.75, 88.0, 293);
+        assert!(cur.lenient_only_count > base.lenient_only_count);
+        assert!(cur.strict_score > base.strict_score);
+        let (fail, _) = compare_ratchet(&cur, &base);
+        assert!(fail.is_empty(), "{fail:?}");
+    }
+
+    /// The Goodhart guardrail: more Lenient fallbacks while Strict falls is still a
+    /// failure, even though Lenient looks better.
+    #[test]
+    fn ratchet_rejects_lenient_only_growth_with_a_strict_drop() {
+        let base = strict_metrics(82.49, 76.83, 908);
+        let mut cur = strict_metrics(81.49, 75.83, 946);
+        cur.score = 85.57; // Lenient rose 85.46 -> 85.57
+        cur.buckets = vec![("calls".into(), 77.0)];
+        assert!(cur.score > base.score, "fixture must raise Lenient");
+        let (fail, _) = compare_ratchet(&cur, &base);
+        assert!(
+            fail.iter().any(|f| f.contains("strict knav_score")),
+            "{fail:?}"
+        );
+        assert!(
+            fail.iter().any(|f| f.contains("lenient_only_count")),
+            "{fail:?}"
+        );
+    }
+
+    /// Strict is monotone within a rounding-scale tolerance: one occurrence (~0.01pp) is
+    /// noise, a real bucket loss is not.
+    #[test]
+    fn ratchet_tolerates_rounding_scale_strict_drift_but_not_a_real_bucket_loss() {
+        let base = strict_metrics(86.75, 76.83, 10);
+        // One occurrence moved the rounded rate by 0.01pp, and the score by 0.06.
+        let drift = strict_metrics(86.69, 76.82, 10);
+        let (fail, _) = compare_ratchet(&drift, &base);
+        assert!(!fail.iter().any(|f| f.contains("strict")), "{fail:?}");
+
+        // Half a percentage point is a real loss, not rounding.
+        let loss = strict_metrics(86.75, 76.33, 10);
+        let (fail, _) = compare_ratchet(&loss, &base);
+        assert!(
+            fail.iter().any(|f| f.contains("strict calls")),
             "{fail:?}"
         );
     }
