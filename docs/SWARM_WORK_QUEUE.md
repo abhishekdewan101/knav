@@ -444,3 +444,21 @@ Each package must be measured before/after with `knav bench <repo> --queries 250
 - **`WP-11.4`** Emit sub-package candidates for package qualifiers.
 - **`WP-11.5`** Type-position 1-char prefix gate and bare labels (qualification in `detail`).
 - **`WP-11.6`** Discover `testImplementation` / `androidTestImplementation` / BOM-managed versions and lockfile coordinates (the measured 55.1% recall lever).
+
+---
+
+## Wave 12 - Completion Correctness Audit (`#519`-`#523`)
+
+> Sliced from the read-only post-Wave-11 completion audit. `WP-12.1`-`WP-12.4` lock `crates/knav-resolve/src/completion.rs` and are **strictly serialized**.
+
+| WP | Issue(s) | Exclusive File Lock | Cache Bump |
+| --- | --- | --- | --- |
+| `WP-12.1` | #519 + #521 | `crates/knav-resolve/src/completion.rs` | None |
+| `WP-12.2` | #520 | `crates/knav-resolve/src/completion.rs` (`[SERIALIZE]`) | None |
+| `WP-12.3` | #523 | `crates/knav-resolve/src/completion.rs` (`[SERIALIZE]`) | None |
+| `WP-12.4` | #522 | `crates/knav-resolve/src/completion.rs` (`[SERIALIZE]`) | None |
+
+- **`WP-12.1`** Fix the `u8` overflow in `rank*100 + tier` (match quality inverted) and the saturated published `sortText`.
+- **`WP-12.2`** Pair a bare nested-subtype label with its own auto-import, not the outer type's.
+- **`WP-12.3`** Gate the name-index receiver fallback on a non-empty (ideally 2-char) prefix.
+- **`WP-12.4`** Dedup sub-package candidates by kind, not only by label.
