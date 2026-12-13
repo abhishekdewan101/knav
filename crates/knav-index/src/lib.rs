@@ -3198,26 +3198,39 @@ impl WorkspaceIndex {
         }
     }
 
-    /// Install `id`'s module classpath for the binary lookups that follow (#490).
+    /// The classpath scope for `id`'s module (#490).
     ///
-    /// An empty module set means "unknown" (single-module or Bazel workspace): the historical
-    /// global lookup is kept, so no class becomes unresolvable.
-    fn enter_binary_scope(&self, id: FileId) {
-        let Some(file) = self.files.get(id.0 as usize) else {
-            return;
-        };
-        let Some(jars) = self.module_jars.get(file.module_id.0 as usize) else {
-            knav_binary::set_jar_scope(None);
-            return;
-        };
+    /// An empty module set means "unknown" (single-module or Bazel workspace): `None` keeps the
+    /// historical global binary lookup, so no class becomes unresolvable.
+    pub fn jar_scope_for(&self, id: FileId) -> Option<JarScope> {
+        let file = self.files.get(id.0 as usize)?;
+        let jars = self.module_jars.get(file.module_id.0 as usize)?;
         if jars.is_empty() {
-            knav_binary::set_jar_scope(None);
-            return;
+            return None;
         }
-        knav_binary::set_jar_scope(Some(JarScope {
+        Some(JarScope {
             preferred: jars.clone(),
             build_script_only: self.build_script_jars.clone(),
-        }));
+        })
+    }
+
+    /// Install `id`'s module classpath for the binary lookups that follow (#490).
+    fn enter_binary_scope(&self, id: FileId) {
+        knav_binary::set_jar_scope(self.jar_scope_for(id));
+    }
+
+    /// Run `f` with `id`'s module classpath installed, restoring the previous scope afterwards.
+    ///
+    /// This is the RAII form of [`Self::enter_binary_scope`]: the thread-local scope never leaks
+    /// into the next operation (#503).
+    pub fn with_binary_scope<R>(&self, id: FileId, f: impl FnOnce() -> R) -> R {
+        let _guard = knav_binary::scoped_jar_scope(self.jar_scope_for(id));
+        f()
+    }
+
+    /// RAII form of [`Self::enter_binary_scope`] for a declaration's file.
+    pub fn with_binary_scope_of_decl<R>(&self, id: DeclId, f: impl FnOnce() -> R) -> R {
+        self.with_binary_scope(id.file, f)
     }
 
     pub fn file(&self, id: FileId) -> &IndexedFile {
@@ -3284,10 +3297,14 @@ impl WorkspaceIndex {
     }
 
     pub fn decl(&self, id: DeclId) -> &DeclSummary {
+        // A binary lookup reached through this declaration must be ranked against *its* module
+        // classpath, not whichever file happened to be read last (#503).
+        self.enter_binary_scope(id.file);
         &self.files[id.file.0 as usize].summary.decls[id.idx as usize]
     }
 
     pub fn get_decl(&self, id: DeclId) -> Option<&DeclSummary> {
+        self.enter_binary_scope(id.file);
         self.files
             .get(id.file.0 as usize)?
             .summary
@@ -5449,26 +5466,39 @@ mod tests {
         assert!(module_jars[1].contains(1));
         assert!(build_script_jars.contains(1));
 
-        knav_binary::set_jar_scope(Some(JarScope {
+        let app_scope = JarScope {
             preferred: module_jars[0].clone(),
             build_script_only: build_script_jars.clone(),
-        }));
-        assert_eq!(binary.lookup_fqn("com.example.Foo").unwrap().jar_id, 0);
+        };
         assert_eq!(
             binary
-                .lookup_fqn("com.example.OnlyBuildLogic")
+                .lookup_fqn_with_scope("com.example.Foo", Some(&app_scope))
+                .unwrap()
+                .jar_id,
+            0
+        );
+        assert_eq!(
+            binary
+                .lookup_fqn_with_scope("com.example.OnlyBuildLogic", Some(&app_scope))
                 .map(|c| c.jar_id),
             Some(1),
             "a build-logic-only class stays resolvable as the last candidate"
         );
 
-        knav_binary::set_jar_scope(Some(JarScope {
+        let build_logic_scope = JarScope {
             preferred: module_jars[1].clone(),
             build_script_only: build_script_jars,
-        }));
-        assert_eq!(binary.lookup_fqn("com.example.Foo").unwrap().jar_id, 1);
-        assert!(binary.lookup_fqn("com.example.OnlyBuildLogic").is_some());
-        knav_binary::clear_jar_scope();
+        };
+        assert_eq!(
+            binary
+                .lookup_fqn_with_scope("com.example.Foo", Some(&build_logic_scope))
+                .unwrap()
+                .jar_id,
+            1
+        );
+        assert!(binary
+            .lookup_fqn_with_scope("com.example.OnlyBuildLogic", Some(&build_logic_scope))
+            .is_some());
     }
 
     /// #490: a single-module workspace with no per-module library information keeps the
@@ -5511,16 +5541,178 @@ mod tests {
         );
         assert!(build_script_jars.is_empty());
 
-        knav_binary::set_jar_scope(Some(JarScope {
+        let scope = JarScope {
             preferred: module_jars[0].clone(),
             build_script_only: build_script_jars,
-        }));
-        assert_eq!(binary.lookup_fqn("com.example.Foo").unwrap().jar_id, 0);
-        knav_binary::clear_jar_scope();
+        };
+        assert_eq!(
+            binary
+                .lookup_fqn_with_scope("com.example.Foo", Some(&scope))
+                .unwrap()
+                .jar_id,
+            0
+        );
     }
 
     /// #122/#154: AGP built-in BuildConfig fields are synthesized for every Android module, and
     /// custom fields carry their declared Kotlin type instead of a hard-coded `String`.
+    /// #503: reading a file in module A must not leave A's classpath installed for a binary
+    /// lookup reached through a declaration in module B. `decl()` installs B's scope, so the
+    /// B-version of a duplicated FQN wins even though A's file was read last.
+    #[test]
+    fn decl_of_other_module_replaces_stale_binary_scope() {
+        use knav_binary::{BinaryClass, BinaryClassKind};
+
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().to_path_buf();
+        fs::write(
+            root.join("settings.gradle.kts"),
+            "include(\":app\", \":build-logic\")\n",
+        )
+        .unwrap();
+        let app_src = root.join("app/src");
+        let bl_src = root.join("build-logic/src");
+        fs::create_dir_all(&app_src).unwrap();
+        fs::create_dir_all(&bl_src).unwrap();
+        fs::write(app_src.join("App.kt"), "package com.example.app\nclass App\n").unwrap();
+        fs::write(
+            bl_src.join("Logic.kt"),
+            "package com.example.logic\nclass Logic\n",
+        )
+        .unwrap();
+        let app_jar = root.join("app-lib.jar");
+        let bl_jar = root.join("build-logic.jar");
+        let module = |id: u32, path: &str, dir: PathBuf, src: PathBuf, lib: &Path| ModuleInfo {
+            id: ModuleId(id),
+            gradle_path: path.to_string(),
+            accessor_key: path.trim_start_matches(':').to_string(),
+            dir,
+            namespace: None,
+            is_android: false,
+            source_sets: vec![SourceSet {
+                name: "main".to_string(),
+                kind: SourceSetKind::Main,
+                source_dirs: vec![src],
+                generated_dirs: Vec::new(),
+                resource_dirs: Vec::new(),
+                manifest: None,
+                depends_on: Vec::new(),
+            }],
+            deps: Vec::new(),
+            libraries: vec![knav_project::LibraryEntry {
+                coordinates: Some(format!("com.example:foo:{id}.0")),
+                jar_path: lib.to_path_buf(),
+                sources_jar: None,
+            }],
+            res_values: Vec::new(),
+            build_config_fields: Vec::new(),
+            view_binding: false,
+            compose_resources_package: None,
+            compose_resources_dirs: Vec::new(),
+        };
+        let project = WorkspaceModel {
+            root: root.clone(),
+            tier: ModelTier::StaticZeroGradle,
+            modules: vec![
+                module(0, ":app", root.join("app"), app_src.clone(), &app_jar),
+                module(
+                    1,
+                    ":build-logic",
+                    root.join("build-logic"),
+                    bl_src.clone(),
+                    &bl_jar,
+                ),
+            ],
+            android_jar: None,
+            android_sources_dir: None,
+            jdk_home: None,
+            global_libraries: Vec::new(),
+            path_to_id: FxHashMap::default(),
+            visible_modules: vec![vec![ModuleId(0)], vec![ModuleId(1)]],
+            module_ranks: Vec::new(),
+            reverse_dependents: Vec::new(),
+            all_reverse_dependents: Default::default(),
+            build_scripts: Vec::new(),
+            version_catalogs: Vec::new(),
+            artifact_resolution: Default::default(),
+        };
+        let mut index = WorkspaceIndex::build_from_model(
+            project,
+            BuildOptions {
+                use_disk_cache: false,
+                index_binaries: false,
+                static_project_only: true,
+            },
+        )
+        .unwrap();
+
+        let mk = |fqn: &str, jar_id: u32| BinaryClass {
+            value_class_underlying: None,
+            fqn: fqn.to_string(),
+            simple_name: fqn.rsplit('.').next().unwrap_or(fqn).to_string(),
+            package: fqn
+                .rsplit_once('.')
+                .map(|(p, _)| p)
+                .unwrap_or("")
+                .to_string(),
+            kind: BinaryClassKind::Class,
+            super_fqn: None,
+            interfaces: Vec::new(),
+            members: Vec::new(),
+            ctor_params: Vec::new(),
+            type_params: Vec::new(),
+            type_param_decls: Vec::new(),
+            typealiases: Vec::new(),
+            jar_id,
+            is_deprecated: false,
+        };
+        index.binary.jars = vec![(app_jar, None), (bl_jar, None)];
+        index.binary.classes = vec![mk("com.example.Foo", 0), mk("com.example.Foo", 1)];
+        index.binary.rebuild_maps();
+        let set = |ids: &[u32]| {
+            let mut set = JarSet::default();
+            for &id in ids {
+                set.insert(id);
+            }
+            Arc::new(set)
+        };
+        index.module_jars = vec![set(&[0]), set(&[1])];
+        index.build_script_jars = set(&[1]);
+
+        let app_file = index
+            .file_id_for_path(&app_src.join("App.kt"))
+            .expect("app file indexed");
+        let bl_decl = index
+            .fqn_to_decls
+            .get("com.example.logic.Logic")
+            .and_then(|d| d.first())
+            .copied()
+            .expect("build-logic declaration indexed");
+
+        // Module A's file is read last...
+        index.file(app_file);
+        // ...then a declaration in module B is inspected before the binary lookup.
+        index.decl(bl_decl);
+        assert_eq!(
+            index.binary.lookup_fqn("com.example.Foo").map(|c| c.jar_id),
+            Some(1),
+            "module B's classpath must decide the version, not module A's last-read file"
+        );
+
+        // The RAII form restores the previous scope instead of leaking B's into the next query.
+        index.with_binary_scope(app_file, || {
+            assert_eq!(
+                index.binary.lookup_fqn("com.example.Foo").map(|c| c.jar_id),
+                Some(0)
+            );
+        });
+        assert_eq!(
+            index.binary.lookup_fqn("com.example.Foo").map(|c| c.jar_id),
+            Some(1),
+            "with_binary_scope must restore the scope it found"
+        );
+    }
+
     #[test]
     fn synthesized_build_config_has_agp_builtins_and_typed_custom_fields() {
         let tmp = tempfile::tempdir().unwrap();

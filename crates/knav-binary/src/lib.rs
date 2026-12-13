@@ -1219,8 +1219,34 @@ pub fn current_jar_scope() -> Option<JarScope> {
     ACTIVE_JAR_SCOPE.with(|slot| slot.borrow().clone())
 }
 
-fn with_jar_scope<R>(f: impl FnOnce(Option<&JarScope>) -> R) -> R {
-    ACTIVE_JAR_SCOPE.with(|slot| f(slot.borrow().as_ref()))
+/// RAII guard that restores the previously installed classpath scope on drop.
+///
+/// The implicit (thread-local) path must never leak a scope into the next operation: a binary
+/// lookup reached through an unrelated declaration would otherwise be ranked against the last
+/// file that happened to be read (#503).
+#[must_use = "the scope is only installed while the guard is alive"]
+pub struct JarScopeGuard {
+    previous: Option<JarScope>,
+}
+
+impl Drop for JarScopeGuard {
+    fn drop(&mut self) {
+        let previous = self.previous.take();
+        ACTIVE_JAR_SCOPE.with(|slot| *slot.borrow_mut() = previous);
+    }
+}
+
+/// Install `scope` for the duration of the returned guard, restoring the previous scope on drop.
+pub fn scoped_jar_scope(scope: Option<JarScope>) -> JarScopeGuard {
+    let previous = current_jar_scope();
+    set_jar_scope(scope);
+    JarScopeGuard { previous }
+}
+
+/// Run `f` with `scope` installed, restoring the previous scope afterwards.
+pub fn with_jar_scope_guard<R>(scope: Option<JarScope>, f: impl FnOnce() -> R) -> R {
+    let _guard = scoped_jar_scope(scope);
+    f()
 }
 
 #[derive(Debug, Default)]
@@ -1682,35 +1708,51 @@ impl BinaryIndex {
         }
     }
 
-    fn has_active_scope() -> bool {
-        with_jar_scope(|scope| scope.is_some())
+    fn has_active_scope(scope: Option<&JarScope>) -> bool {
+        scope.is_some()
     }
 
-    fn class_rank(&self, ci: u32) -> u8 {
+    fn class_rank(&self, ci: u32, scope: Option<&JarScope>) -> u8 {
         let jar_id = self.classes[ci as usize].jar_id;
         if jar_id >= u32::MAX - 1 {
             return 0;
         }
-        with_jar_scope(|scope| scope.map_or(0, |scope| scope.rank(jar_id)))
+        scope.map_or(0, |scope| scope.rank(jar_id))
     }
 
     /// Stable ordered view of class indices: preferred JARs first, build-logic-only JARs last.
     ///
     /// Never drops a candidate: a class that is the only definition of an FQN stays
     /// resolvable no matter which JAR it lives in (#490).
-    fn order_class_indices(&self, ids: &mut Vec<u32>) {
-        if !Self::has_active_scope() {
+    fn order_class_indices(&self, ids: &mut Vec<u32>, scope: Option<&JarScope>) {
+        if !Self::has_active_scope(scope) {
             return;
         }
-        ids.sort_by_key(|&ci| (self.class_rank(ci), ci));
+        ids.sort_by_key(|&ci| (self.class_rank(ci, scope), ci));
     }
 
     /// Same ordering for `(class_idx, member_idx)` pairs.
-    fn order_class_pairs(&self, pairs: &mut Vec<(u32, u32)>) {
-        if !Self::has_active_scope() {
+    fn order_class_pairs(&self, pairs: &mut Vec<(u32, u32)>, scope: Option<&JarScope>) {
+        if !Self::has_active_scope(scope) {
             return;
         }
-        pairs.sort_by_key(|&(ci, mi)| (self.class_rank(ci), ci, mi));
+        pairs.sort_by_key(|&(ci, mi)| (self.class_rank(ci, scope), ci, mi));
+    }
+
+    /// Order facade `(class_idx, member_idx)` pairs and resolve them to class/member refs.
+    fn ordered_facade_pairs(
+        &self,
+        mut pairs: Vec<(u32, u32)>,
+        scope: Option<&JarScope>,
+    ) -> Vec<(&BinaryClass, &BinaryMember)> {
+        self.order_class_pairs(&mut pairs, scope);
+        pairs
+            .into_iter()
+            .map(|(ci, mi)| {
+                let cls = &self.classes[ci as usize];
+                (cls, &cls.members[mi as usize])
+            })
+            .collect()
     }
 
     pub fn lookup_typealias(&self, fqn: &str) -> Option<&BinaryTypeAlias> {
@@ -1726,14 +1768,25 @@ impl BinaryIndex {
     }
 
     pub fn lookup_fqn(&self, fqn: &str) -> Option<&BinaryClass> {
+        let scope = current_jar_scope();
+        self.lookup_fqn_with_scope(fqn, scope.as_ref())
+    }
+
+    /// Explicit-scope [`Self::lookup_fqn`]: the classpath scope is threaded by the caller
+    /// instead of read from the thread-local (#503).
+    pub fn lookup_fqn_with_scope(
+        &self,
+        fqn: &str,
+        scope: Option<&JarScope>,
+    ) -> Option<&BinaryClass> {
         if let Some(versions) = self.by_fqn_all.get(fqn) {
-            if !Self::has_active_scope() {
+            if !Self::has_active_scope(scope) {
                 return versions.first().map(|&i| &self.classes[i as usize]);
             }
             return versions
                 .iter()
                 .copied()
-                .map(|ci| (self.class_rank(ci), ci))
+                .map(|ci| (self.class_rank(ci, scope), ci))
                 .min()
                 .map(|(_, ci)| &self.classes[ci as usize]);
         }
@@ -1741,45 +1794,73 @@ impl BinaryIndex {
     }
 
     pub fn lookup_simple(&self, name: &str) -> Vec<&BinaryClass> {
+        let scope = current_jar_scope();
+        self.lookup_simple_with_scope(name, scope.as_ref())
+    }
+
+    pub fn lookup_simple_with_scope(
+        &self,
+        name: &str,
+        scope: Option<&JarScope>,
+    ) -> Vec<&BinaryClass> {
         let Some(ids) = self.by_simple_name.get(name) else {
             return Vec::new();
         };
         let mut ids = ids.clone();
-        self.order_class_indices(&mut ids);
+        self.order_class_indices(&mut ids, scope);
         ids.into_iter().map(|i| &self.classes[i as usize]).collect()
     }
 
     pub fn lookup_nested_classes(&self, outer_fqn: &str) -> Vec<&BinaryClass> {
+        let scope = current_jar_scope();
+        self.lookup_nested_classes_with_scope(outer_fqn, scope.as_ref())
+    }
+
+    pub fn lookup_nested_classes_with_scope(
+        &self,
+        outer_fqn: &str,
+        scope: Option<&JarScope>,
+    ) -> Vec<&BinaryClass> {
         let Some(ids) = self.nested_by_outer.get(outer_fqn) else {
             return Vec::new();
         };
         let mut ids = ids.clone();
-        self.order_class_indices(&mut ids);
+        self.order_class_indices(&mut ids, scope);
         ids.into_iter().map(|i| &self.classes[i as usize]).collect()
     }
 
     pub fn lookup_package_classes(&self, pkg: &str) -> Vec<&BinaryClass> {
+        let scope = current_jar_scope();
+        self.lookup_package_classes_with_scope(pkg, scope.as_ref())
+    }
+
+    pub fn lookup_package_classes_with_scope(
+        &self,
+        pkg: &str,
+        scope: Option<&JarScope>,
+    ) -> Vec<&BinaryClass> {
         let Some(ids) = self.by_package.get(pkg) else {
             return Vec::new();
         };
         let mut ids = ids.clone();
-        self.order_class_indices(&mut ids);
+        self.order_class_indices(&mut ids, scope);
         ids.into_iter().map(|i| &self.classes[i as usize]).collect()
     }
 
     pub fn lookup_package_facade_members(&self, pkg: &str) -> Vec<(&BinaryClass, &BinaryMember)> {
+        let scope = current_jar_scope();
+        self.lookup_package_facade_members_with_scope(pkg, scope.as_ref())
+    }
+
+    pub fn lookup_package_facade_members_with_scope(
+        &self,
+        pkg: &str,
+        scope: Option<&JarScope>,
+    ) -> Vec<(&BinaryClass, &BinaryMember)> {
         let Some(pairs) = self.facade_by_package.get(pkg) else {
             return Vec::new();
         };
-        let mut pairs = pairs.clone();
-        self.order_class_pairs(&mut pairs);
-        pairs
-            .into_iter()
-            .map(|(ci, mi)| {
-                let cls = &self.classes[ci as usize];
-                (cls, &cls.members[mi as usize])
-            })
-            .collect()
+        self.ordered_facade_pairs(pairs.clone(), scope)
     }
 
     pub fn lookup_subpackages(&self, pkg_prefix: &str) -> &[Box<str>] {
@@ -1797,30 +1878,31 @@ impl BinaryIndex {
         &self,
         recv_simple: &str,
     ) -> Vec<(&BinaryClass, &BinaryMember)> {
+        let scope = current_jar_scope();
+        self.lookup_facade_extensions_for_receiver_with_scope(recv_simple, scope.as_ref())
+    }
+
+    pub fn lookup_facade_extensions_for_receiver_with_scope(
+        &self,
+        recv_simple: &str,
+        scope: Option<&JarScope>,
+    ) -> Vec<(&BinaryClass, &BinaryMember)> {
         let Some(pairs) = self.facade_ext_by_receiver.get(recv_simple) else {
             return Vec::new();
         };
-        let mut pairs = pairs.clone();
-        self.order_class_pairs(&mut pairs);
-        pairs
-            .into_iter()
-            .map(|(ci, mi)| {
-                let cls = &self.classes[ci as usize];
-                (cls, &cls.members[mi as usize])
-            })
-            .collect()
+        self.ordered_facade_pairs(pairs.clone(), scope)
     }
 
     pub fn generic_facade_extensions(&self) -> Vec<(&BinaryClass, &BinaryMember)> {
-        let mut pairs = self.facade_generic_extensions.clone();
-        self.order_class_pairs(&mut pairs);
-        pairs
-            .into_iter()
-            .map(|(ci, mi)| {
-                let cls = &self.classes[ci as usize];
-                (cls, &cls.members[mi as usize])
-            })
-            .collect()
+        let scope = current_jar_scope();
+        self.generic_facade_extensions_with_scope(scope.as_ref())
+    }
+
+    pub fn generic_facade_extensions_with_scope(
+        &self,
+        scope: Option<&JarScope>,
+    ) -> Vec<(&BinaryClass, &BinaryMember)> {
+        self.ordered_facade_pairs(self.facade_generic_extensions.clone(), scope)
     }
 
     pub fn lookup_facade_member(
@@ -1828,21 +1910,23 @@ impl BinaryIndex {
         pkg: &str,
         name: &str,
     ) -> Vec<(&BinaryClass, &BinaryMember)> {
+        let scope = current_jar_scope();
+        self.lookup_facade_member_with_scope(pkg, name, scope.as_ref())
+    }
+
+    pub fn lookup_facade_member_with_scope(
+        &self,
+        pkg: &str,
+        name: &str,
+        scope: Option<&JarScope>,
+    ) -> Vec<(&BinaryClass, &BinaryMember)> {
         let Some(pairs) = self
             .facade_members
             .get(&(pkg.to_string(), name.to_string()))
         else {
             return Vec::new();
         };
-        let mut pairs = pairs.clone();
-        self.order_class_pairs(&mut pairs);
-        pairs
-            .into_iter()
-            .map(|(ci, mi)| {
-                let cls = &self.classes[ci as usize];
-                (cls, &cls.members[mi as usize])
-            })
-            .collect()
+        self.ordered_facade_pairs(pairs.clone(), scope)
     }
 
     /// Arity-aware facade member lookup: prefers a member that accepts `arg_count`
@@ -1853,8 +1937,19 @@ impl BinaryIndex {
         name: &str,
         arg_count: Option<u16>,
     ) -> Option<(&BinaryClass, &BinaryMember)> {
+        let scope = current_jar_scope();
+        self.lookup_facade_member_best_with_scope(pkg, name, arg_count, scope.as_ref())
+    }
+
+    pub fn lookup_facade_member_best_with_scope(
+        &self,
+        pkg: &str,
+        name: &str,
+        arg_count: Option<u16>,
+        scope: Option<&JarScope>,
+    ) -> Option<(&BinaryClass, &BinaryMember)> {
         let ac = arg_count.map(usize::from);
-        self.lookup_facade_member(pkg, name)
+        self.lookup_facade_member_with_scope(pkg, name, scope)
             .into_iter()
             .min_by_key(|(_, m)| {
                 let Some(ac) = ac else {
@@ -1871,18 +1966,19 @@ impl BinaryIndex {
     }
 
     pub fn lookup_facade_by_name(&self, name: &str) -> Vec<(&BinaryClass, &BinaryMember)> {
+        let scope = current_jar_scope();
+        self.lookup_facade_by_name_with_scope(name, scope.as_ref())
+    }
+
+    pub fn lookup_facade_by_name_with_scope(
+        &self,
+        name: &str,
+        scope: Option<&JarScope>,
+    ) -> Vec<(&BinaryClass, &BinaryMember)> {
         let Some(pairs) = self.facade_by_name.get(name) else {
             return Vec::new();
         };
-        let mut pairs = pairs.clone();
-        self.order_class_pairs(&mut pairs);
-        pairs
-            .into_iter()
-            .map(|(ci, mi)| {
-                let cls = &self.classes[ci as usize];
-                (cls, &cls.members[mi as usize])
-            })
-            .collect()
+        self.ordered_facade_pairs(pairs.clone(), scope)
     }
 
     /// Look up non-static member extensions (`receiver_type.is_some()`, e.g. `RowScope.weight`,
@@ -1893,6 +1989,16 @@ impl BinaryIndex {
         owner_fqn: &str,
         name: &str,
     ) -> Vec<(&BinaryClass, &BinaryMember)> {
+        let scope = current_jar_scope();
+        self.lookup_member_extensions_on_with_scope(owner_fqn, name, scope.as_ref())
+    }
+
+    pub fn lookup_member_extensions_on_with_scope(
+        &self,
+        owner_fqn: &str,
+        name: &str,
+        scope: Option<&JarScope>,
+    ) -> Vec<(&BinaryClass, &BinaryMember)> {
         let mut out = Vec::new();
         let mut visited = rustc_hash::FxHashSet::default();
         let mut queue = vec![owner_fqn.to_string()];
@@ -1900,7 +2006,7 @@ impl BinaryIndex {
             if !visited.insert(fqn.clone()) {
                 continue;
             }
-            let Some(cls) = self.lookup_fqn(&fqn) else {
+            let Some(cls) = self.lookup_fqn_with_scope(&fqn, scope) else {
                 continue;
             };
             for mem in &cls.members {
@@ -1924,6 +2030,15 @@ impl BinaryIndex {
         &self,
         owner_fqn: &str,
     ) -> Vec<(&BinaryClass, &BinaryMember)> {
+        let scope = current_jar_scope();
+        self.lookup_all_member_extensions_on_with_scope(owner_fqn, scope.as_ref())
+    }
+
+    pub fn lookup_all_member_extensions_on_with_scope(
+        &self,
+        owner_fqn: &str,
+        scope: Option<&JarScope>,
+    ) -> Vec<(&BinaryClass, &BinaryMember)> {
         let mut out = Vec::new();
         let mut visited = rustc_hash::FxHashSet::default();
         let mut queue = vec![owner_fqn.to_string()];
@@ -1931,7 +2046,7 @@ impl BinaryIndex {
             if !visited.insert(fqn.clone()) {
                 continue;
             }
-            let Some(cls) = self.lookup_fqn(&fqn) else {
+            let Some(cls) = self.lookup_fqn_with_scope(&fqn, scope) else {
                 continue;
             };
             for mem in &cls.members {
@@ -1953,12 +2068,22 @@ impl BinaryIndex {
 
     /// O(log N + K) prefix lookup over indexed binary classes (excluding synthetic `FileFacade`s).
     pub fn lookup_classes_by_prefix(&self, prefix_lower: &str, limit: usize) -> Vec<&BinaryClass> {
+        let scope = current_jar_scope();
+        self.lookup_classes_by_prefix_with_scope(prefix_lower, limit, scope.as_ref())
+    }
+
+    pub fn lookup_classes_by_prefix_with_scope(
+        &self,
+        prefix_lower: &str,
+        limit: usize,
+        scope: Option<&JarScope>,
+    ) -> Vec<&BinaryClass> {
         let start = self
             .sorted_classes
             .partition_point(|(k, _)| k.as_ref() < prefix_lower);
         // With a scope installed, collect a bounded superset first so a preferred JAR's
         // duplicate is never cut off before ordering.
-        let cap = if Self::has_active_scope() {
+        let cap = if Self::has_active_scope(scope) {
             limit.saturating_mul(8).max(limit)
         } else {
             limit
@@ -1973,7 +2098,7 @@ impl BinaryIndex {
                 break;
             }
         }
-        self.order_class_indices(&mut ids);
+        self.order_class_indices(&mut ids, scope);
         ids.truncate(limit);
         ids.into_iter()
             .map(|ci| &self.classes[ci as usize])
@@ -1986,10 +2111,20 @@ impl BinaryIndex {
         prefix_lower: &str,
         limit: usize,
     ) -> Vec<(&BinaryClass, &BinaryMember)> {
+        let scope = current_jar_scope();
+        self.lookup_facade_by_prefix_with_scope(prefix_lower, limit, scope.as_ref())
+    }
+
+    pub fn lookup_facade_by_prefix_with_scope(
+        &self,
+        prefix_lower: &str,
+        limit: usize,
+        scope: Option<&JarScope>,
+    ) -> Vec<(&BinaryClass, &BinaryMember)> {
         let start = self
             .sorted_facade_members
             .partition_point(|(k, _, _)| k.as_ref() < prefix_lower);
-        let cap = if Self::has_active_scope() {
+        let cap = if Self::has_active_scope(scope) {
             limit.saturating_mul(8).max(limit)
         } else {
             limit
@@ -2004,7 +2139,7 @@ impl BinaryIndex {
                 break;
             }
         }
-        self.order_class_pairs(&mut pairs);
+        self.order_class_pairs(&mut pairs, scope);
         pairs.truncate(limit);
         pairs
             .into_iter()
@@ -7490,7 +7625,6 @@ mod tests {
 
     #[test]
     fn jar_scope_prefers_module_jar_and_keeps_build_logic_only_as_last_resort() {
-        clear_jar_scope();
         let mk = |fqn: &str, jar_id: u32| BinaryClass {
             value_class_underlying: None,
             fqn: fqn.to_string(),
@@ -7544,34 +7678,53 @@ mod tests {
 
         // :app prefers its own Foo, and a build-logic-only class stays resolvable as the
         // last candidate instead of disappearing (#490).
-        set_jar_scope(Some(JarScope {
+        let app_scope = JarScope {
             preferred: set(&[0]),
             build_script_only: set(&[1]),
-        }));
-        assert_eq!(idx.lookup_fqn("com.example.Foo").unwrap().jar_id, 0);
+        };
         assert_eq!(
-            idx.lookup_fqn("com.example.OnlyBuildLogic").unwrap().jar_id,
+            idx.lookup_fqn_with_scope("com.example.Foo", Some(&app_scope))
+                .unwrap()
+                .jar_id,
+            0
+        );
+        assert_eq!(
+            idx.lookup_fqn_with_scope("com.example.OnlyBuildLogic", Some(&app_scope))
+                .unwrap()
+                .jar_id,
             1,
             "the only definition must stay resolvable"
         );
 
         // :build-logic sees its own Foo version and its own classes.
-        set_jar_scope(Some(JarScope {
+        let build_logic_scope = JarScope {
             preferred: set(&[1]),
             build_script_only: set(&[1]),
-        }));
-        assert_eq!(idx.lookup_fqn("com.example.Foo").unwrap().jar_id, 1);
-        assert!(idx.lookup_fqn("com.example.OnlyBuildLogic").is_some());
+        };
+        assert_eq!(
+            idx.lookup_fqn_with_scope("com.example.Foo", Some(&build_logic_scope))
+                .unwrap()
+                .jar_id,
+            1
+        );
+        assert!(idx
+            .lookup_fqn_with_scope("com.example.OnlyBuildLogic", Some(&build_logic_scope))
+            .is_some());
 
         // Unknown/empty module set falls back to the global lookup unchanged.
-        set_jar_scope(Some(JarScope {
+        let unknown_scope = JarScope {
             preferred: set(&[]),
             build_script_only: set(&[1]),
-        }));
-        assert_eq!(idx.lookup_fqn("com.example.Foo").unwrap().jar_id, 0);
-        assert!(idx.lookup_fqn("com.example.OnlyBuildLogic").is_some());
-
-        clear_jar_scope();
+        };
+        assert_eq!(
+            idx.lookup_fqn_with_scope("com.example.Foo", Some(&unknown_scope))
+                .unwrap()
+                .jar_id,
+            0
+        );
+        assert!(idx
+            .lookup_fqn_with_scope("com.example.OnlyBuildLogic", Some(&unknown_scope))
+            .is_some());
     }
 
     /// #490: the module scope is a preference, not a filter. A class whose only definition
@@ -7579,7 +7732,6 @@ mod tests {
     /// must win when both exist.
     #[test]
     fn jar_scope_never_hides_the_only_definition() {
-        clear_jar_scope();
         let mk = |fqn: &str, jar_id: u32| BinaryClass {
             value_class_underlying: None,
             fqn: fqn.to_string(),
@@ -7614,25 +7766,71 @@ mod tests {
             }
             Arc::new(set)
         };
-        set_jar_scope(Some(JarScope {
+        let scope = JarScope {
             preferred: set(&[0]),
             build_script_only: set(&[1]),
-        }));
+        };
         assert_eq!(
-            idx.lookup_fqn("com.example.Foo").map(|c| c.jar_id),
+            idx.lookup_fqn_with_scope("com.example.Foo", Some(&scope))
+                .map(|c| c.jar_id),
             Some(1),
             "an unlisted JAR holding the only definition must stay resolvable"
         );
-        assert_eq!(idx.lookup_simple("Foo").len(), 1);
+        assert_eq!(idx.lookup_simple_with_scope("Foo", Some(&scope)).len(), 1);
 
         // Both JARs define Foo: the in-scope version wins, the other stays as fallback.
         idx.classes.push(mk("com.example.Foo", 0));
         idx.rebuild_maps();
-        assert_eq!(idx.lookup_fqn("com.example.Foo").map(|c| c.jar_id), Some(0));
-        let simple: Vec<u32> = idx.lookup_simple("Foo").iter().map(|c| c.jar_id).collect();
+        assert_eq!(
+            idx.lookup_fqn_with_scope("com.example.Foo", Some(&scope))
+                .map(|c| c.jar_id),
+            Some(0)
+        );
+        let simple: Vec<u32> = idx
+            .lookup_simple_with_scope("Foo", Some(&scope))
+            .iter()
+            .map(|c| c.jar_id)
+            .collect();
         assert_eq!(simple, vec![0, 1]);
+    }
 
-        clear_jar_scope();
+    #[test]
+    fn scoped_jar_scope_restores_previous_scope_on_drop() {
+        let set = |ids: &[u32]| {
+            let mut set = JarSet::default();
+            for &id in ids {
+                set.insert(id);
+            }
+            set
+        };
+        let outer = JarScope {
+            preferred: Arc::new(set(&[0])),
+            build_script_only: Arc::new(set(&[])),
+        };
+        let guard = scoped_jar_scope(Some(outer));
+        assert!(current_jar_scope()
+            .unwrap()
+            .preferred
+            .contains(0));
+        {
+            let inner = JarScope {
+                preferred: Arc::new(set(&[1])),
+                build_script_only: Arc::new(set(&[1])),
+            };
+            let _inner_guard = scoped_jar_scope(Some(inner));
+            let current = current_jar_scope().unwrap();
+            assert!(current.preferred.contains(1));
+            assert!(!current.preferred.contains(0));
+        }
+        assert!(
+            current_jar_scope().unwrap().preferred.contains(0),
+            "dropping the inner guard must restore the outer scope"
+        );
+        drop(guard);
+        assert!(
+            current_jar_scope().is_none(),
+            "dropping the outer guard must restore the empty scope"
+        );
     }
 
     #[test]
