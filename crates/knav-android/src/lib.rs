@@ -7,6 +7,7 @@ use walkdir::WalkDir;
 
 const ANDROID_NS: &str = "http://schemas.android.com/apk/res/android";
 const TOOLS_NS: &str = "http://schemas.android.com/tools";
+const APP_NS: &str = "http://schemas.android.com/apk/res-auto";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum ResourceKind {
@@ -174,12 +175,51 @@ pub struct ResourceReference {
     pub is_declaration: bool,
 }
 
+/// One `<argument>` declared on a Navigation SafeArgs destination.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NavigationArgument {
+    pub name: String,
+    /// Raw `app:argType` (`string`, `integer`, `reference`, a fully-qualified class, ...).
+    pub arg_type: Option<String>,
+    pub default_value: Option<String>,
+    pub nullable: bool,
+}
+
+/// One `<action>` of a Navigation destination.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NavigationAction {
+    /// `android:id` without the `@+id/`/`@id/` prefix.
+    pub id: Option<String>,
+    /// `app:destination` without the `@id/` prefix.
+    pub destination: Option<String>,
+}
+
+/// A Navigation graph destination (`<fragment>` / `<dialog>`) with the actions and arguments
+/// that SafeArgs turns into `<Dest>Directions` / `<Dest>Args`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NavigationDestination {
+    pub module_id: u32,
+    pub namespace: Option<String>,
+    pub file: PathBuf,
+    /// `android:id` without the `@+id/`/`@id/` prefix.
+    pub id: Option<String>,
+    /// Fully-qualified `android:name` of the destination class.
+    pub class_name: Option<String>,
+    pub is_dialog: bool,
+    pub actions: Vec<NavigationAction>,
+    pub arguments: Vec<NavigationArgument>,
+}
+
 #[derive(Debug, Default, Clone, Serialize, Deserialize)]
 pub struct AndroidResourceIndex {
     pub entries: Vec<ResourceEntry>,
     /// XML references (`@string/foo`, `?attr/bar`, manifest usages, ...), sorted by file/offset.
     #[serde(default)]
     pub references: Vec<ResourceReference>,
+    /// Navigation graph destinations, sorted by (file, id). Used to synthesize unbuilt
+    /// Navigation SafeArgs `*Directions` / `*Args` classes.
+    #[serde(default)]
+    pub navigation: Vec<NavigationDestination>,
     /// (kind, name) -> indices into `entries`
     #[serde(skip)]
     by_kind_name: FxHashMap<(ResourceKind, String), Vec<usize>>,
@@ -230,11 +270,12 @@ impl AndroidResourceIndex {
             .filter_map(|(_, ns, _)| ns.clone())
             .chain(manifests.iter().filter_map(|(_, ns, _)| ns.clone()))
             .collect();
-        let collected: Vec<(Vec<ResourceEntry>, Vec<ResourceReference>)> = inputs
+        let collected: Vec<(Vec<ResourceEntry>, Vec<ResourceReference>, Vec<NavigationDestination>)> = inputs
             .par_iter()
             .map(|(mod_id, ns, res_dirs)| {
                 let mut entries = Vec::new();
                 let mut references = Vec::new();
+                let mut navigation = Vec::new();
                 for res_dir in res_dirs {
                     index_res_dir(
                         *mod_id,
@@ -242,21 +283,25 @@ impl AndroidResourceIndex {
                         res_dir,
                         &mut entries,
                         &mut references,
+                        &mut navigation,
                     );
                 }
-                (entries, references)
+                (entries, references, navigation)
             })
             .collect();
 
         let mut entries = Vec::new();
         let mut references = Vec::new();
-        for (e, r) in collected {
+        let mut navigation = Vec::new();
+        for (e, r, n) in collected {
             entries.extend(e);
             references.extend(r);
+            navigation.extend(n);
         }
         // Explicit manifests are indexed independently of `res/` discovery. Manifests that
         // also sit next to a resource dir are indexed twice and deduplicated below.
         for (module_id, namespace, manifest) in manifests {
+            let mut ignored_navigation = Vec::new();
             index_single_res_file(
                 *module_id,
                 namespace.as_deref(),
@@ -264,6 +309,7 @@ impl AndroidResourceIndex {
                 None,
                 &mut entries,
                 &mut references,
+                &mut ignored_navigation,
             );
         }
         // The same manifest can be reached from several resource dirs of one module.
@@ -281,10 +327,20 @@ impl AndroidResourceIndex {
                 .as_deref()
                 .is_none_or(|ns| workspace_namespaces.contains(ns))
         });
+        // Deterministic order: the same graph reached through a symlinked resource dir must
+        // not change synthesis output.
+        navigation.sort_by(|a, b| {
+            a.file
+                .cmp(&b.file)
+                .then(a.id.cmp(&b.id))
+                .then(a.class_name.cmp(&b.class_name))
+        });
+        navigation.dedup();
 
         let mut idx = Self {
             entries,
             references,
+            navigation,
             by_kind_name: FxHashMap::default(),
             by_ns_kind_name: FxHashMap::default(),
             namespaces: FxHashSet::default(),
@@ -483,9 +539,14 @@ impl AndroidResourceIndex {
         }
         let before = self.entries.len();
         let before_refs = self.references.len();
+        let before_nav = self.navigation.len();
         self.entries.retain(|e| !targets.contains(&e.file));
         self.references.retain(|r| !targets.contains(&r.file));
-        if self.entries.len() != before || self.references.len() != before_refs {
+        self.navigation.retain(|n| !targets.contains(&n.file));
+        if self.entries.len() != before
+            || self.references.len() != before_refs
+            || self.navigation.len() != before_nav
+        {
             self.rebuild_maps();
         }
     }
@@ -518,9 +579,12 @@ impl AndroidResourceIndex {
         }
         let before_entries = self.entries.len();
         let before_refs = self.references.len();
+        let before_nav = self.navigation.len();
         self.entries.retain(|e| e.file != path && e.file != canon);
         self.references
             .retain(|r| r.file != path && r.file != canon);
+        self.navigation
+            .retain(|n| n.file != path && n.file != canon);
         let reindexed = text_override.is_some() || canon.is_file();
         if reindexed {
             let mut new_refs = Vec::new();
@@ -531,6 +595,7 @@ impl AndroidResourceIndex {
                 text_override,
                 &mut self.entries,
                 &mut new_refs,
+                &mut self.navigation,
             );
             new_refs.retain(|r| {
                 r.namespace
@@ -538,12 +603,20 @@ impl AndroidResourceIndex {
                     .is_none_or(|ns| allowed.contains(ns))
             });
             self.references.extend(new_refs);
+            self.navigation.sort_by(|a, b| {
+                a.file
+                    .cmp(&b.file)
+                    .then(a.id.cmp(&b.id))
+                    .then(a.class_name.cmp(&b.class_name))
+            });
+            self.navigation.dedup();
         }
         // A deletion of a file that was never indexed changes nothing: rebuilding every
         // map for it is pure waste (#462).
         if reindexed
             || self.entries.len() != before_entries
             || self.references.len() != before_refs
+            || self.navigation.len() != before_nav
         {
             self.rebuild_maps();
         }
@@ -963,6 +1036,7 @@ fn index_single_res_file(
     text_override: Option<&str>,
     out: &mut Vec<ResourceEntry>,
     refs: &mut Vec<ResourceReference>,
+    navigation: &mut Vec<NavigationDestination>,
 ) {
     let canon = canon_best_effort(path);
     let is_xml = canon.extension().and_then(|e| e.to_str()) == Some("xml");
@@ -1027,6 +1101,9 @@ fn index_single_res_file(
         if let Some(text) = read_text(&canon, text_override) {
             parse_xml_ids(module_id, namespace, &canon, &text, out);
             parse_xml_references(module_id, namespace, &canon, &text, refs, false);
+            if base_folder == "navigation" {
+                parse_navigation_graph(module_id, namespace, &canon, &text, navigation);
+            }
         }
     }
 }
@@ -1037,6 +1114,7 @@ fn index_res_dir(
     res_dir: &Path,
     out: &mut Vec<ResourceEntry>,
     refs: &mut Vec<ResourceReference>,
+    navigation: &mut Vec<NavigationDestination>,
 ) {
     if !res_dir.is_dir() {
         return;
@@ -1051,12 +1129,29 @@ fn index_res_dir(
         if !entry.file_type().is_file() {
             continue;
         }
-        index_single_res_file(module_id, namespace, entry.path(), None, out, refs);
+        index_single_res_file(
+            module_id,
+            namespace,
+            entry.path(),
+            None,
+            out,
+            refs,
+            navigation,
+        );
     }
     // The manifest sits next to `res/` (`.../src/main/res` -> `.../src/main/AndroidManifest.xml`).
     if let Some(manifest) = res_dir.parent().map(|p| p.join("AndroidManifest.xml")) {
         if manifest.is_file() {
-            index_single_res_file(module_id, namespace, &manifest, None, out, refs);
+            let mut ignored_navigation = Vec::new();
+            index_single_res_file(
+                module_id,
+                namespace,
+                &manifest,
+                None,
+                out,
+                refs,
+                &mut ignored_navigation,
+            );
         }
     }
 }
@@ -1270,6 +1365,98 @@ fn push_style_parent_references(
         let leading = raw_name.len() - raw_name.trim_start().len();
         let start = name_start + leading;
         emit(parent, start, start + parent.len());
+    }
+}
+
+/// Strip the `@+id/` / `@id/` prefix from a Navigation id reference.
+fn navigation_id(value: &str) -> Option<String> {
+    value
+        .trim()
+        .strip_prefix("@+id/")
+        .or_else(|| value.trim().strip_prefix("@id/"))
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+}
+
+/// Parse a `res/navigation/*.xml` graph into SafeArgs destinations. Nested graphs are walked
+/// with `descendants`, so a destination inside an `<include>`/nested `<navigation>` is found.
+/// Only direct `<action>`/`<argument>` children belong to a destination, matching what the
+/// SafeArgs plugin generates for `<Dest>Directions` / `<Dest>Args`.
+pub fn parse_navigation_graph(
+    module_id: u32,
+    namespace: Option<&str>,
+    path: &Path,
+    text: &str,
+    out: &mut Vec<NavigationDestination>,
+) {
+    let Ok(doc) = roxmltree::Document::parse(text) else {
+        return;
+    };
+    for node in doc.descendants().filter(|n| n.is_element()) {
+        let tag = node.tag_name().name();
+        if tag != "fragment" && tag != "dialog" {
+            continue;
+        }
+        let attr = |ns: &str, name: &str| {
+            node.attributes()
+                .find(|a| a.namespace() == Some(ns) && a.name() == name)
+                .map(|a| a.value().trim().to_string())
+                .filter(|v| !v.is_empty())
+        };
+        let mut actions = Vec::new();
+        let mut arguments = Vec::new();
+        for child in node.children().filter(|c| c.is_element()) {
+            match child.tag_name().name() {
+                "action" => {
+                    let cattr = |ns: &str, name: &str| {
+                        child
+                            .attributes()
+                            .find(|a| a.namespace() == Some(ns) && a.name() == name)
+                            .map(|a| a.value().trim().to_string())
+                            .filter(|v| !v.is_empty())
+                    };
+                    let id = cattr(ANDROID_NS, "id").and_then(|v| navigation_id(&v));
+                    let destination = cattr(APP_NS, "destination")
+                        .and_then(|v| navigation_id(&v));
+                    if id.is_some() || destination.is_some() {
+                        actions.push(NavigationAction { id, destination });
+                    }
+                }
+                "argument" => {
+                    let cattr = |ns: &str, name: &str| {
+                        child
+                            .attributes()
+                            .find(|a| a.namespace() == Some(ns) && a.name() == name)
+                            .map(|a| a.value().trim().to_string())
+                            .filter(|v| !v.is_empty())
+                    };
+                    let Some(name) = cattr(ANDROID_NS, "name") else {
+                        continue;
+                    };
+                    let nullable = cattr(APP_NS, "nullable")
+                        .or_else(|| cattr(ANDROID_NS, "nullable"))
+                        .is_some_and(|v| v == "true");
+                    arguments.push(NavigationArgument {
+                        name,
+                        arg_type: cattr(APP_NS, "argType")
+                            .or_else(|| cattr(ANDROID_NS, "argType")),
+                        default_value: cattr(ANDROID_NS, "defaultValue"),
+                        nullable,
+                    });
+                }
+                _ => {}
+            }
+        }
+        out.push(NavigationDestination {
+            module_id,
+            namespace: namespace.map(|s| s.to_string()),
+            file: path.to_path_buf(),
+            id: attr(ANDROID_NS, "id").and_then(|v| navigation_id(&v)),
+            class_name: attr(ANDROID_NS, "name"),
+            is_dialog: tag == "dialog",
+            actions,
+            arguments,
+        });
     }
 }
 
@@ -1782,6 +1969,84 @@ mod tests {
 
         let id = idx.lookup(None, ResourceKind::Id, "root_container", &[0]);
         assert_eq!(id.len(), 1);
+    }
+
+    #[test]
+    fn navigation_graph_destinations_actions_and_arguments_are_indexed() {
+        let tmp = tempdir().unwrap();
+        let res = tmp.path().join("res");
+        std::fs::create_dir_all(res.join("navigation")).unwrap();
+        let graph = res.join("navigation/nav_graph.xml");
+        std::fs::write(
+            &graph,
+            r#"<navigation xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:app="http://schemas.android.com/apk/res-auto"
+    android:id="@+id/nav_graph">
+  <fragment android:id="@+id/homeFragment"
+      android:name="com.example.app.home.HomeFragment">
+    <action android:id="@+id/action_homeFragment_to_detailFragment"
+        app:destination="@id/detailFragment" />
+    <argument android:name="userId" app:argType="string" />
+    <argument android:name="count" app:argType="integer"
+        android:defaultValue="0" />
+    <argument android:name="optional" app:argType="long"
+        app:nullable="true" />
+  </fragment>
+  <dialog android:id="@+id/detailFragment"
+      android:name="com.example.app.detail.DetailDialog">
+    <argument android:name="item" app:argType="com.example.model.Item" />
+  </dialog>
+</navigation>"#,
+        )
+        .unwrap();
+
+        let mut idx = AndroidResourceIndex::build(&[(
+            7,
+            Some("com.example.app".to_string()),
+            vec![res.clone()],
+        )]);
+        assert_eq!(idx.navigation.len(), 2, "one entry per destination");
+        let home = idx
+            .navigation
+            .iter()
+            .find(|d| d.id.as_deref() == Some("homeFragment"))
+            .expect("home destination");
+        assert_eq!(
+            home.class_name.as_deref(),
+            Some("com.example.app.home.HomeFragment")
+        );
+        assert_eq!(home.module_id, 7);
+        assert_eq!(
+            home.actions[0].id.as_deref(),
+            Some("action_homeFragment_to_detailFragment")
+        );
+        assert_eq!(home.actions[0].destination.as_deref(), Some("detailFragment"));
+        assert_eq!(home.arguments[0].name, "userId");
+        assert_eq!(home.arguments[0].arg_type.as_deref(), Some("string"));
+        assert_eq!(home.arguments[1].default_value.as_deref(), Some("0"));
+        assert!(home.arguments[2].nullable);
+        let dialog = idx
+            .navigation
+            .iter()
+            .find(|d| d.id.as_deref() == Some("detailFragment"))
+            .expect("dialog destination");
+        assert!(dialog.is_dialog);
+
+        // Incremental edits replace the file's destinations instead of duplicating them.
+        std::fs::write(
+            &graph,
+            r#"<navigation xmlns:android="http://schemas.android.com/apk/res/android">
+  <fragment android:id="@+id/homeFragment" android:name="com.example.app.Home" />
+</navigation>"#,
+        )
+        .unwrap();
+        idx.update_file(7, Some("com.example.app"), &graph);
+        assert_eq!(idx.navigation.len(), 1);
+        assert!(idx.navigation[0].actions.is_empty());
+        assert!(idx.navigation[0].arguments.is_empty());
+
+        idx.remove_file(&graph);
+        assert!(idx.navigation.is_empty());
     }
 
     #[test]

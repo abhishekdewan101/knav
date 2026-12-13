@@ -163,7 +163,10 @@ const WORKSPACE_CACHE_VERSION: u32 = 48;
 /// v8: `AndroidManifest.xml` files are indexed as first-class project inputs (not only as a
 ///     side effect of an adjacent `res/` directory), and the stamp manifest records them
 ///     explicitly, so a v7 cache can silently lack manifest-only references (#431).
-const ANDROID_RES_CACHE_VERSION: u32 = 9;
+/// v9: `AndroidResourceIndex::navigation` records `res/navigation/**` SafeArgs destinations,
+///     actions and arguments, so a v8 cache would silently lack the synthesized
+///     `*Directions` / `*Args` surface (#483).
+const ANDROID_RES_CACHE_VERSION: u32 = 10;
 
 #[derive(Debug, Clone)]
 pub struct IndexStats {
@@ -1767,6 +1770,16 @@ impl WorkspaceIndex {
                     });
                 }
             }
+            // Navigation SafeArgs (`*Directions` / `*Args`) for graphs that have not been
+            // code-generated yet. Runs for every module with navigation resources.
+            synthesize_navigation_safeargs(
+                m,
+                project,
+                files,
+                android_res,
+                &mut module_classes,
+                &mut hasher,
+            );
             if !reuse_or_store_module(
                 &mut synthesis,
                 binary,
@@ -3826,6 +3839,508 @@ fn layout_variant_rank(path: &Path) -> u8 {
         .and_then(|n| n.to_str())
         .unwrap_or("");
     u8::from(dir.contains('-'))
+}
+
+/// Android build-type tokens. A source set whose only token is one of these is a build type;
+/// one that combines a flavor with a build type (`freeDebug`) is a variant.
+const ANDROID_BUILD_TYPES: &[&str] = &[
+    "debug",
+    "release",
+    "staging",
+    "benchmark",
+    "qa",
+    "profile",
+    "canary",
+    "beta",
+    "alpha",
+    "dev",
+    "internal",
+    "prod",
+    "production",
+    "dogfood",
+    "foss",
+    "play",
+    "enterprise",
+];
+
+/// Split a source-set name on separators and camel-case boundaries (`freeDebug` ->
+/// `[free, Debug]`).
+fn variant_tokens(name: &str) -> Vec<String> {
+    let mut tokens = Vec::new();
+    let mut current = String::new();
+    let mut prev_lower = false;
+    for ch in name.chars() {
+        if !ch.is_alphanumeric() {
+            if !current.is_empty() {
+                tokens.push(std::mem::take(&mut current));
+            }
+            prev_lower = false;
+            continue;
+        }
+        if ch.is_uppercase() && prev_lower && !current.is_empty() {
+            tokens.push(std::mem::take(&mut current));
+        }
+        prev_lower = ch.is_lowercase() || ch.is_numeric();
+        current.push(ch);
+    }
+    if !current.is_empty() {
+        tokens.push(current);
+    }
+    tokens
+}
+
+/// Variant precedence for duplicate FQNs. `0` is test-only output (never wins over
+/// production), then `main` < build type < flavor < flavor+build-type variant.
+///
+/// The project model carries source-set names but no active-variant graph (that is WP-1.3),
+/// so this ranking is deliberately local and heuristic; ties fall back to the lexicographically
+/// smaller file path at every call site, which makes the result independent of walk order.
+fn source_set_variant_rank_name(name: &str) -> u8 {
+    let lower = name.to_ascii_lowercase();
+    if lower.contains("test") || lower.contains("fixture") {
+        return 0;
+    }
+    if lower == "main" {
+        return 1;
+    }
+    let tokens: Vec<String> = variant_tokens(name)
+        .into_iter()
+        .map(|t| t.to_ascii_lowercase())
+        .collect();
+    let build_types = tokens
+        .iter()
+        .filter(|t| ANDROID_BUILD_TYPES.contains(&t.as_str()))
+        .count();
+    match build_types {
+        0 => 3, // flavor-only
+        _ if tokens.len() == 1 => 2,
+        _ => 4, // flavor + build type (the active-variant shape)
+    }
+}
+
+/// Rank a file by the source set that owns it. Project source/generated/resource roots are
+/// matched first (they know the real source-set name even for `build/generated/...`), then a
+/// path-component fallback keeps unstamped generated trees deterministic.
+fn source_set_variant_rank(project: &WorkspaceModel, path: &Path) -> u8 {
+    let canon = canonicalize_best_effort(path);
+    let mut best: Option<(usize, u8)> = None;
+    for module in &project.modules {
+        for ss in &module.source_sets {
+            for dir in ss
+                .source_dirs
+                .iter()
+                .chain(ss.generated_dirs.iter())
+                .chain(ss.resource_dirs.iter())
+            {
+                let dir = canonicalize_best_effort(dir);
+                if !canon.starts_with(&dir) {
+                    continue;
+                }
+                let depth = dir.as_os_str().len();
+                let rank = source_set_variant_rank_name(&ss.name);
+                if best.is_none_or(|(best_depth, best_rank)| {
+                    depth > best_depth || (depth == best_depth && rank > best_rank)
+                }) {
+                    best = Some((depth, rank));
+                }
+            }
+        }
+    }
+    if let Some((_, rank)) = best {
+        return rank;
+    }
+    // Fallback: the nearest path component that names a known source set.
+    let comps: Vec<String> = canon
+        .components()
+        .filter_map(|c| c.as_os_str().to_str().map(|s| s.to_string()))
+        .collect();
+    for comp in comps.iter().rev().skip(1) {
+        let lower = comp.to_ascii_lowercase();
+        if lower == "main"
+            || variant_tokens(comp)
+                .iter()
+                .any(|t| ANDROID_BUILD_TYPES.contains(&t.to_ascii_lowercase().as_str()))
+        {
+            return source_set_variant_rank_name(comp);
+        }
+    }
+    0
+}
+
+/// Kotlin type of a SafeArgs `<argument>`.
+fn safe_args_type(arg: &knav_android::NavigationArgument) -> String {
+    let raw = arg.arg_type.as_deref().unwrap_or("string");
+    let base = match raw {
+        "string" => "String",
+        "string[]" => "Array<String>",
+        "integer" => "Int",
+        "integer[]" => "IntArray",
+        "long" => "Long",
+        "long[]" => "LongArray",
+        "float" => "Float",
+        "float[]" => "FloatArray",
+        "boolean" => "Boolean",
+        "boolean[]" => "BooleanArray",
+        "reference" => "android.os.Parcelable",
+        // A fully-qualified enum/parcelable type is written verbatim by SafeArgs.
+        other if other.contains('.') => other,
+        _ => "String",
+    };
+    if arg.nullable && !base.ends_with('?') {
+        format!("{base}?")
+    } else {
+        base.to_string()
+    }
+}
+
+fn safe_args_param(arg: &knav_android::NavigationArgument) -> knav_binary::BinaryParam {
+    knav_binary::BinaryParam {
+        name: arg.name.clone(),
+        ty: safe_args_type(arg),
+        has_default: arg.default_value.is_some(),
+        is_vararg: false,
+    }
+}
+
+/// `action_home_to_detail` / `homeToDetail` -> `actionHomeToDetail`, matching SafeArgs'
+/// action method naming.
+fn safe_args_action_method_name(action_id: &str) -> String {
+    let pascal = pascal_case(action_id);
+    let mut ch = pascal.chars();
+    let camel = match ch.next() {
+        Some(first) => first.to_lowercase().collect::<String>() + ch.as_str(),
+        None => String::new(),
+    };
+    if camel.starts_with("action") {
+        camel
+    } else {
+        format!("action{pascal}")
+    }
+}
+
+/// `actionHomeToDetail` -> `ACTION_HOME_TO_DETAIL`.
+fn action_constant_name(method: &str) -> String {
+    let stem = method.strip_prefix("action").unwrap_or(method);
+    let mut out = String::from("ACTION_");
+    let mut prev_lower = false;
+    for ch in stem.chars() {
+        if !ch.is_alphanumeric() {
+            if !out.ends_with('_') {
+                out.push('_');
+            }
+            prev_lower = false;
+            continue;
+        }
+        if ch.is_uppercase() && prev_lower {
+            out.push('_');
+        }
+        out.push(ch.to_ascii_uppercase());
+        prev_lower = ch.is_lowercase() || ch.is_numeric();
+    }
+    out
+}
+
+/// Destination package + simple name. SafeArgs emits `<Dest>Directions` / `<Dest>Args` in the
+/// destination class's package, falling back to the module namespace for id-only graphs.
+fn safe_args_destination_name(
+    dest: &knav_android::NavigationDestination,
+) -> Option<(String, String)> {
+    match dest.class_name.as_deref() {
+        Some(class) => match class.rsplit_once('.') {
+            Some((pkg, simple)) if !pkg.is_empty() && !simple.is_empty() => {
+                Some((pkg.to_string(), simple.to_string()))
+            }
+            _ => dest
+                .namespace
+                .clone()
+                .filter(|ns| !ns.is_empty())
+                .map(|ns| (ns, class.to_string())),
+        },
+        None => {
+            let id = dest.id.as_deref()?;
+            Some((dest.namespace.clone()?, pascal_case(id)))
+        }
+    }
+}
+
+/// Synthesize unbuilt Navigation SafeArgs classes for one module.
+///
+/// Duplicate destination FQNs (the same graph in `main` and `freeDebug`) are resolved by
+/// [`source_set_variant_rank`]: the higher-ranked source set wins, and equal ranks fall back
+/// to the lexicographically smaller path so the result never depends on walk order.
+fn synthesize_navigation_safeargs(
+    module: &knav_project::ModuleInfo,
+    project: &WorkspaceModel,
+    files: &[IndexedFile],
+    android_res: &AndroidResourceIndex,
+    module_classes: &mut Vec<knav_binary::BinaryClass>,
+    hasher: &mut std::collections::hash_map::DefaultHasher,
+) {
+    use std::hash::Hash;
+
+    let generated_stems: FxHashSet<String> = files
+        .iter()
+        .filter(|f| f.module_id == module.id && f.is_generated && !f.is_deleted && !f.is_external)
+        .filter_map(|f| f.path.file_stem().map(|s| s.to_string_lossy().to_string()))
+        .collect();
+
+    // (package, simple) -> (variant rank, destination). Higher rank wins; equal rank keeps
+    // the lexicographically smaller file, then the smaller destination id.
+    let mut best: BTreeMap<(String, String), (u8, &knav_android::NavigationDestination)> =
+        BTreeMap::new();
+    for dest in android_res
+        .navigation
+        .iter()
+        .filter(|d| d.module_id == module.id.0)
+    {
+        let Some(key) = safe_args_destination_name(dest) else {
+            continue;
+        };
+        let rank = source_set_variant_rank(project, &dest.file);
+        match best.entry(key) {
+            std::collections::btree_map::Entry::Vacant(slot) => {
+                slot.insert((rank, dest));
+            }
+            std::collections::btree_map::Entry::Occupied(mut slot) => {
+                let (old_rank, old_dest) = *slot.get();
+                if rank > old_rank
+                    || (rank == old_rank
+                        && (dest.file.as_path(), &dest.id)
+                            < (old_dest.file.as_path(), &old_dest.id))
+                {
+                    slot.insert((rank, dest));
+                }
+            }
+        }
+    }
+
+    // Target destination id -> arguments, for action method parameters.
+    let mut args_by_id: FxHashMap<&str, Vec<knav_binary::BinaryParam>> = FxHashMap::default();
+    for (_, (_, dest)) in &best {
+        if let Some(id) = dest.id.as_deref() {
+            args_by_id.insert(id, dest.arguments.iter().map(safe_args_param).collect());
+        }
+    }
+
+    for ((pkg, simple), (rank, dest)) in &best {
+        rank.hash(hasher);
+        pkg.hash(hasher);
+        simple.hash(hasher);
+        dest.file.hash(hasher);
+        dest.id.hash(hasher);
+        for arg in &dest.arguments {
+            arg.name.hash(hasher);
+            arg.arg_type.hash(hasher);
+            arg.default_value.hash(hasher);
+            arg.nullable.hash(hasher);
+        }
+        for action in &dest.actions {
+            action.id.hash(hasher);
+            action.destination.hash(hasher);
+        }
+
+        let args_fqn = format!("{pkg}.{simple}Args");
+        let directions_fqn = format!("{pkg}.{simple}Directions");
+        let has_args_file = generated_stems.contains(&format!("{simple}Args"));
+        let has_directions_file = generated_stems.contains(&format!("{simple}Directions"));
+        has_args_file.hash(hasher);
+        has_directions_file.hash(hasher);
+
+        let params: Vec<knav_binary::BinaryParam> =
+            dest.arguments.iter().map(safe_args_param).collect();
+
+        // <Dest>Args: one property per argument plus `fromBundle` / `fromSavedStateHandle`.
+        if !params.is_empty() && !has_args_file {
+            let mut members: Vec<knav_binary::BinaryMember> = params
+                .iter()
+                .map(|p| {
+                    knav_binary::BinaryMember::new(
+                        p.name.as_str(),
+                        false,
+                        false,
+                        false,
+                        false,
+                        false,
+                        false,
+                        None,
+                        Vec::new(),
+                        Vec::new(),
+                        &[],
+                        p.ty.clone(),
+                    )
+                })
+                .collect();
+            members.push(knav_binary::BinaryMember::new(
+                "toBundle",
+                true,
+                false,
+                false,
+                false,
+                false,
+                false,
+                None,
+                Vec::new(),
+                Vec::new(),
+                &[],
+                "android.os.Bundle",
+            ));
+            module_classes.push(knav_binary::BinaryClass {
+                fqn: args_fqn.clone(),
+                simple_name: format!("{simple}Args"),
+                package: pkg.clone(),
+                kind: knav_binary::BinaryClassKind::Class,
+                super_fqn: None,
+                interfaces: vec!["androidx.navigation.NavArgs".to_string()],
+                members,
+                ctor_params: vec![params.clone()],
+                type_params: Vec::new(),
+                type_param_decls: Vec::new(),
+                typealiases: Vec::new(),
+                value_class_underlying: None,
+                jar_id: SYNTHESIZED_JAR_ID,
+                is_deprecated: false,
+            });
+            let companion_members = vec![
+                knav_binary::BinaryMember::new(
+                    "fromBundle",
+                    true,
+                    false,
+                    false,
+                    false,
+                    false,
+                    false,
+                    None,
+                    vec!["android.os.Bundle".to_string()],
+                    vec!["bundle".to_string()],
+                    &[],
+                    args_fqn.clone(),
+                ),
+                knav_binary::BinaryMember::new(
+                    "fromSavedStateHandle",
+                    true,
+                    false,
+                    false,
+                    false,
+                    false,
+                    false,
+                    None,
+                    vec!["androidx.lifecycle.SavedStateHandle".to_string()],
+                    vec!["savedStateHandle".to_string()],
+                    &[],
+                    args_fqn.clone(),
+                ),
+            ];
+            module_classes.push(knav_binary::BinaryClass {
+                fqn: format!("{args_fqn}.Companion"),
+                simple_name: "Companion".to_string(),
+                package: pkg.clone(),
+                kind: knav_binary::BinaryClassKind::Object,
+                super_fqn: None,
+                interfaces: Vec::new(),
+                members: companion_members,
+                ctor_params: Vec::new(),
+                type_params: Vec::new(),
+                type_param_decls: Vec::new(),
+                typealiases: Vec::new(),
+                value_class_underlying: None,
+                jar_id: SYNTHESIZED_JAR_ID,
+                is_deprecated: false,
+            });
+        }
+
+        // <Dest>Directions: a companion action method per <action>, returning NavDirections.
+        if !has_directions_file && !dest.actions.is_empty() {
+            let mut companion_members = Vec::new();
+            let mut seen: FxHashSet<String> = FxHashSet::default();
+            for action in &dest.actions {
+                let method = match action.id.as_deref() {
+                    Some(id) => safe_args_action_method_name(id),
+                    None => {
+                        let target = action
+                            .destination
+                            .as_deref()
+                            .map(pascal_case)
+                            .unwrap_or_else(|| "Destination".to_string());
+                        format!("action{simple}To{target}")
+                    }
+                };
+                if !seen.insert(method.clone()) {
+                    continue;
+                }
+                let action_params = action
+                    .destination
+                    .as_deref()
+                    .and_then(|d| args_by_id.get(d))
+                    .cloned()
+                    .unwrap_or_default();
+                companion_members.push(knav_binary::BinaryMember::new(
+                    method.as_str(),
+                    true,
+                    false,
+                    false,
+                    false,
+                    false,
+                    false,
+                    None,
+                    action_params.iter().map(|p| p.ty.clone()).collect(),
+                    action_params.iter().map(|p| p.name.clone()).collect(),
+                    &action_params
+                        .iter()
+                        .map(|p| p.has_default)
+                        .collect::<Vec<_>>(),
+                    "androidx.navigation.NavDirections",
+                ));
+                companion_members.push(knav_binary::BinaryMember::new(
+                    action_constant_name(&method),
+                    false,
+                    false,
+                    false,
+                    false,
+                    false,
+                    false,
+                    None,
+                    Vec::new(),
+                    Vec::new(),
+                    &[],
+                    "Int",
+                ));
+            }
+            if !companion_members.is_empty() {
+                module_classes.push(knav_binary::BinaryClass {
+                    fqn: directions_fqn.clone(),
+                    simple_name: format!("{simple}Directions"),
+                    package: pkg.clone(),
+                    kind: knav_binary::BinaryClassKind::Class,
+                    super_fqn: None,
+                    interfaces: Vec::new(),
+                    members: Vec::new(),
+                    ctor_params: Vec::new(),
+                    type_params: Vec::new(),
+                    type_param_decls: Vec::new(),
+                    typealiases: Vec::new(),
+                    value_class_underlying: None,
+                    jar_id: SYNTHESIZED_JAR_ID,
+                    is_deprecated: false,
+                });
+                module_classes.push(knav_binary::BinaryClass {
+                    fqn: format!("{directions_fqn}.Companion"),
+                    simple_name: "Companion".to_string(),
+                    package: pkg.clone(),
+                    kind: knav_binary::BinaryClassKind::Object,
+                    super_fqn: None,
+                    interfaces: Vec::new(),
+                    members: companion_members,
+                    ctor_params: Vec::new(),
+                    type_params: Vec::new(),
+                    type_param_decls: Vec::new(),
+                    typealiases: Vec::new(),
+                    value_class_underlying: None,
+                    jar_id: SYNTHESIZED_JAR_ID,
+                    is_deprecated: false,
+                });
+            }
+        }
+    }
 }
 
 /// Merged ViewBinding layout shape across qualifier variants.
@@ -6268,6 +6783,225 @@ mod tests {
             forward,
             "qualifier merge must not depend on resource entry order"
         );
+    }
+
+    /// #483: Navigation SafeArgs classes are synthesized when AGP has not generated them,
+    /// with action methods on the Directions companion and Args properties/factories.
+    #[test]
+    fn navigation_safeargs_is_synthesized_when_not_generated() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().to_path_buf();
+        let src = root.join("src/main/kotlin");
+        let res = root.join("src/main/res");
+        fs::create_dir_all(&src).unwrap();
+        fs::create_dir_all(res.join("navigation")).unwrap();
+        fs::write(src.join("A.kt"), "package com.example\nclass A\n").unwrap();
+        fs::write(
+            res.join("navigation/nav_graph.xml"),
+            r#"<navigation xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:app="http://schemas.android.com/apk/res-auto" android:id="@+id/nav_graph">
+  <fragment android:id="@+id/homeFragment" android:name="com.example.ui.home.HomeFragment">
+    <action android:id="@+id/action_homeFragment_to_detailFragment"
+        app:destination="@id/detailFragment" />
+    <argument android:name="userId" app:argType="string" />
+    <argument android:name="count" app:argType="integer" android:defaultValue="0" />
+  </fragment>
+  <fragment android:id="@+id/detailFragment" android:name="com.example.ui.detail.DetailFragment">
+    <argument android:name="itemId" app:argType="long" />
+  </fragment>
+</navigation>"#,
+        )
+        .unwrap();
+
+        let mut model = single_module_model(&root, &src);
+        model.modules[0].is_android = true;
+        model.modules[0].source_sets[0].resource_dirs = vec![res];
+        let index = WorkspaceIndex::build_from_model(
+            model,
+            BuildOptions {
+                use_disk_cache: false,
+                index_binaries: false,
+                static_project_only: true,
+            },
+        )
+        .unwrap();
+
+        let args = index
+            .binary
+            .lookup_fqn("com.example.ui.home.HomeFragmentArgs")
+            .expect("HomeFragmentArgs");
+        let ctor = &args.ctor_params[0];
+        assert_eq!(
+            ctor.iter().map(|p| p.name.as_str()).collect::<Vec<_>>(),
+            vec!["userId", "count"]
+        );
+        assert_eq!(ctor[0].ty, "String");
+        assert_eq!(ctor[1].ty, "Int");
+        assert!(ctor[1].has_default, "android:defaultValue gives a default");
+        assert!(args.members.iter().any(|m| &*m.name == "userId"));
+        assert!(args.members.iter().any(|m| &*m.name == "toBundle"));
+
+        let args_companion = index
+            .binary
+            .lookup_fqn("com.example.ui.home.HomeFragmentArgs.Companion")
+            .expect("Args companion");
+        for name in ["fromBundle", "fromSavedStateHandle"] {
+            let m = args_companion
+                .members
+                .iter()
+                .find(|m| &*m.name == name)
+                .unwrap_or_else(|| panic!("missing {name}"));
+            assert_eq!(&*m.return_type, "com.example.ui.home.HomeFragmentArgs");
+        }
+
+        let directions = index
+            .binary
+            .lookup_fqn("com.example.ui.home.HomeFragmentDirections.Companion")
+            .expect("Directions companion");
+        let action = directions
+            .members
+            .iter()
+            .find(|m| &*m.name == "actionHomeFragmentToDetailFragment")
+            .expect("action method");
+        assert_eq!(&*action.return_type, "androidx.navigation.NavDirections");
+        assert_eq!(
+            action
+                .params
+                .as_ref()
+                .unwrap()
+                .names
+                .iter()
+                .map(|n| n.to_string())
+                .collect::<Vec<_>>(),
+            vec!["itemId"],
+            "action parameters come from the target destination"
+        );
+        assert!(
+            directions
+                .members
+                .iter()
+                .any(|m| &*m.name == "ACTION_HOME_FRAGMENT_TO_DETAIL_FRAGMENT")
+        );
+
+        // A generated Args file on disk suppresses only that class.
+        let generated = root.join("build/generated/safeargs");
+        fs::create_dir_all(&generated).unwrap();
+        fs::write(
+            generated.join("HomeFragmentArgs.kt"),
+            "package com.example.ui.home\nclass HomeFragmentArgs\n",
+        )
+        .unwrap();
+        let mut model2 = single_module_model(&root, &src);
+        model2.modules[0].is_android = true;
+        model2.modules[0].source_sets[0].resource_dirs =
+            vec![root.join("src/main/res")];
+        model2.modules[0].source_sets[0].generated_dirs = vec![generated];
+        let index2 = WorkspaceIndex::build_from_model(
+            model2,
+            BuildOptions {
+                use_disk_cache: false,
+                index_binaries: false,
+                static_project_only: true,
+            },
+        )
+        .unwrap();
+        assert!(
+            index2
+                .binary
+                .lookup_fqn("com.example.ui.home.HomeFragmentArgs")
+                .is_none(),
+            "generated Args must suppress synthesis"
+        );
+        assert!(
+            index2
+                .binary
+                .lookup_fqn("com.example.ui.home.HomeFragmentDirections.Companion")
+                .is_some(),
+            "Directions still synthesize"
+        );
+    }
+
+    /// #483: duplicate destination FQNs across `main` and `freeDebug` resolve to the variant
+    /// source set (`main` < build type < flavor < variant), independent of walk order.
+    #[test]
+    fn safeargs_duplicate_fqn_prefers_variant_source_set() {
+        assert!(
+            source_set_variant_rank_name("main")
+                < source_set_variant_rank_name("debug")
+        );
+        assert!(
+            source_set_variant_rank_name("debug")
+                < source_set_variant_rank_name("free")
+        );
+        assert!(
+            source_set_variant_rank_name("free")
+                < source_set_variant_rank_name("freeDebug")
+        );
+        assert_eq!(source_set_variant_rank_name("androidTest"), 0);
+
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().to_path_buf();
+        let src = root.join("src/main/kotlin");
+        let main_res = root.join("src/main/res");
+        let variant_res = root.join("src/freeDebug/res");
+        fs::create_dir_all(&src).unwrap();
+        for res in [&main_res, &variant_res] {
+            fs::create_dir_all(res.join("navigation")).unwrap();
+        }
+        fs::write(src.join("A.kt"), "package com.example\nclass A\n").unwrap();
+        fs::write(
+            main_res.join("navigation/nav.xml"),
+            r#"<navigation xmlns:android="http://schemas.android.com/apk/res/android" xmlns:app="http://schemas.android.com/apk/res-auto">
+  <fragment android:id="@+id/homeFragment" android:name="com.example.HomeFragment">
+    <argument android:name="fromMain" app:argType="string" />
+  </fragment>
+</navigation>"#,
+        )
+        .unwrap();
+        fs::write(
+            variant_res.join("navigation/nav.xml"),
+            r#"<navigation xmlns:android="http://schemas.android.com/apk/res/android" xmlns:app="http://schemas.android.com/apk/res-auto">
+  <fragment android:id="@+id/homeFragment" android:name="com.example.HomeFragment">
+    <argument android:name="fromVariant" app:argType="integer" />
+  </fragment>
+</navigation>"#,
+        )
+        .unwrap();
+
+        let mut model = single_module_model(&root, &src);
+        model.modules[0].is_android = true;
+        model.modules[0].source_sets[0].resource_dirs = vec![main_res.clone()];
+        model.modules[0].source_sets.push(SourceSet {
+            name: "freeDebug".to_string(),
+            kind: SourceSetKind::Main,
+            source_dirs: Vec::new(),
+            generated_dirs: Vec::new(),
+            resource_dirs: vec![variant_res.clone()],
+            manifest: None,
+            depends_on: Vec::new(),
+        });
+        assert!(
+            source_set_variant_rank(&model, &variant_res.join("navigation/nav.xml"))
+                > source_set_variant_rank(&model, &main_res.join("navigation/nav.xml"))
+        );
+        let index = WorkspaceIndex::build_from_model(
+            model,
+            BuildOptions {
+                use_disk_cache: false,
+                index_binaries: false,
+                static_project_only: true,
+            },
+        )
+        .unwrap();
+        let args = index
+            .binary
+            .lookup_fqn("com.example.HomeFragmentArgs")
+            .expect("HomeFragmentArgs");
+        let names: Vec<&str> = args.ctor_params[0]
+            .iter()
+            .map(|p| p.name.as_str())
+            .collect();
+        assert_eq!(names, vec!["fromVariant"], "freeDebug wins over main");
     }
 
     /// #153: synthesized ViewBinding classes expose typed id fields plus static
