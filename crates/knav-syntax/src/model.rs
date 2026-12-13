@@ -26,9 +26,10 @@ use std::sync::{Mutex, OnceLock, RwLock};
 /// when it is re-parsed or removed. A slot index is recycled once the count reaches zero, but
 /// every handle also carries the slot generation it was created in. A stale handle therefore
 /// never observes the string of a later occupant: it resolves its own retired allocation,
-/// which stays alive until [`reclaim_retired_if_quiescent`] frees it (and for the lifetime
-/// of the process otherwise). Ad-hoc interns that never enter an index are kept for the
-/// lifetime of the process as well.
+/// which is pinned by the first read and stays alive for the rest of the process.
+/// [`reclaim_retired_if_quiescent`] frees only retired allocations that no handle has ever
+/// resolved. Ad-hoc interns that never enter an index are kept for the lifetime of the
+/// process as well.
 #[derive(Clone, Copy)]
 pub struct Symbol(NonZeroU32);
 
@@ -79,13 +80,25 @@ impl<T> InternSlot<T> {
     }
 }
 
+/// One retired allocation kept for stale handles.
+///
+/// `pinned` is set (under the map lock) the first time a reader resolves the entry. A pinned
+/// allocation is never freed: `as_str`/`as_slice` hand out `&'static` references into it that
+/// the type system cannot tie to a guard, so there is no point at which reclamation could
+/// prove the reference is gone. Unpinned entries have never been handed to a reader and are
+/// safe to free from [`reclaim_retired_if_quiescent`].
+struct RetiredAlloc {
+    ptr: usize,
+    pinned: bool,
+}
+
 /// Retired allocations indexed by `(slot id, generation)`. Handles are `Copy` and untracked,
 /// so an allocation can never be proven unreachable; retiring it keeps every stale handle
 /// valid while the map entry and slot index are reclaimed. Entries are removed only by
 /// [`reclaim_retired_if_quiescent`], which the caller may run when no transient handle can
 /// still reference them.
-static RETIRED_SYMBOLS: OnceLock<Mutex<HashMap<u64, usize>>> = OnceLock::new();
-static RETIRED_CHAINS: OnceLock<Mutex<HashMap<u64, usize>>> = OnceLock::new();
+static RETIRED_SYMBOLS: OnceLock<Mutex<HashMap<u64, RetiredAlloc>>> = OnceLock::new();
+static RETIRED_CHAINS: OnceLock<Mutex<HashMap<u64, RetiredAlloc>>> = OnceLock::new();
 
 static SYMBOL_SLOTS: [OnceLock<Box<[InternSlot<String>]>>; SYMBOL_MAX_CHUNKS] =
     [const { OnceLock::new() }; SYMBOL_MAX_CHUNKS];
@@ -170,7 +183,13 @@ fn reclaim_symbol_locked(it: &mut StringInterner, id: u32) {
     retired_symbols()
         .lock()
         .unwrap_or_else(|e| e.into_inner())
-        .insert(retired_key(id, generation), raw as usize);
+        .insert(
+            retired_key(id, generation),
+            RetiredAlloc {
+                ptr: raw as usize,
+                pinned: false,
+            },
+        );
     slot.ptr.store(ptr::null_mut(), Ordering::Release);
     it.map.remove(key);
     if generation < SLOT_MAX_GENERATION {
@@ -184,16 +203,21 @@ fn reclaim_symbol_locked(it: &mut StringInterner, id: u32) {
     }
 }
 
-fn retired_symbols() -> &'static Mutex<HashMap<u64, usize>> {
+fn retired_symbols() -> &'static Mutex<HashMap<u64, RetiredAlloc>> {
     RETIRED_SYMBOLS.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
 fn retired_symbol(id: u32, generation: u32) -> Option<&'static str> {
-    let ptr = *retired_symbols()
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .get(&retired_key(id, generation))?;
-    // SAFETY: retired allocations are never freed.
+    let ptr = {
+        let mut retired = retired_symbols().lock().unwrap_or_else(|e| e.into_inner());
+        let entry = retired.get_mut(&retired_key(id, generation))?;
+        // Pin before handing out the reference. Reclamation drains only unpinned entries
+        // while holding this same lock, so a pinned allocation can never be freed.
+        entry.pinned = true;
+        entry.ptr
+    };
+    // SAFETY: the entry was pinned under the retired-map lock above and `pinned` is never
+    // cleared, so `reclaim_retired_if_quiescent` never frees this allocation.
     Some(unsafe { &*(ptr as *const String) }.as_str())
 }
 
@@ -536,7 +560,13 @@ fn reclaim_chain_locked(it: &mut ChainInterner, id: u32) {
     retired_chains()
         .lock()
         .unwrap_or_else(|e| e.into_inner())
-        .insert(retired_key(id, generation), raw as usize);
+        .insert(
+            retired_key(id, generation),
+            RetiredAlloc {
+                ptr: raw as usize,
+                pinned: false,
+            },
+        );
     slot.ptr.store(ptr::null_mut(), Ordering::Release);
     it.map.remove(key);
     if generation < SLOT_MAX_GENERATION {
@@ -548,16 +578,19 @@ fn reclaim_chain_locked(it: &mut ChainInterner, id: u32) {
     }
 }
 
-fn retired_chains() -> &'static Mutex<HashMap<u64, usize>> {
+fn retired_chains() -> &'static Mutex<HashMap<u64, RetiredAlloc>> {
     RETIRED_CHAINS.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
 fn retired_chain(id: u32, generation: u32) -> Option<&'static [String]> {
-    let ptr = *retired_chains()
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .get(&retired_key(id, generation))?;
-    // SAFETY: retired allocations are never freed.
+    let ptr = {
+        let mut retired = retired_chains().lock().unwrap_or_else(|e| e.into_inner());
+        let entry = retired.get_mut(&retired_key(id, generation))?;
+        // See `retired_symbol`: pin under the lock before exposing the reference.
+        entry.pinned = true;
+        entry.ptr
+    };
+    // SAFETY: pinned entries are never freed by `reclaim_retired_if_quiescent`.
     Some(unsafe { &*(ptr as *const Vec<String>) }.as_slice())
 }
 
@@ -771,6 +804,36 @@ pub fn retired_chain_count() -> usize {
         .unwrap_or(0)
 }
 
+/// Number of retired symbol allocations pinned by a reader and therefore never freed.
+#[doc(hidden)]
+pub fn pinned_symbol_count() -> usize {
+    RETIRED_SYMBOLS
+        .get()
+        .map(|m| {
+            m.lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .values()
+                .filter(|e| e.pinned)
+                .count()
+        })
+        .unwrap_or(0)
+}
+
+/// Number of retired qualifier-chain allocations pinned by a reader and never freed.
+#[doc(hidden)]
+pub fn pinned_chain_count() -> usize {
+    RETIRED_CHAINS
+        .get()
+        .map(|m| {
+            m.lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .values()
+                .filter(|e| e.pinned)
+                .count()
+        })
+        .unwrap_or(0)
+}
+
 /// Free the heap allocations of recycled symbol and qualifier-chain slots and return how
 /// many were freed. Returns `0` while a parse/deserialize is in flight.
 ///
@@ -783,10 +846,11 @@ pub fn retired_chain_count() -> usize {
 ///   outside a retained `WorkspaceIndex` summary.
 ///
 /// Handles owned by retained summaries are never affected: their slots have a non-zero
-/// file reference count and were never retired. A stale handle that is still held
-/// afterwards resolves to `""` (it never observes another occupant's string), and
-/// dereferencing one would be a use-after-free, which is exactly what the contract rules
-/// out. The LSP calls this between synchronous message-loop turns, never during a request.
+/// file reference count and were never retired. Retired entries that a stale handle has
+/// already resolved are pinned by the reader and are deliberately kept forever, so the
+/// returned reference stays valid; a stale handle that was never resolved afterwards
+/// returns `""` (it never observes another occupant's string). The LSP calls this between
+/// synchronous message-loop turns, never during a request.
 pub fn reclaim_retired_if_quiescent() -> usize {
     if IN_FLIGHT.load(Ordering::Acquire) != 0 {
         return 0;
@@ -794,20 +858,29 @@ pub fn reclaim_retired_if_quiescent() -> usize {
     let mut freed = 0;
     if let Some(retired) = RETIRED_SYMBOLS.get() {
         let mut retired = retired.lock().unwrap_or_else(|e| e.into_inner());
-        freed += retired.len();
-        for (_, ptr) in retired.drain() {
-            // SAFETY: the interner map key was dropped when the allocation was retired, and
-            // the caller guarantees no transient handle can still resolve this entry.
-            drop(unsafe { Box::from_raw(ptr as *mut String) });
-        }
+        retired.retain(|_, entry| {
+            if entry.pinned {
+                return true;
+            }
+            // SAFETY: an unpinned entry has never been handed to a reader (readers pin
+            // under this same lock before returning a reference), and the caller
+            // guarantees no transient handle can still resolve it.
+            drop(unsafe { Box::from_raw(entry.ptr as *mut String) });
+            freed += 1;
+            false
+        });
     }
     if let Some(retired) = RETIRED_CHAINS.get() {
         let mut retired = retired.lock().unwrap_or_else(|e| e.into_inner());
-        freed += retired.len();
-        for (_, ptr) in retired.drain() {
+        retired.retain(|_, entry| {
+            if entry.pinned {
+                return true;
+            }
             // SAFETY: see `RETIRED_SYMBOLS` above.
-            drop(unsafe { Box::from_raw(ptr as *mut Vec<String>) });
-        }
+            drop(unsafe { Box::from_raw(entry.ptr as *mut Vec<String>) });
+            freed += 1;
+            false
+        });
     }
     freed
 }
