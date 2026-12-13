@@ -603,6 +603,56 @@ fn completion_shape_eq(a: &DeclSummary, b: &DeclSummary) -> bool {
         && a.kind == b.kind
         && a.parent_idx == b.parent_idx
         && a.modifiers.is_extension == b.modifiers.is_extension
+        && a.receiver_type == b.receiver_type
+        && a.type_params == b.type_params
+}
+
+/// Receiver buckets for one workspace extension declaration.
+///
+/// Every identifier segment of the receiver type is a key (lowercased, the same
+/// normalization the other completion postings use), so an extension on
+/// `RowScope`, `Foo.Companion` or `com.example.Bar` is reachable from each simple
+/// receiver name that `collect_receiver_simple_names` can produce for an actual
+/// receiver. The second element marks receivers that can match any type (`T`,
+/// `Any`, function types): those cannot be bucketed by name and live in the
+/// always-queried generic list instead.
+fn extension_receiver_keys(decl: &DeclSummary) -> (Vec<Box<str>>, bool) {
+    let Some(raw) = decl.receiver_type.as_deref() else {
+        return (Vec::new(), true);
+    };
+    // Function types are normalized to `FunctionN` by the resolver, so the raw
+    // spelling is not a usable bucket key.
+    if raw.contains("->") {
+        return (Vec::new(), true);
+    }
+    let simple = raw
+        .trim_end_matches(|c: char| matches!(c, '?' | '[' | ']' | '.'))
+        .split('<')
+        .next()
+        .unwrap_or(raw)
+        .rsplit('.')
+        .next()
+        .unwrap_or(raw)
+        .trim_end_matches("...");
+    let is_wildcard = simple == "Any"
+        || (simple.len() == 1 && simple.chars().all(|c| c.is_ascii_uppercase()))
+        || decl.type_params.iter().any(|tp| tp == simple);
+    if is_wildcard {
+        return (Vec::new(), true);
+    }
+    let mut keys: Vec<Box<str>> = Vec::new();
+    for seg in raw.split(|c: char| !c.is_alphanumeric() && c != '_') {
+        if seg.is_empty() {
+            continue;
+        }
+        let key = seg.to_lowercase();
+        if !keys.iter().any(|k| k.as_ref() == key.as_str()) {
+            keys.push(key.into_boxed_str());
+        }
+    }
+    // A receiver with no identifier segment cannot be reached by name.
+    let generic = keys.is_empty();
+    (keys, generic)
 }
 
 /// Completion-oriented secondary indexes over workspace declarations.
@@ -620,6 +670,12 @@ pub struct CompletionIndex {
     pub name_chars: FxHashMap<u8, Vec<DeclId>>,
     pub pkg_names: FxHashMap<Box<str>, BTreeMap<Box<str>, Vec<DeclId>>>,
     pub extensions: BTreeMap<Box<str>, Vec<DeclId>>,
+    /// Lowercased simple receiver name -> extension declarations whose receiver
+    /// mentions that name (see [`extension_receiver_keys`]).
+    pub extensions_by_receiver: BTreeMap<Box<str>, Vec<DeclId>>,
+    /// Extensions whose receiver is generic (`T`, `Any`) or a function type: they
+    /// may apply to any receiver and are queried on every empty-prefix completion.
+    pub generic_extensions: Vec<DeclId>,
     pub fqns: BTreeMap<Box<str>, Vec<DeclId>>,
     pub annotations: Vec<DeclId>,
     pub types: Vec<DeclId>,
@@ -692,6 +748,8 @@ impl CompletionIndex {
         self.name_chars.clear();
         self.pkg_names.clear();
         self.extensions.clear();
+        self.extensions_by_receiver.clear();
+        self.generic_extensions.clear();
         self.fqns.clear();
         self.annotations.clear();
         self.types.clear();
@@ -782,6 +840,10 @@ impl CompletionIndex {
             .values_mut()
             .par_bridge()
             .for_each(sort_posting);
+        self.extensions_by_receiver
+            .values_mut()
+            .par_bridge()
+            .for_each(sort_posting);
         let mut fqn_entries: Vec<(Box<str>, Vec<DeclId>)> = fqn_to_decls
             .par_iter()
             .map(|(fqn, decls)| (fqn.as_str().into(), decls.clone()))
@@ -809,8 +871,19 @@ impl CompletionIndex {
                 if decl.kind.is_type() {
                     push_sorted(&mut self.types, did);
                 }
+                if decl.modifiers.is_extension {
+                    let (keys, generic) = extension_receiver_keys(decl);
+                    if generic {
+                        push_sorted(&mut self.generic_extensions, did);
+                    }
+                    for key in keys {
+                        push_sorted(self.extensions_by_receiver.entry(key).or_default(), did);
+                    }
+                }
             }
         }
+        self.generic_extensions.sort_unstable();
+        self.generic_extensions.dedup();
     }
 
     /// Incrementally add one declaration after a file edit.
@@ -835,6 +908,13 @@ impl CompletionIndex {
                     .or_default(),
                 did,
             );
+            let (keys, generic) = extension_receiver_keys(decl);
+            if generic {
+                push_sorted(&mut self.generic_extensions, did);
+            }
+            for key in keys {
+                push_sorted(self.extensions_by_receiver.entry(key).or_default(), did);
+            }
         }
         push_sorted(
             self.fqns.entry(decl.fqn.as_str().into()).or_default(),
@@ -875,6 +955,18 @@ impl CompletionIndex {
                 v.retain(|d| *d != did);
                 if v.is_empty() {
                     self.extensions.remove(lower.as_str());
+                }
+            }
+            let (keys, generic) = extension_receiver_keys(decl);
+            if generic {
+                remove_sorted(&mut self.generic_extensions, did);
+            }
+            for key in keys {
+                if let Some(v) = self.extensions_by_receiver.get_mut(key.as_ref()) {
+                    remove_sorted(v, did);
+                    if v.is_empty() {
+                        self.extensions_by_receiver.remove(key.as_ref());
+                    }
                 }
             }
         }
@@ -5900,6 +5992,14 @@ mod tests {
             a.completion_index.extensions, b.completion_index.extensions,
             "extensions"
         );
+        assert_eq!(
+            a.completion_index.extensions_by_receiver, b.completion_index.extensions_by_receiver,
+            "extensions_by_receiver"
+        );
+        assert_eq!(
+            a.completion_index.generic_extensions, b.completion_index.generic_extensions,
+            "generic_extensions"
+        );
         assert_eq!(a.completion_index.fqns, b.completion_index.fqns, "fqns");
         assert_eq!(
             a.completion_index.annotations, b.completion_index.annotations,
@@ -6008,9 +6108,77 @@ mod tests {
         assert_eq!(ci.name_chars, fresh.name_chars);
         assert_eq!(ci.pkg_names, fresh.pkg_names);
         assert_eq!(ci.extensions, fresh.extensions);
+        assert_eq!(ci.extensions_by_receiver, fresh.extensions_by_receiver);
+        assert_eq!(ci.generic_extensions, fresh.generic_extensions);
         assert_eq!(ci.fqns, fresh.fqns);
         assert_eq!(ci.annotations, fresh.annotations);
         assert_eq!(ci.types, fresh.types);
+    }
+
+    /// #489: receiver buckets are maintained by insert/replace/remove exactly like a fresh
+    /// insertion, companion owners are reachable from the owner name, and generic receivers
+    /// go to the always-queried generic list instead of a name bucket.
+    #[test]
+    fn completion_receiver_buckets_follow_edits() {
+        let span = TextSpan::default();
+        let mut row = catalog_decl(
+            "weight".into(),
+            "androidx.RowScope.weight".into(),
+            DeclKind::Function,
+            None,
+            span,
+            None,
+        );
+        row.modifiers.is_extension = true;
+        row.receiver_type = Some("RowScope".into());
+        let mut generic = catalog_decl(
+            "letIt".into(),
+            "p.letIt".into(),
+            DeclKind::Function,
+            None,
+            span,
+            None,
+        );
+        generic.modifiers.is_extension = true;
+        generic.receiver_type = Some("T".into());
+        generic.type_params = vec!["T".into()];
+        let mut companion = catalog_decl(
+            "create".into(),
+            "p.Foo.Companion.create".into(),
+            DeclKind::Function,
+            None,
+            span,
+            None,
+        );
+        companion.modifiers.is_extension = true;
+        companion.receiver_type = Some("Foo.Companion".into());
+        let decls = vec![row, generic, companion];
+        let did = |idx: u32| DeclId { file: FileId(0), idx };
+
+        let mut ci = CompletionIndex::default();
+        ci.insert_file_decls(FileId(0), "p", &decls);
+        assert_eq!(ci.extensions_by_receiver["rowscope"], vec![did(0)]);
+        assert_eq!(ci.extensions_by_receiver["foo"], vec![did(2)]);
+        assert_eq!(ci.extensions_by_receiver["companion"], vec![did(2)]);
+        assert_eq!(ci.generic_extensions, vec![did(1)]);
+
+        // A receiver rewrite moves the posting; unrelated buckets stay untouched.
+        let mut edited = decls.clone();
+        edited[0].receiver_type = Some("ColumnScope".into());
+        ci.replace_file_decls(FileId(0), "p", &decls, "p", &edited);
+        assert!(!ci.extensions_by_receiver.contains_key("rowscope"));
+        assert_eq!(ci.extensions_by_receiver["columnscope"], vec![did(0)]);
+        assert_eq!(ci.extensions_by_receiver["foo"], vec![did(2)]);
+        assert_eq!(ci.generic_extensions, vec![did(1)]);
+
+        let mut fresh = CompletionIndex::default();
+        fresh.insert_file_decls(FileId(0), "p", &edited);
+        assert_eq!(ci.extensions_by_receiver, fresh.extensions_by_receiver);
+        assert_eq!(ci.generic_extensions, fresh.generic_extensions);
+
+        ci.remove_file_decls(FileId(0), "p", &edited);
+        assert!(ci.extensions_by_receiver.is_empty());
+        assert!(ci.generic_extensions.is_empty());
     }
 
     /// Regression for #73: a same-byte-length rewrite inside the same mtime tick must not

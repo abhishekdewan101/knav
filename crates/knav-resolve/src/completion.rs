@@ -1028,6 +1028,36 @@ fn code_mask_calls() -> usize {
     CODE_MASK_CALLS.with(|c| c.get())
 }
 
+// Test-only counters proving candidate gathering uses the CompletionIndex instead of
+// walking every declaration/extension (#489). Slots: 0 = types, 1 = annotations,
+// 2 = extensions.
+#[cfg(test)]
+thread_local! {
+    static COMPLETION_INDEX_VISITS: std::cell::Cell<[usize; 3]> =
+        const { std::cell::Cell::new([0; 3]) };
+}
+
+#[inline]
+fn note_completion_index_visit(slot: usize) {
+    #[cfg(test)]
+    COMPLETION_INDEX_VISITS.with(|c| {
+        let mut v = c.get();
+        v[slot] += 1;
+        c.set(v);
+    });
+    let _ = slot;
+}
+
+#[cfg(test)]
+fn reset_completion_index_visits() {
+    COMPLETION_INDEX_VISITS.with(|c| c.set([0; 3]));
+}
+
+#[cfg(test)]
+fn completion_index_visits(slot: usize) -> usize {
+    COMPLETION_INDEX_VISITS.with(|c| c.get()[slot])
+}
+
 /// Code mask for `bytes`, or `None` when the slice has no strings/comments so every byte is code.
 /// Callers that scan the same prefix repeatedly should compute this once and pass it down (#346).
 fn optional_code_mask(bytes: &[u8]) -> Option<Vec<bool>> {
@@ -2302,13 +2332,38 @@ fn for_each_extension_matching_decl(
     idx: &WorkspaceIndex,
     query: &str,
     query_lower: &str,
+    recv_names: &[String],
     mut f: impl FnMut(DeclId),
 ) {
     if query_lower.is_empty() {
-        for decls in idx.completion_index.extensions.values() {
-            for &did in decls {
-                f(did);
+        // Empty prefix: only extensions that can possibly bind to this receiver. The
+        // postings are merged in the exact order the old full `extensions` scan used
+        // (lowercased extension name, then DeclId) so user-visible ranking is unchanged.
+        let ci = &idx.completion_index;
+        let mut hits: Vec<(Box<str>, DeclId)> = Vec::new();
+        {
+            let mut seen: FxHashSet<DeclId> = FxHashSet::default();
+            let mut push = |did: DeclId| {
+                if seen.insert(did) {
+                    hits.push((idx.decl(did).name.to_lowercase().into_boxed_str(), did));
+                }
+            };
+            for rn in recv_names {
+                let key = rn.to_lowercase();
+                if let Some(decls) = ci.extensions_by_receiver.get(key.as_str()) {
+                    for &did in decls {
+                        push(did);
+                    }
+                }
             }
+            for &did in &ci.generic_extensions {
+                push(did);
+            }
+        }
+        hits.sort_unstable_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
+        for (_, did) in hits {
+            note_completion_index_visit(2);
+            f(did);
         }
         return;
     }
@@ -3996,7 +4051,7 @@ fn collect_extensions_for_type(
     // 2. Workspace extension functions & properties
     let inst_chain = enclosing_instance_type_chain(idx, file_id, enclosing);
     let all_enc = enclosing_type_chain(idx, file_id, enclosing);
-    for_each_extension_matching_decl(idx, prefix, prefix_lower, |cid| {
+    for_each_extension_matching_decl(idx, prefix, prefix_lower, &recv_names, |cid| {
         if !is_decl_visible_from(idx, file_id, enclosing, cid) {
             return;
         }
@@ -4241,15 +4296,23 @@ fn complete_annotation(
         }
     }
 
-    // Workspace annotation classes (kind-specific subset, no global name walk)
-    for &did in &idx.completion_index.annotations {
+    // Workspace annotation classes through the indexed matcher (no global name walk).
+    let mut ann_hits: Vec<DeclId> = Vec::new();
+    for_each_matching_decl(idx, prefix, &prefix_lower, |did| {
+        note_completion_index_visit(1);
         let d = idx.decl(did);
-        if matches_query_fast(&d.name, prefix, &prefix_lower)
+        if d.kind == DeclKind::AnnotationClass
             && is_decl_visible_from(idx, file_id, enclosing, did)
         {
-            let auto_imp = make_auto_import_if_needed(idx, file_id, &d.fqn, import_anchor);
-            out.push(make_workspace_decl_candidate(d, 1, auto_imp, true, idx.file(file_id).summary.language));
+            ann_hits.push(did);
         }
+    });
+    // `annotations` postings are DeclId-sorted; restore that order for stable output.
+    ann_hits.sort_unstable();
+    for did in ann_hits {
+        let d = idx.decl(did);
+        let auto_imp = make_auto_import_if_needed(idx, file_id, &d.fqn, import_anchor);
+        out.push(make_workspace_decl_candidate(d, 1, auto_imp, true, idx.file(file_id).summary.language));
     }
 
     // Binary annotation classes (scan prefix range for Annotation kind, not capped by non-annotations)
@@ -6585,20 +6648,23 @@ fn complete_type_position(
     if prefix_lower.len() >= 2 {
         let from_mod = file.module_id;
         let mut ws_hits: Vec<(u32, DeclId)> = Vec::new();
-        for &did in &idx.completion_index.types {
+        for_each_matching_decl(idx, prefix, &prefix_lower, |did| {
+            note_completion_index_visit(0);
             let d = idx.decl(did);
-            if d.kind == DeclKind::CompanionObject
-                || !matches_query_fast(&d.name, prefix, &prefix_lower)
+            if !d.kind.is_type()
+                || d.kind == DeclKind::CompanionObject
                 || !is_decl_visible_from(idx, file_id, enclosing, did)
             {
-                continue;
+                return;
             }
             let rank = idx
                 .project
                 .module_rank(from_mod, idx.file(did.file).module_id);
             ws_hits.push((rank, did));
-        }
-        ws_hits.sort_by_key(|&(rank, _)| rank);
+        });
+        // `types` postings are DeclId-sorted and the old stable sort only reordered by
+        // module rank, so sorting by (rank, DeclId) reproduces its exact order.
+        ws_hits.sort_unstable_by_key(|&(rank, did)| (rank, did));
         for (_, did) in ws_hits.into_iter().take(60) {
             let d = idx.decl(did);
             let auto_imp = make_auto_import_if_needed(idx, file_id, &d.fqn, import_anchor);
@@ -8609,6 +8675,115 @@ mod scope_regression_tests {
             auto.insert_text.contains("import RootThing"),
             "wrong auto-import: {auto:?}"
         );
+    }
+
+    /// #489: a 3-char type prefix must reach only the matching types through the
+    /// CompletionIndex, not every type in the workspace.
+    #[test]
+    fn type_position_completion_uses_index_for_long_prefixes() {
+        let mut src = String::from("package com.app\n\n");
+        for i in 0..600 {
+            src.push_str(&format!("class Zeta{i}\n"));
+        }
+        src.push_str("class TargetAlpha\nclass TargetBeta\nfun useIt() {\n    val x: Tar|\n}\n");
+        reset_completion_index_visits();
+        let labels = complete_labels(&src);
+        let visits = completion_index_visits(0);
+        assert!(labels.iter().any(|l| l == "TargetAlpha"), "{labels:?}");
+        assert!(labels.iter().any(|l| l == "TargetBeta"), "{labels:?}");
+        assert!(visits <= 8, "type completion examined {visits} candidates");
+    }
+
+    /// #489: annotation completion must go through the indexed matcher as well.
+    #[test]
+    fn annotation_completion_uses_index_for_long_prefixes() {
+        let mut src = String::from("package com.app\n\n");
+        for i in 0..600 {
+            src.push_str(&format!("annotation class ZetaAnn{i}\n"));
+        }
+        src.push_str("annotation class TargetAnn\n@Tar|\nfun useIt() {}\n");
+        reset_completion_index_visits();
+        let labels = complete_labels(&src);
+        let visits = completion_index_visits(1);
+        assert!(labels.iter().any(|l| l == "TargetAnn"), "{labels:?}");
+        assert!(
+            visits <= 8,
+            "annotation completion examined {visits} candidates"
+        );
+    }
+
+    /// #489: empty-prefix extension completion queries only the receiver's buckets plus
+    /// the generic list instead of walking every extension in the workspace.
+    #[test]
+    fn empty_prefix_extension_completion_uses_receiver_buckets() {
+        let mut src = String::from("package com.app\n\nclass Target\nclass Other\n");
+        for i in 0..600 {
+            src.push_str(&format!("fun Other.ext{i}() {{}}\n"));
+        }
+        src.push_str("fun Target.hit() {}\nfun useIt(t: Target) {\n    t.|\n}\n");
+        reset_completion_index_visits();
+        let labels = complete_labels(&src);
+        let visits = completion_index_visits(2);
+        assert!(labels.iter().any(|l| l == "hit"), "{labels:?}");
+        assert!(
+            visits <= 8,
+            "extension completion examined {visits} candidates"
+        );
+    }
+
+    /// #489: the receiver-bucketed gather must return exactly the extensions (and order)
+    /// the old full `extensions` scan produced after the same receiver filter.
+    #[test]
+    fn receiver_bucketed_extensions_match_full_scan() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        std::fs::write(root.join("settings.gradle.kts"), "include(\":app\")\n").unwrap();
+        std::fs::create_dir_all(root.join("app/src/main/kotlin/com/app")).unwrap();
+        std::fs::write(root.join("app/build.gradle.kts"), "").unwrap();
+        let src = "package com.app\n\
+                   class Target\n\
+                   class Other\n\
+                   class Foo { companion object Companion }\n\
+                   fun Target.alpha() {}\n\
+                   fun Target.zeta() {}\n\
+                   fun Other.beta() {}\n\
+                   fun <T> T.generic() {}\n\
+                   fun Foo.Companion.create() {}\n\
+                   fun List<String>.listExt() {}\n";
+        let path = root.join("app/src/main/kotlin/com/app/Demo.kt");
+        std::fs::write(&path, src).unwrap();
+        let idx = WorkspaceIndex::build(
+            root,
+            BuildOptions {
+                use_disk_cache: false,
+                index_binaries: false,
+                static_project_only: true,
+            },
+        )
+        .unwrap();
+        let fid = idx.file_id_for_path(&path).unwrap();
+
+        for recv in ["Target", "Other", "Foo", "List"] {
+            let recv_names =
+                collect_receiver_simple_names(&idx, fid, None, &TypeExpr::parse(recv));
+            let mut bucketed: Vec<DeclId> = Vec::new();
+            for_each_extension_matching_decl(&idx, "", "", &recv_names, |did| {
+                bucketed.push(did)
+            });
+            let mut full_scan: Vec<DeclId> = Vec::new();
+            for decls in idx.completion_index.extensions.values() {
+                for &did in decls {
+                    let d = idx.decl(did);
+                    let Some(rt) = d.receiver_type.as_deref() else {
+                        continue;
+                    };
+                    if ext_receiver_matches(&idx, Some(did.file), rt, &recv_names, true).is_some() {
+                        full_scan.push(did);
+                    }
+                }
+            }
+            assert_eq!(bucketed, full_scan, "receiver {recv}");
+        }
     }
 
     /// #411: camelCase verification must use the original-case query; `aBc` matches `AC` but
