@@ -2816,7 +2816,8 @@ fn precision_reanchor_allowed(base: &BenchmarkReport, cur: &BenchmarkReport) -> 
 /// the legacy micro-average). Only the precision re-anchor may suppress these.
 fn is_lenient_metric_regression(msg: &str) -> bool {
     let name = msg.split_whitespace().next().unwrap_or("");
-    BUCKET_NAMES[..4].contains(&name) || name == "knav_score" || name == "legacy resolution"
+    // `legacy resolution` is a two-word label, so the first token alone can never match it.
+    BUCKET_NAMES[..4].contains(&name) || name == "knav_score" || msg.starts_with("legacy resolution ")
 }
 
 pub fn update_baseline(
@@ -3391,6 +3392,21 @@ mod tests {
             err.to_string().contains("refusing to lower the baseline"),
             "{err}"
         );
+    }
+
+    /// The precision re-anchor must also cover the legacy micro-average, whose label is two
+    /// words: matching only the first token silently kept it under the monotone guard.
+    #[test]
+    fn lenient_metric_regression_matches_the_two_word_legacy_label() {
+        assert!(is_lenient_metric_regression(
+            "legacy resolution 80.00 < baseline 81.00 (tol 0.25)"
+        ));
+        assert!(is_lenient_metric_regression("members 80.0 < baseline 81.0"));
+        assert!(is_lenient_metric_regression("knav_score 80.0 < baseline 81.0"));
+        assert!(!is_lenient_metric_regression(
+            "completion top1 50.0 < baseline 60.0"
+        ));
+        assert!(!is_lenient_metric_regression("I2_cross_file 3 < baseline 1"));
     }
 
     #[test]
