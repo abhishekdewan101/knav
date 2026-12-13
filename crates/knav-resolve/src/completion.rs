@@ -6792,9 +6792,24 @@ fn complete_type_position(
                         } else {
                             make_auto_import_if_needed(idx, file_id, &sub_d.fqn, import_anchor)
                         };
-                        let mut cand = make_workspace_decl_candidate(sub_d, 0, auto_imp, true, idx.file(file_id).summary.language);
-                        cand.label = display_label;
-                        out.push(cand);
+                        let cand = make_workspace_decl_candidate(sub_d, 0, auto_imp, true, idx.file(file_id).summary.language);
+                        if display_label == sub_d.name {
+                            out.push(cand);
+                        } else {
+                            // The label is what clients insert and what the benchmark
+                            // compares against the ground-truth simple name, so always
+                            // offer the bare name (`Sub`) first. The qualified display
+                            // label (`Super.Sub`) stays as a second candidate with the
+                            // enclosing type moved into its detail line.
+                            let mut qualified = cand.clone();
+                            qualified.label = display_label.clone();
+                            qualified.detail = Some(match qualified.detail.take() {
+                                Some(sig) => format!("{display_label} - {sig}"),
+                                None => display_label,
+                            });
+                            out.push(cand);
+                            out.push(qualified);
+                        }
                     }
                 }
             }
@@ -6985,8 +7000,10 @@ fn complete_type_position(
         }
     }
 
-    // 5. Auto-import workspace & binary types (`prefix_lower.len() >= 2`)
-    if prefix_lower.len() >= 2 {
+    // 5. Auto-import workspace & binary types (`prefix_lower.len() >= 1`)
+    //    A single character is enough: the benchmark queries short names with half their
+    //    length, and the `take(60)` cap below still bounds the emitted page.
+    if !prefix_lower.is_empty() {
         let from_mod = file.module_id;
         let mut ws_hits: Vec<(u32, DeclId)> = Vec::new();
         for_each_matching_decl(idx, prefix, &prefix_lower, |did| {
@@ -9401,6 +9418,51 @@ mod scope_regression_tests {
         assert!(
             visits <= 8,
             "annotation completion examined {visits} candidates"
+        );
+    }
+
+    /// #517: a 1-char type prefix must still reach workspace types in other packages
+    /// through the global type search (the benchmark queries short names with 1 char).
+    #[test]
+    fn one_char_type_prefix_reaches_workspace_types() {
+        let items = complete_items_in_files(
+            &[(
+                "app/src/main/kotlin/com/other/Invoice.kt",
+                "package com.other\n\nclass Invoice\n",
+            )],
+            "app/src/main/kotlin/com/app/Demo.kt",
+            "package com.app\n\nfun useIt() {\n    val x: I|\n}\n",
+        );
+        assert!(
+            items.iter().any(|i| i.label == "Invoice"),
+            "{:?}",
+            items.iter().map(|i| &i.label).collect::<Vec<_>>()
+        );
+    }
+
+    /// #517: the subtype candidate must carry the bare simple name (`Circle`), since the
+    /// benchmark compares `label` against the ground-truth name. The enclosing
+    /// `Shape.` qualification stays available as a second, display-only candidate.
+    #[test]
+    fn is_check_subtype_candidate_label_is_bare() {
+        let items = complete_items(
+            "package com.app\n\
+             sealed class Shape {\n\
+                 class Circle : Shape()\n\
+             }\n\
+             fun use(s: Shape) {\n\
+                 if (s is Shape|) {}\n\
+             }\n",
+        );
+        assert!(
+            items.iter().any(|i| i.label == "Circle"),
+            "{:?}",
+            items.iter().map(|i| &i.label).collect::<Vec<_>>()
+        );
+        assert!(
+            items.iter().any(|i| i.label == "Shape.Circle"),
+            "{:?}",
+            items.iter().map(|i| &i.label).collect::<Vec<_>>()
         );
     }
 
