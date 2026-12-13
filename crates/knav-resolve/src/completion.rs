@@ -871,6 +871,29 @@ fn make_auto_import_if_needed(
     })
 }
 
+/// Whether the simple name of `d` is already usable at `file_id` without an import edit:
+/// it is explicitly/wildcard imported, or a top-level declaration with the same name lives
+/// in the file's package. Nested types are NOT in scope just because their outer type's
+/// package matches the file's package (#520).
+fn simple_type_name_in_scope(idx: &WorkspaceIndex, file_id: FileId, d: &DeclSummary) -> bool {
+    let file = idx.file(file_id);
+    let owner = d.fqn.rsplit_once('.').map(|(p, _)| p).unwrap_or("");
+    if file.summary.imports.iter().any(|imp| {
+        (!imp.is_wildcard && imp.alias.is_none() && imp.path == d.fqn)
+            || (imp.is_wildcard && imp.path == owner)
+    }) {
+        return true;
+    }
+    let top_level = if file.summary.package.is_empty() {
+        d.name.clone()
+    } else {
+        format!("{}.{}", file.summary.package, d.name)
+    };
+    idx.fqn_to_decls
+        .get(&top_level)
+        .is_some_and(|ds| ds.iter().any(|&did| idx.decl(did).parent_idx.is_none()))
+}
+
 pub(crate) fn line_col_to_byte(text: &str, line: u32, utf8_col: u32) -> u32 {
     let mut cur_line = 0u32;
     let mut line_start = 0usize;
@@ -6780,9 +6803,9 @@ fn complete_type_position(
                         continue;
                     }
                     let sub_d = idx.decl(sub_did);
-                    let display_label = if sub_d.parent_idx == Some(super_did.idx)
-                        && sub_did.file == super_did.file
-                    {
+                    let nested = sub_d.parent_idx == Some(super_did.idx)
+                        && sub_did.file == super_did.file;
+                    let display_label = if nested {
                         format!("{}.{}", super_d.name, sub_d.name)
                     } else {
                         sub_d.name.clone()
@@ -6790,29 +6813,57 @@ fn complete_type_position(
                     if matches_query(&display_label, prefix, &prefix_lower)
                         || matches_query(&sub_d.name, prefix, &prefix_lower)
                     {
-                        let auto_imp = if sub_d.parent_idx == Some(super_did.idx)
-                            && sub_did.file == super_did.file
-                        {
-                            make_auto_import_if_needed(idx, file_id, &super_d.fqn, import_anchor)
+                        let lang = idx.file(file_id).summary.language;
+                        if !nested {
+                            let auto_imp = make_auto_import_if_needed(
+                                idx,
+                                file_id,
+                                &sub_d.fqn,
+                                import_anchor,
+                            );
+                            out.push(make_workspace_decl_candidate(
+                                sub_d, 0, auto_imp, true, lang,
+                            ));
                         } else {
-                            make_auto_import_if_needed(idx, file_id, &sub_d.fqn, import_anchor)
-                        };
-                        let cand = make_workspace_decl_candidate(sub_d, 0, auto_imp, true, idx.file(file_id).summary.language);
-                        if display_label == sub_d.name {
-                            out.push(cand);
-                        } else {
-                            // The label is what clients insert and what the benchmark
-                            // compares against the ground-truth simple name, so always
-                            // offer the bare name (`Sub`) first. The qualified display
-                            // label (`Super.Sub`) stays as a second candidate with the
-                            // enclosing type moved into its detail line.
-                            let mut qualified = cand.clone();
+                            // #520: the bare label inserts the simple name (`Sub`), so its
+                            // import must be the nested FQN (`Outer.Sub`) - importing only
+                            // `Outer` leaves `Sub` unresolvable. When no import can be
+                            // produced (the use site already shares the nested type's
+                            // package) the bare label is only useful if it is already in
+                            // scope; otherwise the qualified item is the safe offer.
+                            let bare_auto = make_auto_import_if_needed(
+                                idx,
+                                file_id,
+                                &sub_d.fqn,
+                                import_anchor,
+                            );
+                            if bare_auto.is_some()
+                                || simple_type_name_in_scope(idx, file_id, sub_d)
+                            {
+                                out.push(make_workspace_decl_candidate(
+                                    sub_d, 0, bare_auto, true, lang,
+                                ));
+                            }
+                            // The qualified display label (`Outer.Sub`) is inserted as-is,
+                            // so it needs `Outer` in scope instead.
+                            let qualified_auto = make_auto_import_if_needed(
+                                idx,
+                                file_id,
+                                &super_d.fqn,
+                                import_anchor,
+                            );
+                            let mut qualified = make_workspace_decl_candidate(
+                                sub_d,
+                                0,
+                                qualified_auto,
+                                true,
+                                lang,
+                            );
                             qualified.label = display_label.clone();
                             qualified.detail = Some(match qualified.detail.take() {
                                 Some(sig) => format!("{display_label} - {sig}"),
                                 None => display_label,
                             });
-                            out.push(cand);
                             out.push(qualified);
                         }
                     }
@@ -9528,6 +9579,100 @@ mod scope_regression_tests {
             items.iter().any(|i| i.label == "Shape.Circle"),
             "{:?}",
             items.iter().map(|i| &i.label).collect::<Vec<_>>()
+        );
+    }
+
+    /// #520: the bare nested-subtype label inserts `Circle`, so its auto-import must be the
+    /// nested FQN (`Shape.Circle`) - importing only the outer `Shape` leaves `Circle`
+    /// unresolvable.
+    #[test]
+    fn nested_subtype_bare_candidate_imports_its_own_fqn() {
+        let items = complete_items_in_files(
+            &[(
+                "app/src/main/kotlin/com/shape/Shape.kt",
+                "package com.shape\n\nsealed class Shape {\n    class Circle : Shape()\n}\n",
+            )],
+            "app/src/main/kotlin/com/app/Demo.kt",
+            "package com.app\n\nimport com.shape.Shape\n\nfun use(s: Shape) {\n    if (s is Shape|) {}\n}\n",
+        );
+        let bare = items
+            .iter()
+            .find(|i| i.label == "Circle")
+            .unwrap_or_else(|| {
+                panic!(
+                    "bare Circle missing: {:?}",
+                    items.iter().map(|i| &i.label).collect::<Vec<_>>()
+                )
+            });
+        let auto = bare
+            .auto_import
+            .as_ref()
+            .unwrap_or_else(|| panic!("bare Circle has no auto-import: {bare:?}"));
+        assert_eq!(auto.fqn, "com.shape.Shape.Circle");
+        assert!(
+            auto.insert_text.ends_with("import com.shape.Shape.Circle\n"),
+            "wrong edit: {:?}",
+            auto.insert_text
+        );
+        // The qualified display item inserts `Shape.Circle`, so it only needs `Shape`.
+        let qualified = items
+            .iter()
+            .find(|i| i.label == "Shape.Circle")
+            .unwrap_or_else(|| panic!("Shape.Circle missing: {items:?}"));
+        assert!(
+            qualified.auto_import.is_none(),
+            "Shape is already imported: {qualified:?}"
+        );
+    }
+
+    /// #520: when the use site is in the nested type's own package the bare `Circle` needs
+    /// no less than an explicit `import ...Shape.Circle`; without one (and with no top-level
+    /// `Circle` in scope) only the qualified `Shape.Circle` item is offered.
+    #[test]
+    fn nested_subtype_bare_candidate_is_suppressed_when_not_in_scope() {
+        let items = complete_items_in_files(
+            &[(
+                "app/src/main/kotlin/com/shape/Shape.kt",
+                "package com.shape\n\nsealed class Shape {\n    class Circle : Shape()\n}\n",
+            )],
+            "app/src/main/kotlin/com/shape/Shape/Demo.kt",
+            "package com.shape.Shape\n\nimport com.shape.Shape\n\nfun use(s: Shape) {\n    if (s is Shape|) {}\n}\n",
+        );
+        assert!(
+            !items.iter().any(|i| i.label == "Circle"),
+            "bare Circle is not resolvable here: {items:?}"
+        );
+        assert!(
+            items.iter().any(|i| i.label == "Shape.Circle"),
+            "{:?}",
+            items.iter().map(|i| &i.label).collect::<Vec<_>>()
+        );
+    }
+
+    /// #520: once `Circle` is imported, the bare label is in scope and is offered without
+    /// a second import edit.
+    #[test]
+    fn nested_subtype_bare_candidate_is_kept_when_already_imported() {
+        let items = complete_items_in_files(
+            &[(
+                "app/src/main/kotlin/com/shape/Shape.kt",
+                "package com.shape\n\nsealed class Shape {\n    class Circle : Shape()\n}\n",
+            )],
+            "app/src/main/kotlin/com/shape/Shape/Demo.kt",
+            "package com.shape.Shape\n\nimport com.shape.Shape\nimport com.shape.Shape.Circle\n\nfun use(s: Shape) {\n    if (s is Shape|) {}\n}\n",
+        );
+        let bare = items
+            .iter()
+            .find(|i| i.label == "Circle")
+            .unwrap_or_else(|| {
+                panic!(
+                    "bare Circle missing: {:?}",
+                    items.iter().map(|i| &i.label).collect::<Vec<_>>()
+                )
+            });
+        assert!(
+            bare.auto_import.is_none(),
+            "Circle is already imported: {bare:?}"
         );
     }
 
