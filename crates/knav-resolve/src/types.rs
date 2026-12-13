@@ -1241,6 +1241,40 @@ mod inference_regression_tests {
         );
     }
 
+    /// #484: the JVM `FunctionN<...>` spelling and the Kotlin arrow spelling of the same
+    /// function type must expose exactly the same arity, parameter and return types, so a
+    /// resolver path can never depend on which library spelled the type.
+    #[test]
+    fn function_n_and_arrow_spellings_agree() {
+        for (fn_n, arrow) in [
+            ("kotlin.Function0<Unit>", "() -> Unit"),
+            ("kotlin.Function1<String, Unit>", "(String) -> Unit"),
+            ("kotlin.Function2<Int, String, Boolean>", "(Int, String) -> Boolean"),
+            ("Function1<Int, Any>?", "((Int) -> Any)?"),
+        ] {
+            let a = TypeExpr::parse(fn_n);
+            let b = TypeExpr::parse(arrow);
+            assert_eq!(a.function_arity(), b.function_arity(), "{fn_n} vs {arrow}: arity");
+            assert_eq!(
+                a.function_return_type().map(|t| t.format()),
+                b.function_return_type().map(|t| t.format()),
+                "{fn_n} vs {arrow}: return type"
+            );
+            for i in 0..3 {
+                assert_eq!(
+                    a.function_param_type(i).map(|t| t.format()),
+                    b.function_param_type(i).map(|t| t.format()),
+                    "{fn_n} vs {arrow}: parameter {i}"
+                );
+            }
+            assert_eq!(
+                a.function_receiver_type().map(|t| t.format()),
+                b.function_receiver_type().map(|t| t.format()),
+                "{fn_n} vs {arrow}: receiver"
+            );
+        }
+    }
+
     /// #403.4: iterating a `Map` yields `Map.Entry<K, V>`, not just the value type.
     #[test]
     fn map_iteration_yields_entry() {

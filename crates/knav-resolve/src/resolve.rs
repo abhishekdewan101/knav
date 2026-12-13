@@ -10291,6 +10291,15 @@ fn lambda_param_type_for_target(
     match target {
         ResolvedTarget::WorkspaceDecl(did) => {
             let d = idx.decl(*did);
+            // A named argument the callee cannot accept means the lambda is not being passed
+            // to this declaration (`items(items = ...)` vs `items(count = ...)`): its
+            // parameter types would type the lambda wrongly.
+            if hints.iter().any(|h| match h.name() {
+                Some(n) => !d.params.iter().any(|p| p.name == n),
+                None => false,
+            }) {
+                return None;
+            }
             let pty = select_lambda_param_type(d, arg_index, arg_name)?;
             let recv = recv
                 .cloned()
@@ -10322,6 +10331,10 @@ fn lambda_param_type_for_target(
             }
             let expanded = expand_typealias(idx, did.file, &te, d.parent_idx, mode, 0);
             if let Some(ft) = expanded.function_param_type(param_index) {
+                if lambda_param_type_is_unusable(idx, &ft, &mapping, &d.type_params, Some(&recv)) {
+                    // A SAM fallback would only re-derive the same useless type.
+                    return None;
+                }
                 return Some(ft);
             }
             resolve_sam_method(idx, file_id, enclosing, mode, &expanded)
@@ -10339,6 +10352,10 @@ fn lambda_param_type_for_target(
                 // must not bind `key` to the `items(count: Int, ...)` overload (#351).
                 .min_by_key(|m| {
                     (
+                        // Prefer the overload that accepts every named argument at the call
+                        // site: a name missing from the parameter list proves this overload
+                        // is not the one being called (`items(items = ...)` vs `items(count)`).
+                        named_arg_mismatch_count(m, hints),
                         // Prefer the overload whose parameter patterns actually match the
                         // argument expressions (`items = List<Element>` rules out `items(count: Int)`).
                         -binary_overload_match_score(
@@ -10352,6 +10369,12 @@ fn lambda_param_type_for_target(
                         m.param_types().len(),
                     )
                 })?;
+            // A named argument the selected overload cannot accept means this is not the
+            // overload being called (`items(items = ...)` on `items(count: Int, ...)`): its
+            // parameter types would type the lambda wrongly, so prefer no type at all.
+            if named_arg_mismatch_count(m, hints) > 0 {
+                return None;
+            }
             let pty = select_binary_lambda_param_type(m, arg_index, arg_name)?;
             let mut mapping: Vec<(String, String)> = Vec::new();
             if let Some(recv) = recv {
@@ -10394,6 +10417,9 @@ fn lambda_param_type_for_target(
             let te = TypeExpr::parse(&pty).substitute(&mapping);
             let expanded = expand_typealias(idx, file_id, &te, enclosing, mode, 0);
             if let Some(ft) = expanded.function_param_type(param_index) {
+                if lambda_param_type_is_unusable(idx, &ft, &mapping, &type_params, recv) {
+                    return None;
+                }
                 return Some(ft);
             }
             resolve_sam_method(idx, file_id, enclosing, mode, &expanded)
@@ -10401,6 +10427,48 @@ fn lambda_param_type_for_target(
         }
         _ => None,
     }
+}
+
+/// Number of named arguments at the call site that `m`'s parameter list cannot accept.
+fn named_arg_mismatch_count(m: &knav_binary::BinaryMember, hints: &[ArgTypeHint]) -> usize {
+    hints
+        .iter()
+        .filter(|h| match h.name() {
+            Some(n) => !m.param_names().iter().any(|p| &**p == n),
+            None => false,
+        })
+        .count()
+}
+
+/// True when `ty` is a bare type parameter that survived substitution: it names no
+/// concrete type and owns no members, so a lambda parameter typed with it is better left
+/// unresolved and inferred from the lambda body instead.
+fn lambda_param_type_is_unusable(
+    idx: &WorkspaceIndex,
+    ty: &TypeExpr,
+    mapping: &[(String, String)],
+    member_type_params: &[String],
+    recv: Option<&TypeExpr>,
+) -> bool {
+    if !ty.args.is_empty()
+        || !ty.outer_args.is_empty()
+        || ty.base.is_empty()
+        || ty.base.contains("->")
+        || ty.base.contains('.')
+    {
+        return false;
+    }
+    // A type parameter that was substituted is a real type.
+    if mapping.iter().any(|(k, _)| k == &ty.base) {
+        return false;
+    }
+    if member_type_params.iter().any(|t| t == &ty.base) {
+        return true;
+    }
+    // The receiver's class type parameters (`MutableStateFlow<T>.update`) belong to the
+    // receiver, not to the member, so they are not in `member_type_params`.
+    recv.and_then(|r| idx.binary.lookup_fqn(&r.base))
+        .is_some_and(|c| c.type_params.iter().any(|t| t == &ty.base))
 }
 
 /// The function type of a SAM interface's single abstract method, so a lambda passed where a
@@ -12868,6 +12936,111 @@ fun useAo(): Int = ao.extra() + bodyOnly.f()
                 }
                 other => panic!("{name}: expected the anonymous object member, got {other:?}"),
             }
+        }
+    }
+
+    /// #484: a lambda parameter typed with a still-unbound type parameter (`T`) is useless -
+    /// it names no concrete type and owns no members - so it must not be reported as the
+    /// parameter type. A substituted parameter, an arrow function type and a generic type are
+    /// all real types and stay usable.
+    #[test]
+    fn unbound_type_param_is_not_a_usable_lambda_param_type() {
+        let (_tmp, mut idx) = build_single_file(&[]);
+        let mut flow = mk_binary_class("bin.Flow", BinaryClassKind::Class, Vec::new());
+        flow.type_params = vec!["T".to_string()];
+        add_binary_classes(&mut idx, vec![flow]);
+        let recv = TypeExpr::parse("bin.Flow");
+
+        let t = TypeExpr::parse("T");
+        assert!(
+            lambda_param_type_is_unusable(&idx, &t, &[], &["T".to_string()], None),
+            "the member's own unbound T is unusable"
+        );
+        assert!(
+            lambda_param_type_is_unusable(&idx, &t, &[], &[], Some(&recv)),
+            "the receiver's unbound T is unusable"
+        );
+        assert!(
+            !lambda_param_type_is_unusable(
+                &idx,
+                &t,
+                &[("T".to_string(), "String".to_string())],
+                &["T".to_string()],
+                Some(&recv),
+            ),
+            "a substituted T is a real type"
+        );
+        for usable in ["(T) -> Unit", "List<T>", "kotlin.String"] {
+            assert!(
+                !lambda_param_type_is_unusable(&idx, &TypeExpr::parse(usable), &[], &["T".to_string()], None),
+                "{usable} is not a bare type parameter"
+            );
+        }
+        assert!(
+            lambda_param_type_is_unusable(&idx, &TypeExpr::parse("T?"), &[], &["T".to_string()], None),
+            "nullability does not make a bare type parameter usable"
+        );
+    }
+
+    /// #484: an overload that cannot accept a named argument at the call site is not the
+    /// overload being called (`items(items = ...)` vs `items(count = ...)`).
+    #[test]
+    fn named_arg_mismatch_counts_foreign_named_arguments() {
+        let m = mk_binary_member(
+            "items",
+            true,
+            None,
+            &[("count", "kotlin.Int"), ("key", "kotlin.Function1<kotlin.Int, kotlin.Any>?")],
+            &[],
+            "kotlin.Unit",
+        );
+        let named = |n: &str| ArgTypeHint::Named(n.to_string(), Box::new(ArgTypeHint::Unknown));
+        assert_eq!(named_arg_mismatch_count(&m, &[named("key")]), 0);
+        assert_eq!(named_arg_mismatch_count(&m, &[named("items"), named("key")]), 1);
+        assert_eq!(
+            named_arg_mismatch_count(
+                &m,
+                &[ArgTypeHint::Lambda { arity: Some(1), trailing: true, return_hint: None }],
+            ),
+            0,
+            "positional and trailing arguments never count as a named mismatch"
+        );
+    }
+
+    /// #484: a lambda whose argument list carries a name the selected overload does not
+    /// declare must not be typed from that overload - the element member then still
+    /// resolves through the real element type.
+    #[test]
+    fn lambda_param_ignores_overload_missing_a_named_argument() {
+        let src = r#"package probe
+
+class Element { fun reveal(): Int = 1 }
+
+class Registry {
+    fun add(count: Int, key: (Int) -> Any) {}
+}
+
+fun Registry.add(items: List<Element>, key: (Element) -> Any) {}
+
+fun use(r: Registry) {
+    r.add(items = listOf(Element()), key = { it.reveal() })
+}
+"#;
+        let (tmp, idx) = build_single_file(&[("app/src/main/kotlin/probe/A.kt", src)]);
+        let fid = idx
+            .file_id_for_path(&tmp.path().join("app/src/main/kotlin/probe/A.kt"))
+            .unwrap();
+        match resolve_first_occ(&idx, fid, "reveal", OccKind::MemberCall) {
+            Some(ResolvedTarget::WorkspaceDecl(did)) => {
+                assert_eq!(idx.decl(did).name, "reveal");
+                let parent = idx.decl(did).parent_idx.unwrap();
+                assert_eq!(
+                    idx.decl(DeclId { file: fid, idx: parent }).name,
+                    "Element",
+                    "`it` must be the element type, never the `count: Int` overload's Int"
+                );
+            }
+            other => panic!("it.reveal must resolve on Element, got {other:?}"),
         }
     }
 
