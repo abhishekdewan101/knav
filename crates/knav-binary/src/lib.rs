@@ -2307,6 +2307,12 @@ static CACHE_READ_COUNTS: std::sync::LazyLock<
     std::sync::Mutex<std::collections::HashMap<PathBuf, usize>>,
 > = std::sync::LazyLock::new(|| std::sync::Mutex::new(std::collections::HashMap::new()));
 
+/// The read counter above is process-global, so the tests that clear and inspect it must
+/// not interleave with each other: a concurrent `clear_cache_read_counts` wiped another
+/// test's counts and made `warm_build_deserializes_each_jar_cache_once` flake.
+#[cfg(test)]
+static CACHE_READ_COUNT_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 #[cfg(test)]
 fn record_cache_read(cf: &Path) {
     *CACHE_READ_COUNTS
@@ -6686,6 +6692,7 @@ mod tests {
 
     #[test]
     fn stale_jar_cache_header_is_rejected_without_deserializing_payload() {
+        let _serial = CACHE_READ_COUNT_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         // #446: a version bump used to deserialize every cached JAR before rejecting it.
         let tmp = tempfile::tempdir().unwrap();
         let jar = tmp.path().join("lib.jar");
@@ -6719,6 +6726,7 @@ mod tests {
 
     #[test]
     fn jar_cache_rejects_trailing_bytes_after_payload() {
+        let _serial = CACHE_READ_COUNT_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         // #446: `postcard::from_bytes` rejected trailing data, but only after decoding;
         // `take_from_bytes` keeps that guarantee with the new header split.
         let tmp = tempfile::tempdir().unwrap();
@@ -8474,6 +8482,7 @@ mod source_and_stub_tests {
 
     #[test]
     fn warm_build_deserializes_each_jar_cache_once() {
+        let _serial = CACHE_READ_COUNT_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         // #381: the value-class pre-pass used to deserialize every JAR cache and the
         // indexing pass then deserialized the same entries again.
         let tmp = tempfile::tempdir().unwrap();
