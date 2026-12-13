@@ -519,6 +519,19 @@ pub struct RegressionThresholds {
     pub min_members_pct: Option<f64>,
     #[serde(default)]
     pub min_named_args_pct: Option<f64>,
+    // v4 Strict-mode floors (#497). Strict is the refactoring-safe measurement, so a
+    // Lenient-only improvement must never raise the gate while Strict recall drops.
+    // All optional so old gate files keep their exact meaning.
+    #[serde(default)]
+    pub min_strict_score: Option<f64>,
+    #[serde(default)]
+    pub min_strict_types_pct: Option<f64>,
+    #[serde(default)]
+    pub min_strict_calls_pct: Option<f64>,
+    #[serde(default)]
+    pub min_strict_members_pct: Option<f64>,
+    #[serde(default)]
+    pub min_strict_named_args_pct: Option<f64>,
     #[serde(default)]
     pub min_completion_top1_pct: Option<f64>,
     #[serde(default)]
@@ -571,6 +584,11 @@ impl RegressionThresholds {
             && self.min_calls_pct.is_none()
             && self.min_members_pct.is_none()
             && self.min_named_args_pct.is_none()
+            && self.min_strict_score.is_none()
+            && self.min_strict_types_pct.is_none()
+            && self.min_strict_calls_pct.is_none()
+            && self.min_strict_members_pct.is_none()
+            && self.min_strict_named_args_pct.is_none()
             && self.min_completion_top1_pct.is_none()
             && self.min_completion_mrr.is_none()
             && self.min_invariant_rate.is_none()
@@ -3665,6 +3683,40 @@ pub fn check_regression_gate(report: &BenchmarkReport, gate: &RegressionThreshol
         report.completion.mrr,
         gate.min_completion_mrr,
     );
+    // Strict-mode floors (#497). They fail closed: a configured Strict floor with no
+    // Strict measurement in the report is a failure, never a silent pass (same rule as
+    // RSS). This is the only place a Lenient-only fallback can be caught.
+    if let Some(l) = gate.min_strict_score {
+        match report.resolution.strict_knav_score {
+            Some(v) if v < l => {
+                failures.push(format!("strict knav_score {v:.2} < min {l:.2}"))
+            }
+            None => failures.push(format!(
+                "strict knav_score unavailable (no Strict measurement) < min {l:.2}"
+            )),
+            _ => {}
+        }
+    }
+    for (name, limit) in [
+        ("types", gate.min_strict_types_pct),
+        ("calls", gate.min_strict_calls_pct),
+        ("members", gate.min_strict_members_pct),
+        ("named_args", gate.min_strict_named_args_pct),
+    ] {
+        let Some(l) = limit else { continue };
+        match report
+            .resolution
+            .strict_buckets
+            .as_ref()
+            .and_then(|b| b.get(name))
+        {
+            Some(v) if v < l => failures.push(format!("strict {name}_pct {v:.2} < min {l:.2}")),
+            None => failures.push(format!(
+                "strict {name}_pct unavailable (no Strict measurement) < min {l:.2}"
+            )),
+            _ => {}
+        }
+    }
     if let Some(r) = gate.min_invariant_rate {
         // Fail closed: an invariant with zero checks proves nothing (it used to count as
         // 100%), and an invariant missing from the report is not a pass either.
@@ -3753,9 +3805,20 @@ pub struct RatchetMetrics {
     pub legacy_resolution: f64,
     /// `(id, passed, total, covered)`: `covered` counts checks that examined an oracle hit.
     pub invariants: Vec<(String, usize, usize, usize)>,
+    /// Strict-mode mirror of `score`/`buckets` (#497). `None` for a baseline recorded
+    /// before the Strict measurement existed, so old baselines stay ratchetable.
+    pub strict_score: Option<f64>,
+    pub strict_buckets: Vec<(String, f64)>,
+    /// Lenient returned a target where Strict returned none. An increase is a regression.
+    pub lenient_only_count: Option<usize>,
+    /// Both modes returned a target, but different ones. Tracked for attribution.
+    pub lenient_strict_target_mismatch: Option<usize>,
 }
 
 pub fn ratchet_metrics(r: &BenchmarkReport) -> RatchetMetrics {
+    // The Strict measurement is present as a unit: `strict_buckets` is the marker. An old
+    // baseline has none, and its defaulted counters must not be mistaken for a measured 0.
+    let strict = r.resolution.strict_buckets.as_ref();
     RatchetMetrics {
         score: r.resolution.score.as_ref().map_or(0.0, |s| s.knav_score),
         buckets: BUCKET_NAMES[..4]
@@ -3773,11 +3836,26 @@ pub fn ratchet_metrics(r: &BenchmarkReport) -> RatchetMetrics {
             .iter()
             .map(|i| (i.id.clone(), i.passed, i.total, i.covered))
             .collect(),
+        strict_score: strict.and(r.resolution.strict_knav_score),
+        strict_buckets: strict
+            .map(|b| {
+                BUCKET_NAMES[..4]
+                    .iter()
+                    .filter_map(|n| b.get(n).map(|v| (n.to_string(), v)))
+                    .collect()
+            })
+            .unwrap_or_default(),
+        lenient_only_count: strict.map(|_| r.resolution.lenient_only_count),
+        lenient_strict_target_mismatch: strict
+            .map(|_| r.resolution.lenient_strict_target_mismatch),
     }
 }
 
 pub const TOL_BUCKET: f64 = 0.25;
 pub const TOL_SCORE: f64 = 0.25;
+/// Strict is the refactoring-safe measurement: any drop is real quality loss, so there is
+/// no noise tolerance (#497). A Lenient-only fallback must never pass the ratchet.
+pub const TOL_STRICT: f64 = 0.0;
 pub const TOL_COMPLETION: f64 = 2.0;
 pub const TOL_MRR: f64 = 0.02;
 /// Invariant totals move with resolution (I4 = unresolved occurrences), so an exact
@@ -3835,6 +3913,34 @@ pub fn compare_ratchet(cur: &RatchetMetrics, base: &RatchetMetrics) -> (Vec<Stri
         base.legacy_resolution,
         TOL_BUCKET,
     );
+    // Strict-monotone (#497): compared with zero tolerance and independently of the
+    // Lenient numbers above. A Lenient-only fallback raises Lenient while Strict drops;
+    // the Lenient comparison alone would call that an improvement.
+    if let (Some(c), Some(b)) = (cur.strict_score, base.strict_score) {
+        cmp("strict knav_score", c, b, TOL_STRICT);
+    }
+    for (name, b) in &base.strict_buckets {
+        if let Some((_, c)) = cur.strict_buckets.iter().find(|(n, _)| n == name) {
+            cmp(&format!("strict {name}"), *c, *b, TOL_STRICT);
+        }
+    }
+    if let (Some(c), Some(b)) = (cur.lenient_only_count, base.lenient_only_count) {
+        if c > b {
+            fail.push(format!(
+                "lenient_only_count {c} > baseline {b} (Lenient-only false positives grew)"
+            ));
+        } else if c < b {
+            imp.push(format!("lenient_only_count {c} < baseline {b}"));
+        }
+    }
+    if let (Some(c), Some(b)) = (
+        cur.lenient_strict_target_mismatch,
+        base.lenient_strict_target_mismatch,
+    ) {
+        if c < b {
+            imp.push(format!("lenient_strict_target_mismatch {c} < baseline {b}"));
+        }
+    }
     // Invariants are compared by FAILURE COUNT, not raw passes: the number of checks
     // depends on how much of the workspace resolves (I4 = unresolved occurrences, I3 =
     // renameable declarations), so improving resolution shrinks the total. A raw pass
@@ -4310,7 +4416,14 @@ fn precision_reanchor_allowed(base: &BenchmarkReport, cur: &BenchmarkReport) -> 
         let b = base_strict.get(name).unwrap_or(0.0);
         c >= b
     });
+    // The buckets imply the score, but compare it explicitly too: a missing/None score is
+    // not proof that Strict held, and this re-anchor must never launder a Strict drop.
+    let strict_score_non_decreasing = matches!(
+        (base.resolution.strict_knav_score, cur.resolution.strict_knav_score),
+        (Some(b), Some(c)) if c >= b
+    );
     strict_non_decreasing
+        && strict_score_non_decreasing
         && cur.resolution.lenient_only_count < base.resolution.lenient_only_count
 }
 
@@ -4915,12 +5028,14 @@ mod tests {
 
         let mut base = report_with(70.0, 50.0, 9);
         base.resolution.strict_buckets = Some(bucket_set(90.0));
+        base.resolution.strict_knav_score = Some(90.0);
         base.resolution.lenient_only_count = 10;
         update_baseline(&path, &base, false, false).unwrap();
 
         // Removed 10 Lenient-only false positives: Lenient falls, Strict is constant.
         let mut fixed = report_with(60.0, 40.0, 9);
         fixed.resolution.strict_buckets = Some(bucket_set(90.0));
+        fixed.resolution.strict_knav_score = Some(90.0);
         fixed.resolution.lenient_only_count = 0;
         update_baseline(&path, &fixed, false, false).unwrap();
 
@@ -4929,6 +5044,7 @@ mod tests {
         update_baseline(&path2, &base, false, false).unwrap();
         let mut regressed = report_with(60.0, 40.0, 9);
         regressed.resolution.strict_buckets = Some(bucket_set(70.0));
+        regressed.resolution.strict_knav_score = Some(70.0);
         regressed.resolution.lenient_only_count = 0;
         let err = update_baseline(&path2, &regressed, false, false).unwrap_err();
         assert!(
@@ -5262,6 +5378,7 @@ mod tests {
             completion_mrr: 0.7,
             legacy_resolution: 85.0,
             invariants: vec![("I1".into(), inv, 60, 60)],
+            ..Default::default()
         }
     }
 
@@ -5274,6 +5391,78 @@ mod tests {
         assert!(fail.iter().any(|f| f.contains("calls")));
         let (fail, _) = compare_ratchet(&metrics(70.0, 80.0, 49), &base);
         assert!(fail.iter().any(|f| f.contains("invariant")));
+    }
+
+    fn strict_metrics(score: f64, calls: f64, lenient_only: usize) -> RatchetMetrics {
+        RatchetMetrics {
+            strict_score: Some(score),
+            strict_buckets: vec![("calls".into(), calls)],
+            lenient_only_count: Some(lenient_only),
+            lenient_strict_target_mismatch: Some(0),
+            ..metrics(score, calls, 50)
+        }
+    }
+
+    /// #497: the headline failure mode. Lenient improves (a fallback found more targets)
+    /// while Strict - the refactoring-safe measurement - loses recall. The old ratchet
+    /// only compared Lenient and reported this as an improvement.
+    #[test]
+    fn ratchet_rejects_a_lenient_only_fallback() {
+        let base = strict_metrics(70.0, 80.0, 10);
+        let mut cur = strict_metrics(69.0, 79.0, 10);
+        // Lenient found more targets (the fallback), Strict lost recall.
+        cur.score = 75.0;
+        cur.buckets = vec![("calls".into(), 85.0)];
+        assert!(cur.score > base.score, "fixture must raise Lenient");
+        let (fail, _) = compare_ratchet(&cur, &base);
+        assert!(
+            fail.iter().any(|f| f.contains("strict knav_score")),
+            "{fail:?}"
+        );
+        assert!(fail.iter().any(|f| f.contains("strict calls")), "{fail:?}");
+    }
+
+    #[test]
+    fn ratchet_accepts_strict_improvement() {
+        let base = strict_metrics(70.0, 80.0, 10);
+        let cur = strict_metrics(72.0, 83.0, 0);
+        let (fail, imp) = compare_ratchet(&cur, &base);
+        assert!(fail.is_empty(), "{fail:?}");
+        assert!(
+            imp.iter().any(|i| i.contains("strict knav_score")),
+            "{imp:?}"
+        );
+        assert!(
+            imp.iter().any(|i| i.contains("lenient_only_count")),
+            "{imp:?}"
+        );
+    }
+
+    #[test]
+    fn ratchet_rejects_a_lenient_only_count_increase() {
+        let base = strict_metrics(70.0, 80.0, 10);
+        let cur = strict_metrics(70.0, 80.0, 11);
+        let (fail, _) = compare_ratchet(&cur, &base);
+        assert!(
+            fail.iter().any(|f| f.contains("lenient_only_count")),
+            "{fail:?}"
+        );
+    }
+
+    /// An old baseline has no Strict measurement. Its defaulted counters must not be read
+    /// as measured zeros (which would fail every Strict bucket), and it must still ratchet
+    /// on the Lenient metrics it did record.
+    #[test]
+    fn ratchet_keeps_old_baselines_without_strict_fields_working() {
+        let old_base = metrics(70.0, 80.0, 50);
+        assert!(old_base.strict_score.is_none());
+        let cur = strict_metrics(72.0, 83.0, 0);
+        let (fail, _) = compare_ratchet(&cur, &old_base);
+        assert!(!fail.iter().any(|f| f.contains("strict")), "{fail:?}");
+
+        // The Lenient comparison is unchanged: a Lenient drop still fails.
+        let (fail, _) = compare_ratchet(&metrics(69.0, 80.0, 50), &old_base);
+        assert!(fail.iter().any(|f| f.contains("knav_score")), "{fail:?}");
     }
 
     #[test]
@@ -5511,6 +5700,72 @@ mod tests {
         assert_eq!(g.min_resolution_pct, Some(80.0));
         assert!(g.min_score.is_none());
         assert!(g.min_completion_top1_pct.is_none());
+        assert!(g.min_strict_score.is_none());
+        assert!(g.min_strict_types_pct.is_none());
+    }
+
+    /// #497: the Strict floors are part of the gate (and of `is_empty`), fail closed when
+    /// the report carries no Strict measurement, and never touch the Lenient floors.
+    #[test]
+    fn strict_gate_floors_are_wired_and_fail_closed() {
+        for gate in [
+            RegressionThresholds {
+                min_strict_score: Some(80.0),
+                ..Default::default()
+            },
+            RegressionThresholds {
+                min_strict_types_pct: Some(80.0),
+                ..Default::default()
+            },
+            RegressionThresholds {
+                min_strict_calls_pct: Some(80.0),
+                ..Default::default()
+            },
+            RegressionThresholds {
+                min_strict_members_pct: Some(80.0),
+                ..Default::default()
+            },
+            RegressionThresholds {
+                min_strict_named_args_pct: Some(80.0),
+                ..Default::default()
+            },
+        ] {
+            assert!(!gate.is_empty(), "Strict floor missing from is_empty");
+        }
+
+        let mut r = report_with(70.0, 50.0, 9);
+        r.resolution.strict_buckets = Some(bucket_set(79.0));
+        r.resolution.strict_knav_score = Some(79.0);
+        let gate = RegressionThresholds {
+            min_strict_score: Some(80.0),
+            min_strict_types_pct: Some(80.0),
+            min_strict_calls_pct: Some(80.0),
+            min_strict_members_pct: Some(80.0),
+            min_strict_named_args_pct: Some(80.0),
+            ..Default::default()
+        };
+        let err = check_regression_gate(&r, &gate).unwrap_err().to_string();
+        for name in [
+            "strict knav_score",
+            "strict types_pct",
+            "strict calls_pct",
+            "strict members_pct",
+            "strict named_args_pct",
+        ] {
+            assert!(err.contains(name), "{name} not reported: {err}");
+        }
+
+        // No Strict measurement: a configured floor fails closed instead of passing.
+        r.resolution.strict_buckets = None;
+        r.resolution.strict_knav_score = None;
+        let err = check_regression_gate(&r, &gate).unwrap_err().to_string();
+        assert!(err.contains("strict knav_score unavailable"), "{err}");
+        assert!(err.contains("strict types_pct unavailable"), "{err}");
+
+        // At/above every floor it passes.
+        r.resolution.strict_buckets = Some(bucket_set(80.0));
+        r.resolution.strict_knav_score = Some(80.0);
+        assert!(check_regression_gate(&r, &gate).is_ok());
     }
 
     /// #456: a typo must be a parse error and an all-None gate must be rejected, never
