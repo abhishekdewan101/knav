@@ -92,8 +92,10 @@ pub fn parse_kotlin(source: &str) -> ParsedFileSummary {
 }
 
 /// Declaration-leading words that can follow a dangling `.` at end of line in a mid-keystroke
-/// buffer. A genuine navigation continuation starts with an expression (a lowercase call or an
-/// uppercase constructor), never with a declaration keyword or modifier.
+/// buffer. Only *hard* Kotlin keywords are listed: soft keywords and modifiers (`value`, `data`,
+/// `init`, `final`, `open`, `override`, ...) are legal member names after a dot, so a line that
+/// merely starts with one must never trigger the recovery (#535). `recover_error_tree` applies a
+/// second, semantic gate (the re-parse must strictly reduce the error count).
 const DECLARATION_STARTERS: &[&str] = &[
     "val",
     "var",
@@ -102,35 +104,6 @@ const DECLARATION_STARTERS: &[&str] = &[
     "object",
     "interface",
     "typealias",
-    "constructor",
-    "init",
-    "companion",
-    "enum",
-    "annotation",
-    "public",
-    "private",
-    "protected",
-    "internal",
-    "override",
-    "open",
-    "abstract",
-    "sealed",
-    "data",
-    "inner",
-    "suspend",
-    "inline",
-    "lateinit",
-    "const",
-    "expect",
-    "actual",
-    "external",
-    "operator",
-    "infix",
-    "tailrec",
-    "noinline",
-    "crossinline",
-    "value",
-    "final",
 ];
 
 fn starts_declaration_line(line: &str) -> bool {
@@ -207,16 +180,25 @@ fn recover_error_tree(
     if edits.is_empty() {
         return tree;
     }
+    // `has_error()` is file-wide: an unrelated unbalanced `(` must not license rewriting a dot
+    // that actually terminates a valid navigation expression (#535). Apply the candidate edits
+    // one by one and keep only those whose equal-length re-parse strictly reduces the number of
+    // ERROR/MISSING nodes. Every accepted edit keeps byte offsets and line/column positions
+    // identical, so the extractor can keep reading the original source bytes.
     let mut sanitized = source.to_string();
-    for (byte, _) in &edits {
-        sanitized.replace_range(*byte..*byte + 1, " ");
-    }
-    let mut edited = tree;
+    let mut current = tree;
+    let mut current_errors = error_node_count(current.root_node());
     for (byte, point) in edits {
+        if current_errors == 0 {
+            break;
+        }
+        let mut candidate_source = sanitized.clone();
+        candidate_source.replace_range(byte..byte + 1, " ");
         let end = Point {
             row: point.row,
             column: point.column + 1,
         };
+        let mut edited = current.clone();
         edited.edit(&InputEdit {
             start_byte: byte,
             old_end_byte: byte + 1,
@@ -225,8 +207,32 @@ fn recover_error_tree(
             old_end_position: end,
             new_end_position: end,
         });
+        let Some(candidate) = parser.parse(&candidate_source, Some(&edited)) else {
+            continue;
+        };
+        let candidate_errors = error_node_count(candidate.root_node());
+        if candidate_errors < current_errors {
+            sanitized = candidate_source;
+            current = candidate;
+            current_errors = candidate_errors;
+        }
     }
-    parser.parse(&sanitized, Some(&edited)).unwrap_or(edited)
+    current
+}
+
+/// Number of `ERROR` and `MISSING` nodes in a tree, used to decide whether a recovery edit is a
+/// genuine improvement. Iterative so a pathologically deep CST cannot overflow the stack.
+fn error_node_count(root: Node) -> usize {
+    let mut count = 0;
+    let mut stack = vec![root];
+    while let Some(node) = stack.pop() {
+        if node.is_error() || node.is_missing() {
+            count += 1;
+        }
+        let mut cursor = node.walk();
+        stack.extend(node.children(&mut cursor));
+    }
+    count
 }
 
 /// Climb past `ERROR` wrapper nodes produced by Tree-sitter error recovery. A real member

@@ -1753,6 +1753,31 @@ val handler: (slot: Int) -> Unit = {}
         assert_eq!(healthy_names, 1, "one DeclName occurrence for healthy");
     }
 
+    /// #535: recovery must only fire for genuinely broken dots. An unrelated unbalanced `(`
+    /// already puts the file in error state; a valid `stateFlow.` continuation before a line
+    /// starting with the soft keyword `value` must keep its qualifier chain instead of being
+    /// rewritten to a space (which would silently unqualify `value`).
+    #[test]
+    fn kotlin_valid_dangling_dot_before_soft_keyword_keeps_qualifier() {
+        let src = "fun f() {\n    val broken = (\n    val v = stateFlow.\n        value\n}\n";
+        let p = kotlin::parse_kotlin(src);
+        let value = p
+            .occurrences
+            .iter()
+            .find(|o| o.name == "value")
+            .unwrap_or_else(|| {
+                panic!(
+                    "value occurrence missing: {:?}",
+                    p.occurrences.iter().map(|o| (o.name, o.kind)).collect::<Vec<_>>()
+                )
+            });
+        assert_eq!(
+            value.qualifier_chain,
+            vec!["stateFlow"],
+            "a valid navigation dot must never be recovered away"
+        );
+    }
+
     /// #488: a malformed Java header (`void ()`) parses with a MISSING name. The body must
     /// still be indexed and no empty-name declaration may be emitted.
     #[test]
