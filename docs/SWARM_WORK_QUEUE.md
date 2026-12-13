@@ -482,3 +482,25 @@ Each package must be measured before/after with `knav bench <repo> --queries 250
 - **`WP-13.3`** Refresh synthesis when a deleted tree removed Android resources.
 - **`WP-13.4`** Thread the cancel token into rename / `codeAction/resolve` / hierarchy handlers and budget the resolve path.
 - **`WP-13.5`** Only extend the diagnostics debounce deadline on document-notification batches.
+
+---
+
+## Wave 14 - Index / Binary / Interner Lifecycle Audit (`#529`-`#534`)
+
+> Sliced from the read-only index/binary/interner audit. Cache-version discipline was verified clean for all three caches; these are the structural findings.
+
+| WP | Issue | Exclusive File Lock | Cache Bump |
+| --- | --- | --- | --- |
+| `WP-14.1` | #529 | `crates/knav-binary/src/lib.rs` | None |
+| `WP-14.2` | #530 | `crates/knav-binary/src/lib.rs` (`[SERIALIZE]`) | None |
+| `WP-14.3` | #531 | `crates/knav-syntax/src/model.rs` (+ `tests/interner_reclaim.rs`) | None |
+| `WP-14.4` | #532 | `crates/knav-index/src/lib.rs` | None |
+| `WP-14.5` | #533 | `crates/knav-index/src/lib.rs` + `crates/knav-resolve/src/references.rs` (`[SERIALIZE]`) | None |
+| `WP-14.6` | #534 | `crates/knav-index/src/lib.rs` (`[SERIALIZE]`) | None |
+
+- **`WP-14.1`** Builtin/synthesized classes must not outrank real JAR classes under a scope (rank 0 -> last).
+- **`WP-14.2`** Keep every typealias version per `JarId` in `by_fqn_all`.
+- **`WP-14.3`** Make `retired_symbol` sound against quiescent reclamation (no `&str` after unlock).
+- **`WP-14.4`** Release interned names of discarded warm-cache summaries.
+- **`WP-14.5`** RAII / explicit `JarScope` installation (no cross-file or rayon leakage).
+- **`WP-14.6`** Invalidate the scope fast-path key when `module_jars` is rebuilt (ABA).
