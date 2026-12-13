@@ -519,7 +519,13 @@ impl<'a> KtCtx<'a> {
     }
 
     fn extract_kdoc(&self, node: Node) -> Option<String> {
-        let prev = node.prev_sibling()?;
+        // Enum entries are a `sep1(enum_entry, ",")`, so the visible `,` can sit between the
+        // entry and its KDoc (`RED, /** green */ GREEN` in some grammar shapes). Skip the
+        // separator before looking for the comment (#479).
+        let mut prev = node.prev_sibling()?;
+        while matches!(prev.kind(), "," | ";") {
+            prev = prev.prev_sibling()?;
+        }
         match prev.kind() {
             "multiline_comment" => {
                 let txt = self.text(prev);
@@ -3687,12 +3693,39 @@ impl<'a> KtCtx<'a> {
         let Some(_depth) = CstDepthGuard::enter() else {
             return;
         };
+        // Name-based destructuring renames (`val (local = source) = expr`): the second
+        // identifier is a reference to the source property, not a declaration (#479).
+        if node.kind() == "variable_declaration" {
+            let mut seen_name = false;
+            let mut c = node.walk();
+            for ch in node.children(&mut c) {
+                if ch.kind() != "simple_identifier" {
+                    continue;
+                }
+                if seen_name {
+                    self.occurrences.push(IdentOccurrence {
+                        name: self.text(ch).to_string().into(),
+                        span: self.span(ch),
+                        kind: OccKind::SimpleRef,
+                        qualifier_chain: Vec::new().into(),
+                        enclosing_decl: enclosing,
+                        arg_count: None,
+                        callee_hint: None,
+                        qualifier_segment: false,
+                    });
+                } else {
+                    seen_name = true;
+                }
+            }
+        }
         let mut c = node.walk();
         for ch in node.children(&mut c) {
             match ch.kind() {
                 "user_type" | "nullable_type" | "function_type" | "not_nullable_type"
                 | "parenthesized_type" => self.walk_node(ch, enclosing),
-                "variable_declaration" => self.walk_var_decl_types(ch, enclosing),
+                "variable_declaration" | "multi_variable_declaration" => {
+                    self.walk_var_decl_types(ch, enclosing)
+                }
                 _ => {}
             }
         }

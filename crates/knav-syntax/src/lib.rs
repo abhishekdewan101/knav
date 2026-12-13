@@ -1319,6 +1319,43 @@ fun f(): String {
         );
     }
 
+    /// #479: KDoc on enum entries after the first is separated by a visible comma.
+    #[test]
+    fn kotlin_enum_entry_kdoc_after_the_first_entry_is_kept() {
+        let src = "package p\nenum class E { /** red */ RED, /** green */ GREEN }\n";
+        let p = kotlin::parse_kotlin(src);
+        let red = p.decls.iter().find(|d| d.name == "RED").expect("RED");
+        let green = p.decls.iter().find(|d| d.name == "GREEN").expect("GREEN");
+        assert_eq!(red.doc.as_deref(), Some("red"));
+        assert_eq!(green.doc.as_deref(), Some("green"));
+    }
+
+    /// #479: `val (local = source)` keeps a reference to the renamed source property.
+    #[test]
+    fn kotlin_destructuring_renaming_source_is_a_reference() {
+        for src in [
+            "package p\nfun f() { val (name = personName, age = personAge) = person }\n",
+            "package p\nclass C { val (name = personName, age = personAge) = person }\n",
+        ] {
+            let p = kotlin::parse_kotlin(src);
+            for name in ["personName", "personAge"] {
+                let occs: Vec<_> = p.occurrences.iter().filter(|o| o.name == name).collect();
+                assert_eq!(occs.len(), 1, "{name} in {src:?}: {occs:?}");
+                assert_eq!(occs[0].kind, OccKind::SimpleRef, "{name} in {src:?}");
+            }
+            for name in ["name", "age"] {
+                assert_eq!(
+                    p.occurrences
+                        .iter()
+                        .filter(|o| o.name == name && o.kind == OccKind::DeclName)
+                        .count(),
+                    1,
+                    "{name} in {src:?}"
+                );
+            }
+        }
+    }
+
 }
 
 #[cfg(test)]
