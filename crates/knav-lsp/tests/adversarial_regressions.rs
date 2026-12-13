@@ -12618,8 +12618,8 @@ fn literal_code_action_capabilities() -> ClientCapabilities {
     }
 }
 
-fn markup_capabilities(format: MarkupKind) -> ClientCapabilities {
-    let formats = Some(vec![format]);
+fn markup_capabilities(formats: Vec<MarkupKind>) -> ClientCapabilities {
+    let formats = Some(formats);
     ClientCapabilities {
         text_document: Some(TextDocumentClientCapabilities {
             hover: Some(HoverClientCapabilities {
@@ -12746,13 +12746,13 @@ fn markup_kinds_follow_client_capabilities_with_plain_text_fallback() {
     assert_plain(signature_doc(&mut engine));
 
     // Markdown advertised: markdown is used.
-    engine.set_client_capabilities(markup_capabilities(MarkupKind::Markdown));
+    engine.set_client_capabilities(markup_capabilities(vec![MarkupKind::Markdown]));
     assert_eq!(hover_markup(hover_at_pos(&mut engine).unwrap()).kind, MarkupKind::Markdown);
     assert_eq!(completion_doc(&mut engine).kind, MarkupKind::Markdown);
     assert_eq!(signature_doc(&mut engine).kind, MarkupKind::Markdown);
 
     // Only plain text advertised: plain text wins over the markdown default.
-    engine.set_client_capabilities(markup_capabilities(MarkupKind::PlainText));
+    engine.set_client_capabilities(markup_capabilities(vec![MarkupKind::PlainText]));
     assert_plain(hover_markup(hover_at_pos(&mut engine).unwrap()));
     assert_plain(completion_doc(&mut engine));
     assert_plain(signature_doc(&mut engine));
@@ -13540,3 +13540,58 @@ fn did_save_without_text_keeps_open_source_overlay() {
     );
 }
 
+/// #481: the advertised markup format list is a preference ORDER; the first entry wins.
+#[test]
+fn markup_preference_order_is_honoured() {
+    let tmp = tempdir().unwrap();
+    let root = tmp.path();
+    std::fs::write(root.join("settings.gradle.kts"), r#"include(":app")"#).unwrap();
+    let kt = root.join("app/src/main/kotlin/com/ex");
+    std::fs::create_dir_all(&kt).unwrap();
+    std::fs::write(root.join("app/build.gradle.kts"), "").unwrap();
+    let src = "package com.ex\n/** Adds one. */\nfun add(a: Int): Int = a + 1\n";
+    std::fs::write(kt.join("K.kt"), src).unwrap();
+    let mut engine = LspEngine::open_workspace(
+        root,
+        BuildOptions {
+            use_disk_cache: false,
+            index_binaries: false,
+            static_project_only: true,
+        },
+    )
+    .unwrap();
+    let uri = path_to_uri(&std::fs::canonicalize(kt.join("K.kt")).unwrap()).unwrap();
+    let (line, col) = pos_in(src, "fun add", "add");
+    let hover_kind = |engine: &mut LspEngine| {
+        let hover = engine
+            .handle_hover(HoverParams {
+                text_document_position_params: TextDocumentPositionParams {
+                    text_document: TextDocumentIdentifier { uri: uri.clone() },
+                    position: Position::new(line, col),
+                },
+                work_done_progress_params: Default::default(),
+            })
+            .expect("hover on add");
+        match hover.contents {
+            HoverContents::Markup(m) => m.kind,
+            other => panic!("expected markup hover, got {other:?}"),
+        }
+    };
+
+    // Plain text is listed first even though markdown is also supported.
+    engine.set_client_capabilities(markup_capabilities(vec![
+        MarkupKind::PlainText,
+        MarkupKind::Markdown,
+    ]));
+    assert_eq!(
+        hover_kind(&mut engine),
+        MarkupKind::PlainText,
+        "the first advertised format is the client's preference"
+    );
+    // Reversing the order reverses the negotiation.
+    engine.set_client_capabilities(markup_capabilities(vec![
+        MarkupKind::Markdown,
+        MarkupKind::PlainText,
+    ]));
+    assert_eq!(hover_kind(&mut engine), MarkupKind::Markdown);
+}

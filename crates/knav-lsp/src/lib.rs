@@ -2070,14 +2070,36 @@ fn open_engine(
     Ok(engine)
 }
 
+/// Perform the LSP initialize handshake: read the request, VALIDATE the parameters, and
+/// only then send `InitializeResult` (a malformed payload gets `InvalidParams` instead of a
+/// success response followed by a crash, #481).
+fn initialize_session(connection: &Connection) -> Result<InitializeParams> {
+    let (id, params_val) = connection.initialize_start()?;
+    let init_params: InitializeParams = match serde_json::from_value(params_val) {
+        Ok(params) => params,
+        Err(err) => {
+            let resp = Response::new_err(
+                id,
+                ErrorCode::InvalidParams as i32,
+                format!("invalid initialize params: {err}"),
+            );
+            connection.sender.send(Message::Response(resp))?;
+            anyhow::bail!("invalid initialize params: {err}");
+        }
+    };
+    let initialize_data = serde_json::json!({
+        "capabilities": LspEngine::server_capabilities_json(),
+    });
+    connection.initialize_finish(id, initialize_data)?;
+    Ok(init_params)
+}
+
 /// Run the LSP server over stdio until the client sends `shutdown` + `exit`.
 pub fn run_stdio_server(opts: BuildOptions) -> Result<()> {
     let (connection, io_threads) = Connection::stdio();
-    let server_caps = LspEngine::server_capabilities_json();
-    let init_params_val = connection.initialize(server_caps)?;
-    let init_params: InitializeParams = serde_json::from_value(init_params_val)?;
+    let init_params = initialize_session(&connection)?;
 
-    // `Connection::initialize` has already consumed the `initialized` notification, so the
+    // `initialize_session` has already consumed the `initialized` notification, so the
     // server may now send requests to the client. Register for watched files when supported
     // so disk changes outside the editor actually reach the index (#216).
     register_watched_files(&connection, &init_params.capabilities)?;
@@ -2155,7 +2177,13 @@ fn main_loop(connection: &Connection, engine: &mut LspEngine) -> Result<()> {
             Message::Response(_) => {}
         }
     }
-    Ok(())
+    // LSP 3.17: the server exits successfully only after `shutdown`; a plain client
+    // disconnect must not look like a clean exit (#481).
+    if shutdown_received {
+        Ok(())
+    } else {
+        anyhow::bail!("client disconnected without a preceding `shutdown` request")
+    }
 }
 
 fn dispatch_notification(engine: &mut LspEngine, not: Notification) {
@@ -2335,13 +2363,12 @@ fn err_resp(id: RequestId, msg: String) -> Response {
     Response::new_err(id, ErrorCode::RequestFailed as i32, msg)
 }
 
-/// First advertised markup format, preferring Markdown only when the client lists it.
-/// LSP clients that advertise nothing get plain text (#391).
+/// First advertised markup format: the LSP format list is the client's preference
+/// order. LSP clients that advertise nothing get plain text (#391, #481).
 fn preferred_markup_kind(formats: Option<&Vec<MarkupKind>>) -> MarkupKind {
-    match formats {
-        Some(formats) if formats.iter().any(|f| *f == MarkupKind::Markdown) => MarkupKind::Markdown,
-        _ => MarkupKind::PlainText,
-    }
+    formats
+        .and_then(|formats| formats.first().cloned())
+        .unwrap_or(MarkupKind::PlainText)
 }
 
 /// Build markup content in the negotiated format. The engine always produces Markdown,
@@ -3676,6 +3703,49 @@ class Caller {
             assert_eq!(range.start.line, line);
             assert_eq!(range.start.character, utf16_col(src, line, byte));
             assert_ne!(range.start.character, byte);
+        }
+    }
+
+    /// #481: a client disconnect without `shutdown`/`exit` must not be reported as success.
+    #[test]
+    fn client_disconnect_without_shutdown_is_an_error() {
+        let tmp = test_workspace();
+        let mut engine =
+            open_engine(&[tmp.path().to_path_buf()], test_opts(), ClientCapabilities::default())
+                .unwrap();
+        let (server_conn, client_conn) = Connection::memory();
+        drop(client_conn);
+        let res = main_loop(&server_conn, &mut engine);
+        assert!(
+            res.is_err(),
+            "a disconnect without shutdown/exit must not terminate with success"
+        );
+    }
+
+    /// #481: `InitializeParams` are validated BEFORE the success response is sent; a bad
+    /// payload gets `InvalidParams` instead of an `InitializeResult` followed by exit 1.
+    #[test]
+    fn invalid_initialize_params_get_an_invalid_params_response() {
+        let (server_conn, client_conn) = Connection::memory();
+        client_conn
+            .sender
+            .send(Message::Request(Request::new(
+                RequestId::from(1),
+                "initialize".to_string(),
+                serde_json::json!({ "rootUri": "::not-a-uri::", "capabilities": {} }),
+            )))
+            .unwrap();
+        let res = initialize_session(&server_conn);
+        assert!(res.is_err(), "invalid InitializeParams must fail");
+        match client_conn.receiver.recv().expect("a response") {
+            Message::Response(resp) => {
+                assert_eq!(resp.id, RequestId::from(1));
+                let err = resp
+                    .response_result
+                    .expect_err("must be an error response, not a success");
+                assert_eq!(err.code, ErrorCode::InvalidParams as i32);
+            }
+            other => panic!("expected an error response, got {other:?}"),
         }
     }
 }
