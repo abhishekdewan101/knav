@@ -13336,3 +13336,69 @@ fn issue_467_untitled_buffer_responses_use_client_uri() {
         );
     }
 }
+
+/// #473: `documentSymbol` details must use the file's language; a Java field is not a Kotlin
+/// `field` and a Java method has no `fun`/`: ReturnType`.
+#[test]
+fn java_document_symbol_details_use_java_syntax() {
+    fn nested_detail(syms: &[DocumentSymbol], name: &str) -> Option<String> {
+        for s in syms {
+            if s.name == name {
+                return s.detail.clone();
+            }
+            if let Some(children) = &s.children {
+                if let Some(found) = nested_detail(children, name) {
+                    return Some(found);
+                }
+            }
+        }
+        None
+    }
+
+    let tmp = tempdir().unwrap();
+    let root = tmp.path();
+    std::fs::write(root.join("settings.gradle.kts"), r#"include(":app")"#).unwrap();
+    let dir = root.join("app/src/main/java/p");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(root.join("app/build.gradle.kts"), "").unwrap();
+    let src = "package p;\n\nclass Foo {\n    int count;\n    String getName(int id) { return \"\"; }\n}\n";
+    let path = dir.join("Foo.java");
+    std::fs::write(&path, src).unwrap();
+    let mut engine = LspEngine::open_workspace(
+        root,
+        BuildOptions {
+            use_disk_cache: false,
+            index_binaries: false,
+            static_project_only: true,
+        },
+    )
+    .unwrap();
+    let uri = path_to_uri(&std::fs::canonicalize(&path).unwrap()).unwrap();
+    engine.set_client_capabilities(ClientCapabilities {
+        text_document: Some(TextDocumentClientCapabilities {
+            document_symbol: Some(DocumentSymbolClientCapabilities {
+                hierarchical_document_symbol_support: Some(true),
+                ..Default::default()
+            }),
+            ..Default::default()
+        }),
+        ..Default::default()
+    });
+    let syms = match engine
+        .handle_document_symbol(DocumentSymbolParams {
+            text_document: TextDocumentIdentifier { uri },
+            work_done_progress_params: Default::default(),
+            partial_result_params: Default::default(),
+        })
+        .expect("document symbols")
+    {
+        DocumentSymbolResponse::Nested(syms) => syms,
+        other => panic!("expected nested document symbols, got {other:?}"),
+    };
+    let field = nested_detail(&syms, "count").expect("count symbol");
+    assert!(field.contains("int count"), "{field}");
+    assert!(!field.contains("field count"), "{field}");
+    let method = nested_detail(&syms, "getName").expect("getName symbol");
+    assert!(method.contains("String getName(int id)"), "{method}");
+    assert!(!method.contains("fun getName"), "{method}");
+}

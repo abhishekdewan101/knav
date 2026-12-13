@@ -10,13 +10,13 @@ use knav_resolve::{
     completion::complete_android_xml_at,
     call_hierarchy_outgoing, can_rename_at, code_actions_at_with_overlays,
     collect_semantic_tokens, complete_at, find_android_xml_references, find_implementations,
-    find_references, format_decl_signature, hover_at, inlay_hints, inlay_hints_with_source,
+    find_references, format_decl_signature_for_lang, hover_at, inlay_hints, inlay_hints_with_source,
     plan_android_resource_rename, plan_rename, resolve_android_xml_at, resolve_at,
     resolve_type_definition, signature_help_at, type_hierarchy_subtypes, type_hierarchy_supertypes,
     CompletionKind, ResolvedTarget, SemanticTokenSpan, SuggestionKind, SEMANTIC_TOKEN_MODIFIERS,
     SEMANTIC_TOKEN_TYPES,
 };
-use knav_syntax::{DeclKind, TextSpan};
+use knav_syntax::{DeclKind, SourceLanguage, TextSpan};
 use lsp_server::{Connection, ErrorCode, Message, Notification, Request, RequestId, Response};
 use lsp_types::*;
 use rustc_hash::FxHashMap;
@@ -2811,10 +2811,12 @@ fn build_doc_symbols_linear(
             .push(idx as u32);
     }
     let mut line_cache = SpanRangeCache::default();
+    let lang = engine.index.file(file_id).summary.language;
 
     fn build_node(
         engine: &LspEngine,
         file_id: FileId,
+        lang: SourceLanguage,
         decls: &[knav_syntax::DeclSummary],
         children_map: &FxHashMap<Option<u32>, Vec<u32>>,
         line_cache: &mut SpanRangeCache,
@@ -2826,7 +2828,15 @@ fn build_doc_symbols_linear(
         let mut out = Vec::with_capacity(indices.len());
         for &idx in indices {
             let d = &decls[idx as usize];
-            let children = build_node(engine, file_id, decls, children_map, line_cache, Some(idx));
+            let children = build_node(
+                engine,
+                file_id,
+                lang,
+                decls,
+                children_map,
+                line_cache,
+                Some(idx),
+            );
             let full = engine.span_to_lsp_range_cached(file_id, d.full_span, line_cache);
             let sel = engine.span_to_lsp_range_cached(file_id, d.name_span, line_cache);
             let range = if sel.start < full.start || sel.end > full.end {
@@ -2836,7 +2846,7 @@ fn build_doc_symbols_linear(
             };
             out.push(DocumentSymbol {
                 name: d.name.clone(),
-                detail: Some(format_decl_signature(d)),
+                detail: Some(format_decl_signature_for_lang(d, lang)),
                 kind: decl_kind_to_lsp(d.kind),
                 tags: deprecated_tags(d.modifiers.is_deprecated),
                 deprecated: deprecated_flag(d.modifiers.is_deprecated),
@@ -2852,7 +2862,15 @@ fn build_doc_symbols_linear(
         out
     }
 
-    build_node(engine, file_id, decls, &children_map, &mut line_cache, None)
+    build_node(
+        engine,
+        file_id,
+        lang,
+        decls,
+        &children_map,
+        &mut line_cache,
+        None,
+    )
 }
 
 /// Flatten the nested `DocumentSymbol` tree into LSP 3.17 `SymbolInformation[]` for clients

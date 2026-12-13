@@ -16,7 +16,8 @@ pub use completion::{
     AutoImportEdit, CompletionCandidate, CompletionKind, CompletionResult, complete_at,
 };
 pub use hover::{
-    HoverInfo, InlayTypeHint, format_decl_signature, hover_at, inlay_hints, inlay_hints_with_source,
+    HoverInfo, InlayTypeHint, format_decl_signature, format_decl_signature_for_lang, hover_at,
+    inlay_hints, inlay_hints_with_source,
 };
 pub use references::{
     CallHierarchyEdge, ReferenceLocation, RenameEdit, android_resource_at_xml,

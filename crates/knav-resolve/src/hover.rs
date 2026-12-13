@@ -139,7 +139,9 @@ pub fn hover_at(idx: &WorkspaceIndex, file_id: FileId, line: u32, col: u32) -> O
             sb
         }
         ResolvedTarget::BinarySymbol {
-            fqn, member_name, ..
+            fqn,
+            member_name,
+            member_index,
         } => {
             if let Some(cls) = idx.binary.lookup_fqn(fqn) {
                 if let Some(mname) = member_name {
@@ -149,6 +151,11 @@ pub fn hover_at(idx: &WorkspaceIndex, file_id: FileId, line: u32, col: u32) -> O
                     let arg_hints: &[knav_syntax::ArgTypeHint] = occ_opt
                         .map(|o| file.summary.call_arg_hints(o.span))
                         .unwrap_or(&[]);
+                    // #473: the resolver already chose the overload (`member_index`); never
+                    // re-pick a same-named member by heuristic and show a different one.
+                    let resolved = member_index
+                        .and_then(|i| cls.members.get(i as usize))
+                        .filter(|m| &*m.name == mname);
                     let mut cands: Vec<&knav_binary::BinaryMember> =
                         cls.members.iter().filter(|m| &*m.name == mname).collect();
                     if cls.kind == BinaryClassKind::FileFacade {
@@ -158,7 +165,7 @@ pub fn hover_at(idx: &WorkspaceIndex, file_id: FileId, line: u32, col: u32) -> O
                             }
                         }
                     }
-                    let picked = cands.into_iter().min_by_key(|m| {
+                    let picked = resolved.or_else(|| cands.into_iter().min_by_key(|m| {
                         let kind_pen: u8 = match want_call {
                             Some(wc) if m.is_method() == wc => 0,
                             Some(_) => 1,
@@ -188,7 +195,7 @@ pub fn hover_at(idx: &WorkspaceIndex, file_id: FileId, line: u32, col: u32) -> O
                             binary_arg_type_penalty(idx, m, arg_hints),
                             has_names_pen,
                         )
-                    });
+                    }));
                     if let Some(m) = picked {
                         let comp = if m.is_composable() {
                             "@Composable "
@@ -405,10 +412,14 @@ pub fn format_decl_signature_for_lang(d: &DeclSummary, lang: SourceLanguage) -> 
             } else {
                 format!(" : {}", d.supertypes.join(", "))
             };
-            // #214: a Kotlin class declaration stores its primary constructor parameters on the
-            // class decl itself (`class Person(val name: String, ...)`), so render them like a
-            // function signature instead of dropping them.
-            let params = if d.kind == DeclKind::Class && !d.params.is_empty() {
+            // #214/#473: every type kind that can declare a primary constructor stores its
+            // parameters on the class decl itself (`enum class Color(val rgb: Int)`), so render
+            // them like a function signature instead of dropping them.
+            let params = if matches!(
+                d.kind,
+                DeclKind::Class | DeclKind::EnumClass | DeclKind::AnnotationClass
+            ) && !d.params.is_empty()
+            {
                 format!("({})", format_params(&d.params))
             } else {
                 String::new()
@@ -893,8 +904,16 @@ pub fn inlay_hints_with_source(
                     }
                 }
                 Some(ResolvedTarget::BinarySymbol {
-                    fqn, member_name, ..
-                }) => binary_call_params(idx, &fqn, member_name.as_deref(), args.len()),
+                    fqn,
+                    member_name,
+                    member_index,
+                }) => binary_call_params(
+                    idx,
+                    &fqn,
+                    member_name.as_deref(),
+                    member_index,
+                    args.len(),
+                ),
                 Some(ResolvedTarget::LocalVar {
                     file, binding_idx, ..
                 }) => {
@@ -1218,12 +1237,24 @@ fn binary_call_params(
     idx: &WorkspaceIndex,
     fqn: &str,
     member_name: Option<&str>,
+    member_index: Option<u32>,
     arg_count: usize,
 ) -> Vec<(String, bool)> {
     let Some(cls) = idx.binary.lookup_fqn(fqn) else {
         return Vec::new();
     };
     if let Some(mname) = member_name {
+        // #473: keep the overload the resolver actually chose instead of re-scoring by arity.
+        if let Some(m) = member_index
+            .and_then(|i| cls.members.get(i as usize))
+            .filter(|m| m.is_method() && &*m.name == mname && !m.param_names().is_empty())
+        {
+            return m
+                .param_names()
+                .iter()
+                .map(|n| (n.to_string(), false))
+                .collect();
+        }
         let mut cands: Vec<&knav_binary::BinaryMember> = cls
             .members
             .iter()
@@ -1303,8 +1334,16 @@ fn invoke_call_params(
                 .unwrap_or_default()
         }
         ResolvedTarget::BinarySymbol {
-            fqn, member_name, ..
-        } => binary_call_params(idx, &fqn, member_name.as_deref(), arg_count),
+            fqn,
+            member_name,
+            member_index,
+        } => binary_call_params(
+            idx,
+            &fqn,
+            member_name.as_deref(),
+            member_index,
+            arg_count,
+        ),
         _ => Vec::new(),
     }
 }
@@ -1908,4 +1947,153 @@ fun use() {
             "block preamble must keep its line break: {rendered:?}"
         );
     }
+    /// #472: `for ((k, v) in ...)` binds destructured components; `for ((k: String, v: Int) in ...)`
+    /// is illegal Kotlin, so no type hint may be painted there.
+    #[test]
+    fn for_loop_destructuring_gets_no_type_hints() {
+        let src = r#"package p
+
+fun use(xs: Map<String, Int>) {
+    for ((k, v) in xs) {
+        println(k)
+    }
+}
+"#;
+        let (tmp, idx) = build_single_file(&[("app/src/main/kotlin/p/L.kt", src)]);
+        let fid = idx
+            .file_id_for_path(&tmp.path().join("app/src/main/kotlin/p/L.kt"))
+            .unwrap();
+        let hints = inlay_hints_with_source(&idx, fid, src, 0, 20);
+        let loop_line = line_of(src, "for ((k, v)");
+        assert!(
+            !hints
+                .iter()
+                .any(|h| !h.is_param_hint && h.line == loop_line),
+            "for-loop destructuring must not get type hints: {hints:?}"
+        );
+    }
+
+    /// #400: destructuring components are locals too, but `val (a: Int, b: String) = ...`
+    /// is not legal Kotlin, so no type hint may be painted inside a destructuring pattern.
+    #[test]
+    fn destructured_bindings_get_no_type_hints() {
+        let src = r#"package p
+
+data class Point(val x: Int, val y: String)
+
+fun use() {
+    val (a, b) = Point(1, "x")
+    val plain = Point(2, "y")
+}
+"#;
+        let (tmp, idx) = build_single_file(&[("app/src/main/kotlin/p/D.kt", src)]);
+        let fid = idx
+            .file_id_for_path(&tmp.path().join("app/src/main/kotlin/p/D.kt"))
+            .unwrap();
+        let hints = inlay_hints_with_source(&idx, fid, src, 0, 20);
+        let destructured_line = line_of(src, "val (a, b)");
+        assert!(
+            !hints
+                .iter()
+                .any(|h| !h.is_param_hint && h.line == destructured_line),
+            "destructured components must not get type hints: {hints:?}"
+        );
+        assert!(
+            hints
+                .iter()
+                .any(|h| !h.is_param_hint && h.line == line_of(src, "val plain")),
+            "ordinary locals must keep their type hint: {hints:?}"
+        );
+    }
+
+    /// #473: hover must show the overload the resolver picked (`member_index`), not the first
+    /// same-named member in declaration order (a member extension before `pick(): Int`).
+    #[test]
+    fn binary_overload_hover_uses_the_resolved_member_index() {
+        let src = "package p\n\nfun use(h: Widget) {\n    h.pick()\n}\n";
+        let (tmp, mut idx) = build_single_file(&[("app/src/main/kotlin/p/A.kt", src)]);
+        let mut cls = mk_binary_class("p.Widget", BinaryClassKind::Class);
+        cls.members = vec![
+            knav_binary::BinaryMember::new(
+                "pick",
+                true,
+                false,
+                false,
+                false,
+                false,
+                false,
+                Some("p.Widget".to_string()),
+                Vec::new(),
+                Vec::new(),
+                &[],
+                "String",
+            ),
+            knav_binary::BinaryMember::new(
+                "pick",
+                true,
+                false,
+                false,
+                false,
+                false,
+                false,
+                None,
+                Vec::new(),
+                Vec::new(),
+                &[],
+                "Int",
+            ),
+        ];
+        idx.binary.classes.push(cls);
+        idx.binary.rebuild_maps();
+        let fid = idx
+            .file_id_for_path(&tmp.path().join("app/src/main/kotlin/p/A.kt"))
+            .unwrap();
+        let line = line_of(src, "h.pick()");
+        let col = src
+            .lines()
+            .nth(line as usize)
+            .unwrap()
+            .find("pick")
+            .unwrap() as u32;
+        let target = resolve_at(&idx, fid, line, col).unwrap();
+        match &target {
+            ResolvedTarget::BinarySymbol { member_index, .. } => {
+                assert_eq!(*member_index, Some(1), "resolver must pick pick(): Int");
+            }
+            other => panic!("expected a binary symbol, got {other:?}"),
+        }
+        let hover = hover_at(&idx, fid, line, col).unwrap();
+        assert!(hover.markdown.contains(": Int"), "{}", hover.markdown);
+        assert!(
+            !hover.markdown.contains(": String"),
+            "hover must not re-pick the extension overload: {}",
+            hover.markdown
+        );
+    }
+
+    /// #473: enum and annotation classes have primary constructors too; hover must render them.
+    #[test]
+    fn enum_and_annotation_primary_constructor_params_hover() {
+        let src = "package p\n\nenum class Color(val rgb: Int)\n\nannotation class Tag(val name: String)\n";
+        let (tmp, idx) = build_single_file(&[("app/src/main/kotlin/p/A.kt", src)]);
+        let fid = idx
+            .file_id_for_path(&tmp.path().join("app/src/main/kotlin/p/A.kt"))
+            .unwrap();
+        for (needle, expected) in [
+            ("enum class Color", "enum class Color(rgb: Int)"),
+            ("annotation class Tag", "annotation class Tag(name: String)"),
+        ] {
+            let line = line_of(src, needle);
+            let col = src
+                .lines()
+                .nth(line as usize)
+                .unwrap()
+                .find(needle.split(' ').last().unwrap())
+                .unwrap() as u32;
+            let hover = hover_at(&idx, fid, line, col).unwrap_or_else(|| panic!("no hover for {needle}"));
+            assert!(hover.markdown.contains(expected), "{}", hover.markdown);
+        }
+    }
+
+
 }

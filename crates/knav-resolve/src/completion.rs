@@ -1,4 +1,4 @@
-use crate::hover::format_decl_signature;
+use crate::hover::format_decl_signature_for_lang;
 use crate::imports::{default_import_packages, is_default_import_package};
 use crate::resolve::{
     ImplicitReceiverCacheGuard, ResolveMode, ResolvedTarget, collect_receiver_simple_names,
@@ -2449,9 +2449,10 @@ fn make_workspace_decl_candidate(
     priority: u8,
     auto_import: Option<AutoImportEdit>,
     is_callable_ref: bool,
+    lang: SourceLanguage,
 ) -> CompletionCandidate {
     let kind = decl_to_completion_kind(d.kind, d.parent_idx.is_some(), d.modifiers.is_extension);
-    let detail = Some(format_decl_signature(d));
+    let detail = Some(format_decl_signature_for_lang(d, lang));
     let (insert_text, is_snippet) = if !is_callable_ref && d.kind == DeclKind::Function {
         if d.params.is_empty() {
             (Some(format!("{}()", d.name)), false)
@@ -2650,7 +2651,7 @@ fn complete_import(
                 if is_decl_visible_from(idx, file_id, None, did) {
                     let d = idx.decl(did);
                     let prio = if pkg_prefix.is_empty() { 2 } else { 1 };
-                    out.push(make_workspace_decl_candidate(d, prio, None, true));
+                    out.push(make_workspace_decl_candidate(d, prio, None, true, idx.file(file_id).summary.language));
                 }
             }
         }
@@ -3459,7 +3460,7 @@ fn complete_member(
         let pkg = chain.join(".");
         for_each_pkg_matching_decl(idx, &pkg, prefix, &prefix_lower, |did| {
             if is_decl_visible_from(idx, file_id, enclosing, did) {
-                out.push(make_workspace_decl_candidate(idx.decl(did), 2, None, false));
+                out.push(make_workspace_decl_candidate(idx.decl(did), 2, None, false, idx.file(file_id).summary.language));
             }
         });
         for cls in idx.binary.lookup_package_classes(&pkg) {
@@ -3633,8 +3634,7 @@ fn collect_workspace_type_members(
                     md,
                     expected_type_priority(md.return_type.as_deref(), expected, base_prio),
                     None,
-                    is_callable_ref,
-                ));
+                    is_callable_ref,idx.file(file_id).summary.language,));
             }
             // Synthesize Kotlin property view of Java bean getters (`getLabel()` -> `label`)
             if is_kotlin
@@ -3692,8 +3692,7 @@ fn collect_workspace_type_members(
                                 base_prio,
                             ),
                             None,
-                            is_callable_ref,
-                        ));
+                            is_callable_ref,idx.file(file_id).summary.language,));
                     }
                 }
             }
@@ -4051,8 +4050,7 @@ fn collect_extensions_for_type(
             d,
             prio,
             auto_imp,
-            is_callable_ref,
-        ));
+            is_callable_ref,idx.file(file_id).summary.language,));
     });
 
     // 3. Binary FileFacade extensions (imported, implicit Kotlin stdlib, or matching prefix with auto-import!)
@@ -4157,7 +4155,7 @@ fn complete_annotation(
                 if d.kind == DeclKind::AnnotationClass
                     && is_decl_visible_from(idx, file_id, enclosing, did)
                 {
-                    out.push(make_workspace_decl_candidate(d, 0, None, true));
+                    out.push(make_workspace_decl_candidate(d, 0, None, true, idx.file(file_id).summary.language));
                 }
             });
             for cls in idx.binary.lookup_package_classes(&imp.path) {
@@ -4181,7 +4179,7 @@ fn complete_annotation(
             if let Some(&did) = decls.first() {
                 let d = idx.decl(did);
                 if d.kind == DeclKind::AnnotationClass {
-                    let mut cand = make_workspace_decl_candidate(d, 0, None, true);
+                    let mut cand = make_workspace_decl_candidate(d, 0, None, true, idx.file(file_id).summary.language);
                     cand.label = local_name.to_string();
                     out.push(cand);
                     continue;
@@ -4250,7 +4248,7 @@ fn complete_annotation(
             && is_decl_visible_from(idx, file_id, enclosing, did)
         {
             let auto_imp = make_auto_import_if_needed(idx, file_id, &d.fqn, import_anchor);
-            out.push(make_workspace_decl_candidate(d, 1, auto_imp, true));
+            out.push(make_workspace_decl_candidate(d, 1, auto_imp, true, idx.file(file_id).summary.language));
         }
     }
 
@@ -4812,7 +4810,7 @@ fn complete_identifier(
                 if is_decl_visible_from(idx, file_id, enclosing, did) {
                     let d = idx.decl(did);
                     if d.receiver_type.is_none() {
-                        out.push(make_workspace_decl_candidate(d, 2, None, false));
+                        out.push(make_workspace_decl_candidate(d, 2, None, false, idx.file(file_id).summary.language));
                     }
                 }
             });
@@ -4841,7 +4839,7 @@ fn complete_identifier(
             if let Some(&did) = decls.first() {
                 let d = idx.decl(did);
                 out.push(apply_import_alias(
-                    make_workspace_decl_candidate(d, 2, None, false),
+                    make_workspace_decl_candidate(d, 2, None, false, idx.file(file_id).summary.language),
                     local_name,
                 ));
                 continue;
@@ -4887,7 +4885,7 @@ fn complete_identifier(
             if is_decl_visible_from(idx, file_id, enclosing, did) {
                 let d = idx.decl(did);
                 if d.receiver_type.is_none() {
-                    out.push(make_workspace_decl_candidate(d, 2, None, false));
+                    out.push(make_workspace_decl_candidate(d, 2, None, false, idx.file(file_id).summary.language));
                 }
             }
         },
@@ -5028,7 +5026,7 @@ fn complete_identifier(
             let d = idx.decl(did);
             let auto_imp = make_auto_import_if_needed(idx, file_id, &d.fqn, import_anchor);
             let prio = if auto_imp.is_some() { 4 } else { 2 };
-            out.push(make_workspace_decl_candidate(d, prio, auto_imp, false));
+            out.push(make_workspace_decl_candidate(d, prio, auto_imp, false, idx.file(file_id).summary.language));
         }
 
         // Kotlin/JVM default-import packages BEFORE the capped global prefix search so
@@ -5866,7 +5864,7 @@ fn complete_override(
                 },
                 detail: Some(format!(
                     "override {} (from {})",
-                    format_decl_signature(md),
+                    format_decl_signature_for_lang(md, idx.file(file_id).summary.language),
                     cd.name
                 )),
                 documentation: md.doc.as_deref().map(crate::hover::format_kdoc_markdown),
@@ -6390,7 +6388,7 @@ fn complete_type_position(
                         } else {
                             make_auto_import_if_needed(idx, file_id, &sub_d.fqn, import_anchor)
                         };
-                        let mut cand = make_workspace_decl_candidate(sub_d, 0, auto_imp, true);
+                        let mut cand = make_workspace_decl_candidate(sub_d, 0, auto_imp, true, idx.file(file_id).summary.language);
                         cand.label = display_label;
                         out.push(cand);
                     }
@@ -6431,7 +6429,7 @@ fn complete_type_position(
                 && is_decl_visible_from(idx, file_id, enclosing, mid)
                 && matches_query(&md.name, prefix, &prefix_lower)
             {
-                out.push(make_workspace_decl_candidate(md, 1, None, true));
+                out.push(make_workspace_decl_candidate(md, 1, None, true, idx.file(file_id).summary.language));
             }
         }
     }
@@ -6442,7 +6440,7 @@ fn complete_type_position(
             for_each_pkg_matching_decl(idx, &imp.path, prefix, &prefix_lower, |did| {
                 let d = idx.decl(did);
                 if d.kind.is_type() && is_decl_visible_from(idx, file_id, enclosing, did) {
-                    out.push(make_workspace_decl_candidate(d, 1, None, true));
+                    out.push(make_workspace_decl_candidate(d, 1, None, true, idx.file(file_id).summary.language));
                 }
             });
             for cls in idx.binary.lookup_package_classes(&imp.path) {
@@ -6466,7 +6464,7 @@ fn complete_type_position(
             if let Some(&did) = decls.first() {
                 let d = idx.decl(did);
                 if d.kind.is_type() {
-                    let mut cand = make_workspace_decl_candidate(d, 1, None, true);
+                    let mut cand = make_workspace_decl_candidate(d, 1, None, true, idx.file(file_id).summary.language);
                     cand.label = local_name.to_string();
                     out.push(cand);
                     continue;
@@ -6492,7 +6490,7 @@ fn complete_type_position(
         |did| {
             let d = idx.decl(did);
             if d.kind.is_type() && is_decl_visible_from(idx, file_id, enclosing, did) {
-                out.push(make_workspace_decl_candidate(d, 1, None, true));
+                out.push(make_workspace_decl_candidate(d, 1, None, true, idx.file(file_id).summary.language));
             }
         },
     );
@@ -6605,7 +6603,7 @@ fn complete_type_position(
             let d = idx.decl(did);
             let auto_imp = make_auto_import_if_needed(idx, file_id, &d.fqn, import_anchor);
             let prio = if auto_imp.is_some() { 3 } else { 1 };
-            out.push(make_workspace_decl_candidate(d, prio, auto_imp, true));
+            out.push(make_workspace_decl_candidate(d, prio, auto_imp, true, idx.file(file_id).summary.language));
         }
 
         // Kotlin/JVM default-import packages BEFORE the capped global prefix search.
@@ -7431,7 +7429,7 @@ fn complete_expected_type_values(
                             } else {
                                 CompletionKind::Class
                             },
-                            detail: Some(format_decl_signature(sd)),
+                            detail: Some(format_decl_signature_for_lang(sd, idx.file(file_id).summary.language)),
                             documentation: sd.doc.as_deref().map(crate::hover::format_kdoc_markdown),
                             sort_priority: 0,
                             insert_text,
@@ -7463,7 +7461,7 @@ fn complete_expected_type_values(
                                 out.push(CompletionCandidate {
                                     label: qual,
                                     kind: CompletionKind::Constant,
-                                    detail: Some(format_decl_signature(cmd)),
+                                    detail: Some(format_decl_signature_for_lang(cmd, idx.file(file_id).summary.language)),
                                     documentation: cmd.doc.clone(),
                                     sort_priority: 0,
                                     insert_text: None,
