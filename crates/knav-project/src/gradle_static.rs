@@ -2464,6 +2464,10 @@ pub(crate) struct AndroidVariantSelection {
     active_flavors: FxHashSet<String>,
     active_build_type: String,
     known: FxHashSet<String>,
+    /// Declared flavor/build-type names, longest first, for segmenting compound source-set
+    /// names such as `freePhoneDebug` without resorting to string prefixes.
+    component_vocabulary: Vec<String>,
+    active_tokens: FxHashSet<String>,
 }
 
 /// Explicit runtime override for the active Android variant. Static discovery has no
@@ -2628,7 +2632,7 @@ impl AndroidVariantModel {
         flavor.dimension.as_deref().unwrap_or("")
     }
 
-    fn all_variant_names(&self) -> Vec<String> {
+    fn flavor_combinations(&self) -> Vec<Vec<String>> {
         let mut combos: Vec<Vec<String>> = vec![Vec::new()];
         for dimension in self.effective_dimensions() {
             let names: Vec<String> = self
@@ -2653,17 +2657,28 @@ impl AndroidVariantModel {
                 combos.truncate(256);
             }
         }
+        combos
+    }
+
+    /// Every `(flavor combination, build type)` pair, in declaration order.
+    fn all_variants(&self) -> Vec<(Vec<String>, String)> {
+        let combos = self.flavor_combinations();
         let mut out = Vec::new();
         for build_type in self.build_types_with_defaults() {
             for combo in &combos {
-                out.push(format!(
-                    "{}{}",
-                    combo.concat(),
-                    capitalize_build_type(&build_type)
-                ));
+                out.push((combo.clone(), build_type.clone()));
             }
         }
         out
+    }
+
+    fn all_variant_names(&self) -> Vec<String> {
+        self.all_variants()
+            .into_iter()
+            .map(|(combo, build_type)| {
+                format!("{}{}", combo.concat(), capitalize_build_type(&build_type))
+            })
+            .collect()
     }
 
     pub(crate) fn resolve(&self, override_variant: Option<&str>) -> ActiveAndroidVariant {
@@ -2671,6 +2686,28 @@ impl AndroidVariantModel {
         let build_types = self.build_types_with_defaults();
         if let Some(raw) = override_variant.map(str::trim).filter(|v| !v.is_empty()) {
             let lower = normalize_variant_name(raw);
+            // Exact variant names win outright: the flavor combination is then known rather
+            // than guessed from string prefixes (a `demo` flavor must never activate for
+            // `demoProDebug`).
+            if let Some((flavors, build_type)) = self.all_variants().into_iter().find(
+                |(combo, build_type)| {
+                    normalize_variant_name(&format!(
+                        "{}{}",
+                        combo.concat(),
+                        capitalize_build_type(build_type)
+                    )) == lower
+                },
+            ) {
+                return ActiveAndroidVariant {
+                    name: format!(
+                        "{}{}",
+                        flavors.concat(),
+                        capitalize_build_type(&build_type)
+                    ),
+                    flavors,
+                    build_type,
+                };
+            }
             let build_type = build_types
                 .iter()
                 .filter(|b| lower.ends_with(&normalize_variant_name(b)))
@@ -2678,7 +2715,7 @@ impl AndroidVariantModel {
                 .cloned()
                 .unwrap_or_else(|| "debug".to_string());
             let build_type_norm = normalize_variant_name(&build_type);
-            let prefix = lower.strip_suffix(&build_type_norm).unwrap_or(&lower);
+            let mut prefix = lower.strip_suffix(&build_type_norm).unwrap_or(&lower);
             let mut flavors: Vec<String> = Vec::new();
             for dimension in &dimensions {
                 let candidates: Vec<&AndroidFlavor> = self
@@ -2686,19 +2723,21 @@ impl AndroidVariantModel {
                     .iter()
                     .filter(|f| Self::flavor_key(f) == dimension)
                     .collect();
-                if let Some(flavor) = candidates
+                // Longest exact token only: never fall back to `contains`, and never let a
+                // shorter prefix flavor consume the start of a longer sibling's name.
+                let best = candidates
                     .iter()
-                    .find(|f| prefix.starts_with(&normalize_variant_name(&f.name)))
-                {
+                    .filter(|f| {
+                        let normalized = normalize_variant_name(&f.name);
+                        !normalized.is_empty() && prefix.starts_with(&normalized)
+                    })
+                    .max_by_key(|f| normalize_variant_name(&f.name).len());
+                if let Some(flavor) = best {
+                    let normalized = normalize_variant_name(&flavor.name);
+                    prefix = &prefix[normalized.len()..];
                     if !flavors.contains(&flavor.name) {
                         flavors.push(flavor.name.clone());
                     }
-                }
-            }
-            for flavor in &self.flavors {
-                let normalized = normalize_variant_name(&flavor.name);
-                if !flavors.contains(&flavor.name) && prefix.contains(&normalized) {
-                    flavors.push(flavor.name.clone());
                 }
             }
             let name = self
@@ -2732,15 +2771,28 @@ impl AndroidVariantModel {
     pub(crate) fn selection(&self, override_variant: Option<&str>) -> AndroidVariantSelection {
         let active = self.resolve(override_variant);
         let mut known: FxHashSet<String> = FxHashSet::default();
+        let mut component_vocabulary: Vec<String> = Vec::new();
         for build_type in self.build_types_with_defaults() {
-            known.insert(normalize_variant_name(&build_type));
+            let normalized = normalize_variant_name(&build_type);
+            known.insert(normalized.clone());
+            component_vocabulary.push(normalized);
         }
         for flavor in &self.flavors {
-            known.insert(normalize_variant_name(&flavor.name));
+            let normalized = normalize_variant_name(&flavor.name);
+            known.insert(normalized.clone());
+            component_vocabulary.push(normalized);
         }
         for variant in self.all_variant_names() {
             known.insert(normalize_variant_name(&variant));
         }
+        component_vocabulary.sort_by(|a, b| b.len().cmp(&a.len()).then_with(|| a.cmp(b)));
+        component_vocabulary.dedup();
+        let mut active_tokens: FxHashSet<String> = active
+            .flavors
+            .iter()
+            .map(|f| normalize_variant_name(f))
+            .collect();
+        active_tokens.insert(normalize_variant_name(&active.build_type));
         AndroidVariantSelection {
             active_name: normalize_variant_name(&active.name),
             active_build_type: normalize_variant_name(&active.build_type),
@@ -2751,6 +2803,8 @@ impl AndroidVariantModel {
                 .collect(),
             active,
             known,
+            component_vocabulary,
+            active_tokens,
         }
     }
 }
@@ -2760,10 +2814,42 @@ impl AndroidVariantSelection {
         if normalized.is_empty() {
             return true;
         }
-        normalized == self.active_name
+        if normalized == self.active_name
             || self.active_flavors.contains(normalized)
             || normalized == self.active_build_type
-            || self.active_name.starts_with(normalized)
+        {
+            return true;
+        }
+        // A declared component/variant that is not active stays inactive; never re-segment
+        // it into a different (active) token combination.
+        if self.known.contains(normalized) {
+            return false;
+        }
+        self.tokenizes_to_active_components(normalized)
+    }
+
+    /// Whether `name` is exactly a concatenation of active flavor/build-type tokens.
+    /// Compound Android source-set names have no separators (`freePhoneDebug`), so a string
+    /// prefix is ambiguous (`demo` is a prefix of `demoPro`); segmenting against the declared
+    /// vocabulary is exact.
+    fn tokenizes_to_active_components(&self, name: &str) -> bool {
+        let mut reachable = vec![false; name.len() + 1];
+        reachable[0] = true;
+        for start in 0..name.len() {
+            if !reachable[start] {
+                continue;
+            }
+            for token in &self.component_vocabulary {
+                if token.is_empty()
+                    || !self.active_tokens.contains(token)
+                    || !name[start..].starts_with(token.as_str())
+                {
+                    continue;
+                }
+                reachable[start + token.len()] = true;
+            }
+        }
+        reachable[name.len()]
     }
 
     /// Whether a Gradle source-set name belongs to the active variant. Test/androidTest
@@ -6764,6 +6850,137 @@ compose-ui = { module = "androidx.compose.ui:ui", version.ref = "compose" }
         let inactive = module.join("build/generated/ksp/freeDebug");
         assert!(main_generated.contains(&&expected), "{main_generated:?}");
         assert!(!main_generated.contains(&&inactive), "{main_generated:?}");
+    }
+
+    fn write_prefix_flavor_project(module: &Path) {
+        std::fs::write(
+            module.join("build.gradle.kts"),
+            r#"
+            android {
+                flavorDimensions("tier")
+                productFlavors {
+                    demo {
+                        dimension = "tier"
+                        buildConfigField("String", "API_URL", "\"demo\"")
+                    }
+                    demoPro {
+                        dimension = "tier"
+                        buildConfigField("Boolean", "API_URL", "true")
+                    }
+                }
+                buildTypes {
+                    debug { }
+                    release { }
+                }
+            }
+            "#,
+        )
+        .unwrap();
+        for p in [
+            "src/main/AndroidManifest.xml",
+            "src/demo/kotlin/Demo.kt",
+            "src/demoPro/kotlin/DemoPro.kt",
+            "src/demoProDebug/kotlin/DemoProDebug.kt",
+            "src/debug/kotlin/Debug.kt",
+            "build/generated/ksp/demo/kotlin/com/ex/A.kt",
+            "build/generated/ksp/demoProDebug/kotlin/com/ex/B.kt",
+        ] {
+            let f = module.join(p);
+            std::fs::create_dir_all(f.parent().unwrap()).unwrap();
+            let body = if p.ends_with("AndroidManifest.xml") {
+                "<manifest xmlns:android=\"http://schemas.android.com/apk/res/android\"/>\n"
+            } else {
+                "class X"
+            };
+            std::fs::write(f, body).unwrap();
+        }
+    }
+
+    /// #536: a flavor whose name is a prefix of a sibling must not be selected.
+    #[test]
+    fn android_variant_flavor_selection_uses_longest_exact_match() {
+        let tmp = tempdir().unwrap();
+        let module = tmp.path();
+        write_prefix_flavor_project(module);
+        let raw = std::fs::read_to_string(module.join("build.gradle.kts")).unwrap();
+        let model = AndroidVariantModel::parse(&strip_comments(&raw));
+        let active = model.resolve(Some("demoProDebug"));
+        assert_eq!(active.flavors, vec!["demoPro".to_string()]);
+        assert_eq!(active.build_type, "debug");
+        assert_eq!(active.name, "demoProDebug");
+    }
+
+    /// #537: an inactive prefix flavor must not keep its source set or generated tree.
+    #[test]
+    fn android_variant_prefix_flavor_source_sets_are_inactive() {
+        let tmp = tempdir().unwrap();
+        let module = tmp.path();
+        write_prefix_flavor_project(module);
+        let mut is_android = false;
+        let sets =
+            discover_source_sets_with_variant(module, &mut is_android, Some("demoProDebug"));
+        assert!(is_android);
+        let names = main_source_set_names(&sets);
+        assert!(names.contains(&"demoPro".to_string()), "{names:?}");
+        assert!(names.contains(&"demoProDebug".to_string()), "{names:?}");
+        assert!(!names.contains(&"demo".to_string()), "{names:?}");
+        let main_generated: Vec<&PathBuf> = sets
+            .iter()
+            .filter(|s| s.kind == SourceSetKind::Main)
+            .flat_map(|s| s.generated_dirs.iter())
+            .collect();
+        let expected = module.join("build/generated/ksp/demoProDebug");
+        let inactive = module.join("build/generated/ksp/demo");
+        assert!(main_generated.contains(&&expected), "{main_generated:?}");
+        assert!(!main_generated.contains(&&inactive), "{main_generated:?}");
+    }
+
+    /// #536: declarations from the exactly-named active flavor outrank a prefix sibling.
+    #[test]
+    fn build_config_field_exact_flavor_beats_prefix_sibling() {
+        let tmp = tempdir().unwrap();
+        let module = tmp.path();
+        write_prefix_flavor_project(module);
+        let artifacts =
+            parse_generated_artifacts_in_with_variant(module, module, Some("demoProDebug"));
+        let api_url = artifacts
+            .build_config_fields
+            .iter()
+            .find(|f| f.name == "API_URL")
+            .expect("API_URL is declared by both flavors");
+        assert_eq!(
+            crate::normalize_build_config_type(api_url.ty.as_deref()),
+            "Boolean"
+        );
+    }
+
+    /// Exact matching still composes flavors across every declared dimension.
+    #[test]
+    fn android_variant_multi_dimension_combination_resolves_exactly() {
+        let model = AndroidVariantModel::parse(
+            r#"
+            android {
+                flavorDimensions("market", "device")
+                productFlavors {
+                    free { dimension = "market" }
+                    paid { dimension = "market" }
+                    phone { dimension = "device" }
+                    tablet { dimension = "device" }
+                }
+                buildTypes {
+                    debug { }
+                    release { }
+                }
+            }
+            "#,
+        );
+        let active = model.resolve(Some("paidTabletRelease"));
+        assert_eq!(
+            active.flavors,
+            vec!["paid".to_string(), "tablet".to_string()]
+        );
+        assert_eq!(active.build_type, "release");
+        assert_eq!(normalize_variant_name(&active.name), "paidtabletrelease");
     }
 
     /// #483: AGP source-set hierarchy edges for the active variant.
