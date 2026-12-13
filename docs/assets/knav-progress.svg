@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="960" height="420" viewBox="0 0 960 420" role="img" aria-label="knav NowInAndroid KNAV Score over improvement-loop iterations">
 <title>knav progress: NowInAndroid KNAV Score</title>
-<desc>Line chart of the recorded NowInAndroid KNAV Score across improvement-loop iterations, from 86.56 at loop start to 87.89 at iteration 66.</desc>
+<desc>Line chart of the recorded NowInAndroid KNAV Score across improvement-loop iterations, from 86.56 at loop start to 87.99 at iteration 70.</desc>
 <defs>
 <linearGradient id="fill" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="#7F52FF" stop-opacity="0.28"/><stop offset="100%" stop-color="#7F52FF" stop-opacity="0.02"/></linearGradient>
 </defs>
@@ -29,43 +29,46 @@
 <text x="66" y="105.0" text-anchor="end" font-family="Inter, Segoe UI, Helvetica, Arial, sans-serif" font-size="12" fill="#59636e">88.2</text>
 <line x1="76.0" y1="88" x2="76.0" y2="348" stroke="#eaeef2" stroke-width="1"/>
 <text x="76.0" y="370" text-anchor="middle" font-family="Inter, Segoe UI, Helvetica, Arial, sans-serif" font-size="12" fill="#59636e">0</text>
-<line x1="203.9" y1="88" x2="203.9" y2="348" stroke="#eaeef2" stroke-width="1"/>
-<text x="203.9" y="370" text-anchor="middle" font-family="Inter, Segoe UI, Helvetica, Arial, sans-serif" font-size="12" fill="#59636e">10</text>
-<line x1="331.8" y1="88" x2="331.8" y2="348" stroke="#eaeef2" stroke-width="1"/>
-<text x="331.8" y="370" text-anchor="middle" font-family="Inter, Segoe UI, Helvetica, Arial, sans-serif" font-size="12" fill="#59636e">20</text>
-<line x1="459.6" y1="88" x2="459.6" y2="348" stroke="#eaeef2" stroke-width="1"/>
-<text x="459.6" y="370" text-anchor="middle" font-family="Inter, Segoe UI, Helvetica, Arial, sans-serif" font-size="12" fill="#59636e">30</text>
-<line x1="587.5" y1="88" x2="587.5" y2="348" stroke="#eaeef2" stroke-width="1"/>
-<text x="587.5" y="370" text-anchor="middle" font-family="Inter, Segoe UI, Helvetica, Arial, sans-serif" font-size="12" fill="#59636e">40</text>
-<line x1="715.4" y1="88" x2="715.4" y2="348" stroke="#eaeef2" stroke-width="1"/>
-<text x="715.4" y="370" text-anchor="middle" font-family="Inter, Segoe UI, Helvetica, Arial, sans-serif" font-size="12" fill="#59636e">50</text>
-<line x1="843.3" y1="88" x2="843.3" y2="348" stroke="#eaeef2" stroke-width="1"/>
-<text x="843.3" y="370" text-anchor="middle" font-family="Inter, Segoe UI, Helvetica, Arial, sans-serif" font-size="12" fill="#59636e">60</text>
+<line x1="196.6" y1="88" x2="196.6" y2="348" stroke="#eaeef2" stroke-width="1"/>
+<text x="196.6" y="370" text-anchor="middle" font-family="Inter, Segoe UI, Helvetica, Arial, sans-serif" font-size="12" fill="#59636e">10</text>
+<line x1="317.1" y1="88" x2="317.1" y2="348" stroke="#eaeef2" stroke-width="1"/>
+<text x="317.1" y="370" text-anchor="middle" font-family="Inter, Segoe UI, Helvetica, Arial, sans-serif" font-size="12" fill="#59636e">20</text>
+<line x1="437.7" y1="88" x2="437.7" y2="348" stroke="#eaeef2" stroke-width="1"/>
+<text x="437.7" y="370" text-anchor="middle" font-family="Inter, Segoe UI, Helvetica, Arial, sans-serif" font-size="12" fill="#59636e">30</text>
+<line x1="558.3" y1="88" x2="558.3" y2="348" stroke="#eaeef2" stroke-width="1"/>
+<text x="558.3" y="370" text-anchor="middle" font-family="Inter, Segoe UI, Helvetica, Arial, sans-serif" font-size="12" fill="#59636e">40</text>
+<line x1="678.9" y1="88" x2="678.9" y2="348" stroke="#eaeef2" stroke-width="1"/>
+<text x="678.9" y="370" text-anchor="middle" font-family="Inter, Segoe UI, Helvetica, Arial, sans-serif" font-size="12" fill="#59636e">50</text>
+<line x1="799.4" y1="88" x2="799.4" y2="348" stroke="#eaeef2" stroke-width="1"/>
+<text x="799.4" y="370" text-anchor="middle" font-family="Inter, Segoe UI, Helvetica, Arial, sans-serif" font-size="12" fill="#59636e">60</text>
+<line x1="920.0" y1="88" x2="920.0" y2="348" stroke="#eaeef2" stroke-width="1"/>
+<text x="920.0" y="370" text-anchor="middle" font-family="Inter, Segoe UI, Helvetica, Arial, sans-serif" font-size="12" fill="#59636e">70</text>
 <line x1="76" y1="348" x2="920" y2="348" stroke="#d0d7de" stroke-width="1"/>
-<path d="M 76.0 314.2 L 88.8 260.9 L 114.4 259.6 L 139.9 258.3 L 152.7 244.0 L 178.3 227.1 L 191.1 195.9 L 242.2 197.2 L 267.8 192.0 L 280.6 192.0 L 306.2 189.4 L 382.9 189.4 L 408.5 189.4 L 587.5 186.8 L 689.8 164.7 L 741.0 149.1 L 766.5 141.3 L 830.5 137.4 L 868.8 133.5 L 920.0 141.3 L 920.0 348 L 76.0 348 Z" fill="url(#fill)" stroke="none"/>
-<polyline points="76.0,314.2 88.8,260.9 114.4,259.6 139.9,258.3 152.7,244.0 178.3,227.1 191.1,195.9 242.2,197.2 267.8,192.0 280.6,192.0 306.2,189.4 382.9,189.4 408.5,189.4 587.5,186.8 689.8,164.7 741.0,149.1 766.5,141.3 830.5,137.4 868.8,133.5 920.0,141.3" fill="none" stroke="#7F52FF" stroke-width="2.5" stroke-linejoin="round" stroke-linecap="round"/>
+<path d="M 76.0 314.2 L 88.1 260.9 L 112.2 259.6 L 136.3 258.3 L 148.3 244.0 L 172.5 227.1 L 184.5 195.9 L 232.7 197.2 L 256.9 192.0 L 268.9 192.0 L 293.0 189.4 L 365.4 189.4 L 389.5 189.4 L 558.3 186.8 L 654.7 164.7 L 703.0 149.1 L 727.1 141.3 L 787.4 137.4 L 823.5 133.5 L 871.8 141.3 L 920.0 128.3 L 920.0 348 L 76.0 348 Z" fill="url(#fill)" stroke="none"/>
+<polyline points="76.0,314.2 88.1,260.9 112.2,259.6 136.3,258.3 148.3,244.0 172.5,227.1 184.5,195.9 232.7,197.2 256.9,192.0 268.9,192.0 293.0,189.4 365.4,189.4 389.5,189.4 558.3,186.8 654.7,164.7 703.0,149.1 727.1,141.3 787.4,137.4 823.5,133.5 871.8,141.3 920.0,128.3" fill="none" stroke="#7F52FF" stroke-width="2.5" stroke-linejoin="round" stroke-linecap="round"/>
 <circle cx="76.0" cy="314.2" r="3.6" fill="#ffffff" stroke="#7F52FF" stroke-width="2"><title>iteration 0 (2026-12-10): 86.56</title></circle>
-<circle cx="88.8" cy="260.9" r="3.6" fill="#ffffff" stroke="#7F52FF" stroke-width="2"><title>iteration 1 (2026-12-10): 86.97</title></circle>
-<circle cx="114.4" cy="259.6" r="3.6" fill="#ffffff" stroke="#7F52FF" stroke-width="2"><title>iteration 3 (2026-12-10): 86.98</title></circle>
-<circle cx="139.9" cy="258.3" r="3.6" fill="#ffffff" stroke="#7F52FF" stroke-width="2"><title>iteration 5 (2026-12-10): 86.99</title></circle>
-<circle cx="152.7" cy="244.0" r="3.6" fill="#ffffff" stroke="#7F52FF" stroke-width="2"><title>iteration 6 (2026-12-10): 87.10</title></circle>
-<circle cx="178.3" cy="227.1" r="3.6" fill="#ffffff" stroke="#7F52FF" stroke-width="2"><title>iteration 8 (2026-12-10): 87.23</title></circle>
-<circle cx="191.1" cy="195.9" r="3.6" fill="#ffffff" stroke="#7F52FF" stroke-width="2"><title>iteration 9 (2026-12-10): 87.47</title></circle>
-<circle cx="242.2" cy="197.2" r="3.6" fill="#ffffff" stroke="#7F52FF" stroke-width="2"><title>iteration 13 (2026-12-10): 87.46</title></circle>
-<circle cx="267.8" cy="192.0" r="3.6" fill="#ffffff" stroke="#7F52FF" stroke-width="2"><title>iteration 15 (2026-12-10): 87.50</title></circle>
-<circle cx="280.6" cy="192.0" r="3.6" fill="#ffffff" stroke="#7F52FF" stroke-width="2"><title>iteration 16 (2026-12-10): 87.50</title></circle>
-<circle cx="306.2" cy="189.4" r="3.6" fill="#ffffff" stroke="#7F52FF" stroke-width="2"><title>iteration 18 (2026-12-10): 87.52</title></circle>
-<circle cx="382.9" cy="189.4" r="3.6" fill="#ffffff" stroke="#7F52FF" stroke-width="2"><title>iteration 24 (2026-12-11): 87.52</title></circle>
-<circle cx="408.5" cy="189.4" r="3.6" fill="#ffffff" stroke="#7F52FF" stroke-width="2"><title>iteration 26 (2026-12-11): 87.52</title></circle>
-<circle cx="587.5" cy="186.8" r="3.6" fill="#ffffff" stroke="#7F52FF" stroke-width="2"><title>iteration 40 (2026-12-11): 87.54</title></circle>
-<circle cx="689.8" cy="164.7" r="3.6" fill="#ffffff" stroke="#7F52FF" stroke-width="2"><title>iteration 48 (2026-12-11): 87.71</title></circle>
-<circle cx="741.0" cy="149.1" r="3.6" fill="#ffffff" stroke="#7F52FF" stroke-width="2"><title>iteration 52 (2026-12-11): 87.83</title></circle>
-<circle cx="766.5" cy="141.3" r="3.6" fill="#ffffff" stroke="#7F52FF" stroke-width="2"><title>iteration 54 (2026-12-12): 87.89</title></circle>
-<circle cx="830.5" cy="137.4" r="3.6" fill="#ffffff" stroke="#7F52FF" stroke-width="2"><title>iteration 59 (2026-12-12): 87.92</title></circle>
-<circle cx="868.8" cy="133.5" r="3.6" fill="#ffffff" stroke="#7F52FF" stroke-width="2"><title>iteration 62 (2026-12-12): 87.95</title></circle>
-<circle cx="920.0" cy="141.3" r="3.6" fill="#ffffff" stroke="#7F52FF" stroke-width="2"><title>iteration 66 (2026-12-13): 87.89</title></circle>
-<circle cx="920.0" cy="141.3" r="5" fill="#7F52FF"/>
-<text x="910.0" y="131.3" text-anchor="end" font-family="Inter, Segoe UI, Helvetica, Arial, sans-serif" font-size="13" font-weight="700" fill="#7F52FF">87.89</text>
+<circle cx="88.1" cy="260.9" r="3.6" fill="#ffffff" stroke="#7F52FF" stroke-width="2"><title>iteration 1 (2026-12-10): 86.97</title></circle>
+<circle cx="112.2" cy="259.6" r="3.6" fill="#ffffff" stroke="#7F52FF" stroke-width="2"><title>iteration 3 (2026-12-10): 86.98</title></circle>
+<circle cx="136.3" cy="258.3" r="3.6" fill="#ffffff" stroke="#7F52FF" stroke-width="2"><title>iteration 5 (2026-12-10): 86.99</title></circle>
+<circle cx="148.3" cy="244.0" r="3.6" fill="#ffffff" stroke="#7F52FF" stroke-width="2"><title>iteration 6 (2026-12-10): 87.10</title></circle>
+<circle cx="172.5" cy="227.1" r="3.6" fill="#ffffff" stroke="#7F52FF" stroke-width="2"><title>iteration 8 (2026-12-10): 87.23</title></circle>
+<circle cx="184.5" cy="195.9" r="3.6" fill="#ffffff" stroke="#7F52FF" stroke-width="2"><title>iteration 9 (2026-12-10): 87.47</title></circle>
+<circle cx="232.7" cy="197.2" r="3.6" fill="#ffffff" stroke="#7F52FF" stroke-width="2"><title>iteration 13 (2026-12-10): 87.46</title></circle>
+<circle cx="256.9" cy="192.0" r="3.6" fill="#ffffff" stroke="#7F52FF" stroke-width="2"><title>iteration 15 (2026-12-10): 87.50</title></circle>
+<circle cx="268.9" cy="192.0" r="3.6" fill="#ffffff" stroke="#7F52FF" stroke-width="2"><title>iteration 16 (2026-12-10): 87.50</title></circle>
+<circle cx="293.0" cy="189.4" r="3.6" fill="#ffffff" stroke="#7F52FF" stroke-width="2"><title>iteration 18 (2026-12-10): 87.52</title></circle>
+<circle cx="365.4" cy="189.4" r="3.6" fill="#ffffff" stroke="#7F52FF" stroke-width="2"><title>iteration 24 (2026-12-11): 87.52</title></circle>
+<circle cx="389.5" cy="189.4" r="3.6" fill="#ffffff" stroke="#7F52FF" stroke-width="2"><title>iteration 26 (2026-12-11): 87.52</title></circle>
+<circle cx="558.3" cy="186.8" r="3.6" fill="#ffffff" stroke="#7F52FF" stroke-width="2"><title>iteration 40 (2026-12-11): 87.54</title></circle>
+<circle cx="654.7" cy="164.7" r="3.6" fill="#ffffff" stroke="#7F52FF" stroke-width="2"><title>iteration 48 (2026-12-11): 87.71</title></circle>
+<circle cx="703.0" cy="149.1" r="3.6" fill="#ffffff" stroke="#7F52FF" stroke-width="2"><title>iteration 52 (2026-12-11): 87.83</title></circle>
+<circle cx="727.1" cy="141.3" r="3.6" fill="#ffffff" stroke="#7F52FF" stroke-width="2"><title>iteration 54 (2026-12-12): 87.89</title></circle>
+<circle cx="787.4" cy="137.4" r="3.6" fill="#ffffff" stroke="#7F52FF" stroke-width="2"><title>iteration 59 (2026-12-12): 87.92</title></circle>
+<circle cx="823.5" cy="133.5" r="3.6" fill="#ffffff" stroke="#7F52FF" stroke-width="2"><title>iteration 62 (2026-12-12): 87.95</title></circle>
+<circle cx="871.8" cy="141.3" r="3.6" fill="#ffffff" stroke="#7F52FF" stroke-width="2"><title>iteration 66 (2026-12-13): 87.89</title></circle>
+<circle cx="920.0" cy="128.3" r="3.6" fill="#ffffff" stroke="#7F52FF" stroke-width="2"><title>iteration 70 (2026-12-13): 87.99</title></circle>
+<circle cx="920.0" cy="128.3" r="5" fill="#7F52FF"/>
+<text x="910.0" y="118.3" text-anchor="end" font-family="Inter, Segoe UI, Helvetica, Arial, sans-serif" font-size="13" font-weight="700" fill="#7F52FF">87.99</text>
 <text x="84.0" y="304.2" font-family="Inter, Segoe UI, Helvetica, Arial, sans-serif" font-size="13" font-weight="700" fill="#1f2328">86.56</text>
 <text x="498.0" y="406" text-anchor="middle" font-family="Inter, Segoe UI, Helvetica, Arial, sans-serif" font-size="12" fill="#59636e">improvement-loop iteration</text>
 <text x="18" y="218.0" text-anchor="middle" transform="rotate(-90 18 218.0)" font-family="Inter, Segoe UI, Helvetica, Arial, sans-serif" font-size="12" fill="#59636e">KNAV Score (NowInAndroid)</text>

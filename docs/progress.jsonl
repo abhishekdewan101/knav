@@ -18,3 +18,4 @@
 {"iteration": 59, "date": "2026-12-12", "nia": 87.92, "note": "sweep wave: member lookup ranking, SDK resolution, Android XML, LSP sync"}
 {"iteration": 62, "date": "2026-12-12", "nia": 87.95, "note": "sweep wave: gradle/binary/references/kotlin fixes"}
 {"iteration": 66, "date": "2026-12-13", "nia": 87.89, "synth250": 100.0, "note": "wave 0: honest yardstick (leakage-free completion, Strict buckets, paired anchors, realistic didChange/RSS) + #408 redo; baselines re-anchored"}
+{"iteration": 70, "date": "2026-12-13", "nia": 87.99, "synth250": 100.0, "note": "wave 4: reverse-dependent pruning (DDG refs p95 16.8 -> 6.0 ms), indexed completion, lazy codeAction, ResolveSessionGuard"}
