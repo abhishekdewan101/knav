@@ -13364,6 +13364,102 @@ fn java_document_symbol_details_use_java_syntax() {
     let src = "package p;\n\nclass Foo {\n    int count;\n    String getName(int id) { return \"\"; }\n}\n";
     let path = dir.join("Foo.java");
     std::fs::write(&path, src).unwrap();
+/// #480: Android-resource definition positions are decoded from the OPEN buffer
+/// (overlay-aware, request-scoped cache), never from stale disk text.
+#[test]
+fn android_resource_definition_decodes_open_buffer_positions() {
+    let tmp = tempdir().unwrap();
+    let root = tmp.path();
+    std::fs::write(root.join("settings.gradle.kts"), r#"include(":app")"#).unwrap();
+    let values = root.join("app/src/main/res/values");
+    std::fs::create_dir_all(&values).unwrap();
+    std::fs::write(
+        root.join("app/build.gradle.kts"),
+        r#"android { namespace = "com.ex" }"#,
+    )
+    .unwrap();
+    let strings = values.join("strings.xml");
+    // Disk text is pure ASCII and has no non-ASCII prefix.
+    std::fs::write(
+        &strings,
+        "<resources>\n    <string name=\"foo\">Foo</string>\n</resources>\n",
+    )
+    .unwrap();
+    let manifest = root.join("app/src/main/AndroidManifest.xml");
+    let manifest_text = "<manifest xmlns:android=\"http://schemas.android.com/apk/res/android\">\n    <application android:label=\"@string/foo\" />\n</manifest>\n";
+    std::fs::write(&manifest, manifest_text).unwrap();
+
+    let mut engine = LspEngine::open_workspace(
+        root,
+        BuildOptions {
+            use_disk_cache: false,
+            index_binaries: false,
+            static_project_only: true,
+        },
+    )
+    .unwrap();
+    let strings_uri = path_to_uri(&std::fs::canonicalize(&strings).unwrap()).unwrap();
+    let buffer = "<resources>\n    <!-- 日本語 --><string name=\"foo\">Foo</string>\n</resources>\n";
+    engine.handle_did_open(DidOpenTextDocumentParams {
+        text_document: TextDocumentItem {
+            uri: strings_uri,
+            language_id: "xml".to_string(),
+            version: 1,
+            text: buffer.to_string(),
+        },
+    });
+
+    let manifest_uri = path_to_uri(&std::fs::canonicalize(&manifest).unwrap()).unwrap();
+    let line = manifest_text
+        .lines()
+        .position(|l| l.contains("@string/foo"))
+        .unwrap() as u32;
+    let line_text = manifest_text.lines().nth(line as usize).unwrap();
+    let col = (line_text.find("@string/foo").unwrap() + "@string/".len()) as u32;
+    let definition = engine
+        .handle_definition(GotoDefinitionParams {
+            text_document_position_params: TextDocumentPositionParams {
+                text_document: TextDocumentIdentifier { uri: manifest_uri },
+                position: Position::new(line, col),
+            },
+            work_done_progress_params: Default::default(),
+            partial_result_params: Default::default(),
+        })
+        .expect("definition for @string/foo");
+    let locs = match definition {
+        GotoDefinitionResponse::Scalar(loc) => vec![loc],
+        GotoDefinitionResponse::Array(locs) => locs,
+        other => panic!("unexpected definition response: {other:?}"),
+    };
+    let loc = locs
+        .iter()
+        .find(|l| l.uri.as_str().ends_with("/values/strings.xml"))
+        .expect("strings.xml declaration location");
+    let buffer_line = buffer.lines().nth(1).unwrap();
+    let expected = buffer_line[..buffer_line.find("<string").unwrap()]
+        .encode_utf16()
+        .count() as u32;
+    assert_eq!(expected, 16, "CJK comment is 12 UTF-16 units after 4 spaces");
+    assert_eq!(
+        loc.range.start,
+        Position::new(1, expected),
+        "definition must decode the open buffer, not the ASCII disk line: {loc:?}"
+    );
+}
+
+/// #480: `didSave` without `text` must not replace an open source buffer's overlay with
+/// the stale disk text.
+#[test]
+fn did_save_without_text_keeps_open_source_overlay() {
+    let tmp = tempdir().unwrap();
+    let root = tmp.path();
+    std::fs::write(root.join("settings.gradle.kts"), r#"include(":app")"#).unwrap();
+    let kt = root.join("app/src/main/kotlin/p");
+    std::fs::create_dir_all(&kt).unwrap();
+    std::fs::write(root.join("app/build.gradle.kts"), "").unwrap();
+    let path = kt.join("A.kt");
+    std::fs::write(&path, "package p\nclass OnDisk\n").unwrap();
+
     let mut engine = LspEngine::open_workspace(
         root,
         BuildOptions {
@@ -13385,6 +13481,33 @@ fn java_document_symbol_details_use_java_syntax() {
         ..Default::default()
     });
     let syms = match engine
+    let opened = "package p\nclass Opened {\n    fun before() {}\n}\n";
+    engine.handle_did_open(DidOpenTextDocumentParams {
+        text_document: TextDocumentItem {
+            uri: uri.clone(),
+            language_id: "kotlin".to_string(),
+            version: 1,
+            text: opened.to_string(),
+        },
+    });
+    let changed = "package p\nclass Changed {\n    fun after() {}\n}\n";
+    engine.handle_did_change(DidChangeTextDocumentParams {
+        text_document: VersionedTextDocumentIdentifier {
+            uri: uri.clone(),
+            version: 2,
+        },
+        content_changes: vec![TextDocumentContentChangeEvent {
+            range: None,
+            range_length: None,
+            text: changed.to_string(),
+        }],
+    });
+    engine.handle_did_save(DidSaveTextDocumentParams {
+        text_document: TextDocumentIdentifier { uri: uri.clone() },
+        text: None,
+    });
+
+    let syms = engine
         .handle_document_symbol(DocumentSymbolParams {
             text_document: TextDocumentIdentifier { uri },
             work_done_progress_params: Default::default(),
@@ -13402,3 +13525,18 @@ fn java_document_symbol_details_use_java_syntax() {
     assert!(method.contains("String getName(int id)"), "{method}");
     assert!(!method.contains("fun getName"), "{method}");
 }
+        .expect("document symbols");
+    let names: Vec<String> = match syms {
+        DocumentSymbolResponse::Nested(s) => s.into_iter().map(|s| s.name).collect(),
+        DocumentSymbolResponse::Flat(s) => s.into_iter().map(|s| s.name).collect(),
+    };
+    assert!(
+        names.contains(&"Changed".to_string()),
+        "the open buffer must stay authoritative after didSave without text: {names:?}"
+    );
+    assert!(
+        !names.contains(&"OnDisk".to_string()),
+        "stale disk text replaced the open overlay: {names:?}"
+    );
+}
+

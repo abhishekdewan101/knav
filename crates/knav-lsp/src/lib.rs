@@ -674,14 +674,19 @@ impl LspEngine {
                 return;
             }
             let from_client = params.text.is_some();
+            let was_open = self
+                .index
+                .file_id_for_path(&path)
+                .is_some_and(|fid| self.index.text_overlays.contains_key(&fid));
+            // An open source buffer is authoritative: didSave without `text` must not
+            // replace its overlay with stale disk text (#480).
+            if was_open && !from_client {
+                return;
+            }
             let text = params
                 .text
                 .or_else(|| std::fs::read_to_string(&path).ok());
             if let Some(t) = text {
-                let was_open = self
-                    .index
-                    .file_id_for_path(&path)
-                    .is_some_and(|fid| self.index.text_overlays.contains_key(&fid));
                 if let Some(fid) = self.index.update_file(&path, &t) {
                     // Only open documents keep a buffer overlay; a non-open didSave must not
                     // shadow later watched-file updates.
@@ -1923,17 +1928,21 @@ impl LspEngine {
                 let locs: Vec<Location> = entries
                     .into_iter()
                     .filter_map(|e| {
-                        let col = std::fs::read_to_string(&e.file)
-                            .ok()
-                            .and_then(|t| {
-                                utf16::nth_line(&t, e.line)
-                                    .map(|l| utf16::utf8_to_utf16_col(l, e.col))
-                            })
-                            .unwrap_or(e.col);
-                        let pos = Position::new(e.line, col);
+                        // `e.line`/`e.col` are UTF-8 byte positions in the text the resource
+                        // index was built from (the open buffer when the XML is open), so
+                        // decode them through the overlay-aware, request-scoped cache
+                        // instead of re-reading stale disk text per entry (#480).
+                        let span = TextSpan {
+                            start_byte: 0,
+                            end_byte: 0,
+                            start_line: e.line,
+                            start_col: e.col,
+                            end_line: e.line,
+                            end_col: e.col,
+                        };
                         Some(Location {
                             uri: self.path_uri(&e.file)?,
-                            range: Range::new(pos, pos),
+                            range: self.span_to_lsp_range_path_cached(&e.file, span, cache),
                         })
                     })
                     .collect();
