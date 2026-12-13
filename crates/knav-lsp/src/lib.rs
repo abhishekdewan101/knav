@@ -32,6 +32,11 @@ use std::sync::{Arc, Mutex};
 
 pub use uri::{path_to_uri, uri_to_path};
 
+/// Upper bound on the estimated cost of an eager Safe Delete (see
+/// [`LspEngine::estimated_safe_delete_work`]). Past it the handler returns the cheap
+/// unresolved title instead of running a workspace reference search.
+const SAFE_DELETE_EAGER_WORK_BUDGET: usize = 50_000;
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct HierarchyData {
     file: u32,
@@ -1851,14 +1856,20 @@ impl LspEngine {
         });
         let allows_refactor = allows(SuggestionKind::Refactor);
         let resolve_support = self.code_action_resolve_support() && literal_support;
-        // Safe Delete runs a workspace reference search. Defer it to `codeAction/resolve`
-        // whenever the client can resolve edits lazily; without resolve support keep the
-        // eager path only for explicit `refactor` requests and small workspaces, where the
-        // search is cheap, and skip it entirely otherwise.
-        let defer_safe_delete = resolve_support && allows_refactor;
+        // Safe Delete runs a workspace reference search. Always defer it to
+        // `codeAction/resolve` when the client can resolve edits lazily. A client without
+        // resolve support only pays for the eager search when it explicitly asked for
+        // `refactor`, and even then only while the estimated work (declarations in the
+        // deleted subtree x their identifier postings) stays bounded: a file count says
+        // nothing about the cost of the search (#500).
         let eager_safe_delete = !resolve_support
             && allows_refactor
-            && (asks_refactor || self.index.files.len() < 500);
+            && literal_support
+            && asks_refactor
+            && self
+                .estimated_safe_delete_work(fid, line, utf8_col)
+                .map_or(false, |work| work <= SAFE_DELETE_EAGER_WORK_BUDGET);
+        let defer_safe_delete = allows_refactor && literal_support && !eager_safe_delete;
         let mut effective_only = only_strs.clone();
         if !eager_safe_delete {
             match &mut effective_only {
@@ -1867,6 +1878,11 @@ impl LspEngine {
             }
         }
 
+        // The eager Safe Delete search below is the only remaining long synchronous
+        // computation in this handler: honor a cancellation that arrived while planning.
+        if token.map_or(false, |t| t.check()) {
+            return None;
+        }
         let suggestions = code_actions_at_with_overlays(
             &self.index,
             fid,
@@ -1905,9 +1921,10 @@ impl LspEngine {
             }
         }
 
-        // Lightweight unresolved Safe Delete: the reference search happens in
-        // `codeAction/resolve`, never on the initial request.
-        if defer_safe_delete && literal_support {
+        // Lightweight unresolved Safe Delete: the reference search is deferred to
+        // `codeAction/resolve` (or, without resolve support, only runs eagerly for an
+        // explicit `refactor` request under the work budget above).
+        if defer_safe_delete {
             if let Some(title) = safe_delete_title(&self.index, fid, line, utf8_col) {
                 actions.push(CodeActionOrCommand::CodeAction(CodeAction {
                     title,
@@ -1961,6 +1978,35 @@ impl LspEngine {
         ));
         action.data = None;
         Some(action)
+    }
+
+    /// Rough cost of an eager Safe Delete at `(line, col)`: every declaration in the deleted
+    /// subtree times the size of its identifier posting list (the references search dominates
+    /// on that product). `None` when the cursor is not on a declaration name, where Safe
+    /// Delete is not offered anyway.
+    fn estimated_safe_delete_work(&self, fid: FileId, line: u32, col: u32) -> Option<usize> {
+        let file = self.index.get_file(fid)?;
+        let (decl_idx, _) = file.summary.decl_at_name(line, col)?;
+        let mut total = 0usize;
+        let mut seen: FxHashSet<DeclId> = FxHashSet::default();
+        let mut stack = vec![DeclId {
+            file: fid,
+            idx: decl_idx,
+        }];
+        while let Some(did) = stack.pop() {
+            if !seen.insert(did) {
+                continue;
+            }
+            let decl = self.index.decl(did);
+            let postings = self
+                .index
+                .ident_to_files
+                .get(decl.name.as_str())
+                .map_or(0, |files| files.len());
+            total = total.saturating_add(1 + postings);
+            stack.extend(self.index.members_of(did).iter().copied());
+        }
+        Some(total)
     }
 
     /// UTF-16 `LineIndex` for `fid`, but only when the file actually contains non-ASCII text

@@ -11690,10 +11690,17 @@ fn issue_249_safe_delete_code_action() {
             .collect()
     };
 
-    let del = actions(&mut engine, 2, 4)
-        .into_iter()
-        .find(|a| a.title == "Safe Delete 'unused'")
-        .expect("expected Safe Delete for unreferenced function");
+    // Explicit `refactor`: without resolve support this is the eager path that carries the edit.
+    let del = code_actions_with_only(
+        &mut engine,
+        &uri,
+        2,
+        4,
+        Some(vec![CodeActionKind::REFACTOR]),
+    )
+    .into_iter()
+    .find(|a| a.title == "Safe Delete 'unused'")
+    .expect("expected Safe Delete for unreferenced function");
     assert_eq!(del.kind.as_ref().map(|k| k.as_str()), Some("refactor"));
     let edits = &del.edit.as_ref().unwrap().changes.as_ref().unwrap()[&uri];
     assert_eq!(edits.len(), 1, "safe delete must be one atomic edit: {edits:?}");
@@ -11704,10 +11711,26 @@ fn issue_249_safe_delete_code_action() {
         "whole declaration line plus one blank separator"
     );
 
+    // Passive requests only get the cheap anchor: never an edit for a referenced declaration.
     let referenced = actions(&mut engine, 4, 4);
     assert!(
-        referenced.iter().all(|a| !a.title.starts_with("Safe Delete")),
-        "referenced declaration must not offer safe delete: {referenced:?}"
+        referenced
+            .iter()
+            .all(|a| !a.title.starts_with("Safe Delete") || a.edit.is_none()),
+        "referenced declaration must never get a safe delete edit: {referenced:?}"
+    );
+    let referenced_refactor = code_actions_with_only(
+        &mut engine,
+        &uri,
+        4,
+        4,
+        Some(vec![CodeActionKind::REFACTOR]),
+    );
+    assert!(
+        referenced_refactor
+            .iter()
+            .all(|a| !a.title.starts_with("Safe Delete")),
+        "referenced declaration must not offer safe delete even for refactor: {referenced_refactor:?}"
     );
 }
 
@@ -11880,7 +11903,63 @@ fn issue_489_code_action_only_and_resolve_round_trip() {
     );
 }
 
-/// #489: without `resolveSupport` a small workspace keeps the eager Safe Delete edit.
+/// #500: a passive code action (no `context.only`) from a client without
+/// `codeAction.resolveSupport` must not run a workspace reference search for Safe Delete,
+/// no matter how many files the workspace has. It returns the cheap unresolved title that
+/// `codeAction/resolve` would fill in.
+#[test]
+fn issue_500_passive_code_action_does_not_search_references_for_safe_delete() {
+    let dir = tempdir().unwrap();
+    let root = dir.path();
+    std::fs::write(root.join("settings.gradle.kts"), "include(\":app\")\n").unwrap();
+    std::fs::create_dir_all(root.join("app/src/main/kotlin/p")).unwrap();
+    std::fs::write(root.join("app/build.gradle.kts"), "").unwrap();
+    // Three files (well under any file-count heuristic) but ~500 declarations: the cost of
+    // Safe Delete is driven by declarations and postings, not by the number of files.
+    let mut many = String::from("package p\n\n");
+    for i in 0..500 {
+        many.push_str(&format!("fun f{i}(): Int = {i}\n"));
+    }
+    std::fs::write(root.join("app/src/main/kotlin/p/Many.kt"), many).unwrap();
+    std::fs::write(
+        root.join("app/src/main/kotlin/p/Other.kt"),
+        "package p\n\nclass Other {\n    fun helper(): Int = 1\n}\n",
+    )
+    .unwrap();
+    std::fs::write(
+        root.join("app/src/main/kotlin/p/Third.kt"),
+        "package p\n\nobject Third {\n    const val VALUE = 3\n}\n",
+    )
+    .unwrap();
+
+    let mut engine = LspEngine::open_workspace(
+        root,
+        BuildOptions {
+            use_disk_cache: false,
+            index_binaries: false,
+            static_project_only: true,
+        },
+    )
+    .unwrap();
+    // Literal code actions, but no `codeAction.resolveSupport`.
+    engine.set_client_capabilities(literal_code_action_capabilities());
+    let uri = path_to_uri(&root.join("app/src/main/kotlin/p/Many.kt")).unwrap();
+
+    let actions = code_actions_with_only(&mut engine, &uri, 2, 4, None);
+    let del = actions
+        .into_iter()
+        .find(|a| a.title == "Safe Delete 'f0'")
+        .expect("passive code action still offers Safe Delete");
+    assert!(
+        del.edit.is_none(),
+        "passive code action must not run a workspace reference search: {del:?}"
+    );
+    let data = del.data.as_ref().expect("cheap deferred action marker");
+    assert_eq!(data["kind"], "safeDelete");
+}
+
+/// #489/#500: without `resolveSupport` a passive request also gets the cheap deferred title;
+/// only an explicit `refactor` request computes the edit eagerly.
 #[test]
 fn issue_489_eager_safe_delete_fallback_without_resolve_support() {
     let dir = tempdir().unwrap();
@@ -11903,14 +11982,34 @@ fn issue_489_eager_safe_delete_fallback_without_resolve_support() {
     engine.set_client_capabilities(literal_code_action_capabilities());
     let uri = path_to_uri(&src_path).unwrap();
 
-    let actions = code_actions_with_only(&mut engine, &uri, 2, 4, None);
-    let del = actions
+    // Passive request: deferred cheap title, never an eager reference search.
+    let del = code_actions_with_only(&mut engine, &uri, 2, 4, None)
         .into_iter()
         .find(|a| a.title == "Safe Delete 'unused'")
-        .expect("small workspace keeps eager Safe Delete");
+        .expect("passive request still offers Safe Delete");
     assert!(
-        del.edit.is_some(),
-        "eager fallback must carry the edit: {del:?}"
+        del.edit.is_none(),
+        "passive request must not compute the edit: {del:?}"
+    );
+    assert_eq!(
+        del.data.as_ref().map(|d| &d["kind"]),
+        Some(&serde_json::json!("safeDelete"))
+    );
+
+    // Explicit refactor: the edit is computed eagerly, as requested.
+    let eager = code_actions_with_only(
+        &mut engine,
+        &uri,
+        2,
+        4,
+        Some(vec![CodeActionKind::REFACTOR]),
+    )
+    .into_iter()
+    .find(|a| a.title == "Safe Delete 'unused'")
+    .expect("explicit refactor keeps eager Safe Delete");
+    assert!(
+        eager.edit.is_some(),
+        "explicit refactor must carry the edit: {eager:?}"
     );
 }
 
