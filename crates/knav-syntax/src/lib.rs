@@ -13,6 +13,73 @@ pub fn parse_file(path: &Path, source: &str) -> Option<ParsedFileSummary> {
     }
 }
 
+/// Tree-sitter `ERROR` / missing-node syntax issues for one open buffer (#507).
+///
+/// Returns `(span, message)` pairs in source order. `span` carries UTF-8 byte columns like
+/// every other [`TextSpan`]; the LSP layer converts it to UTF-16. Only Kotlin (`.kt`/`.kts`)
+/// and Java (`.java`) buffers are parsed; other extensions yield no issues. This is cheap
+/// syntax feedback for the open buffer only, never full compiler diagnostics.
+pub fn syntax_errors(path: &Path, source: &str) -> Vec<(TextSpan, String)> {
+    let language: tree_sitter::Language = match path.extension().and_then(|e| e.to_str()) {
+        Some("kt" | "kts") => tree_sitter_kotlin::LANGUAGE.into(),
+        Some("java") => tree_sitter_java::LANGUAGE.into(),
+        _ => return Vec::new(),
+    };
+    let mut parser = tree_sitter::Parser::new();
+    if parser.set_language(&language).is_err() {
+        return Vec::new();
+    }
+    let Some(tree) = parser.parse(source, None) else {
+        return Vec::new();
+    };
+    let root = tree.root_node();
+    if !root.has_error() {
+        return Vec::new();
+    }
+    let mut issues = Vec::new();
+    collect_syntax_errors(root, &mut issues);
+    issues
+}
+
+fn collect_syntax_errors(
+    node: tree_sitter::Node<'_>,
+    issues: &mut Vec<(TextSpan, String)>,
+) {
+    if node.is_missing() {
+        issues.push((
+            node_text_span(node),
+            format!("Syntax error: missing `{}`", node.kind()),
+        ));
+        return;
+    }
+    if node.is_error() {
+        issues.push((node_text_span(node), "Syntax error".to_string()));
+        // Do not descend: nested ERROR/missing nodes inside an ERROR node would produce
+        // overlapping diagnostics for the same broken region.
+        return;
+    }
+    if !node.has_error() {
+        return;
+    }
+    let mut cursor = node.walk();
+    for child in node.children(&mut cursor) {
+        collect_syntax_errors(child, issues);
+    }
+}
+
+fn node_text_span(node: tree_sitter::Node<'_>) -> TextSpan {
+    let start = node.start_position();
+    let end = node.end_position();
+    TextSpan {
+        start_byte: node.start_byte() as u32,
+        end_byte: node.end_byte() as u32,
+        start_line: start.row as u32,
+        start_col: start.column as u32,
+        end_line: end.row as u32,
+        end_col: end.column as u32,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -358,6 +425,22 @@ enum class Size(val dp: Int) {
                 .all(|o| o.callee_hint.as_deref() == Some("Size")),
             "enum entry named arg must hint the enum class: {named:?}"
         );
+    }
+
+    /// #507: the open-buffer syntax helper reports Tree-sitter ERROR/missing nodes and
+    /// stays silent for a valid buffer or a non-source extension.
+    #[test]
+    fn syntax_errors_report_error_and_missing_nodes() {
+        let broken = "package p\nfun f() {\n    val x = 1\n";
+        let issues = syntax_errors(Path::new("Broken.kt"), broken);
+        assert!(!issues.is_empty(), "unbalanced brace must produce a syntax issue");
+        assert!(
+            issues.iter().all(|(span, _)| span.start_line >= 1),
+            "issue must point into the broken function body: {issues:?}"
+        );
+        assert!(syntax_errors(Path::new("Valid.kt"), "package p\nfun f() {}\n").is_empty());
+        assert!(syntax_errors(Path::new("Notes.txt"), broken).is_empty());
+        assert!(!syntax_errors(Path::new("Broken.java"), "class A { void f() {").is_empty());
     }
 
     #[test]

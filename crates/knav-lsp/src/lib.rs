@@ -37,6 +37,10 @@ pub use uri::{path_to_uri, uri_to_path};
 /// unresolved title instead of running a workspace reference search.
 const SAFE_DELETE_EAGER_WORK_BUDGET: usize = 50_000;
 
+/// Hard cap on syntax diagnostics per file so one badly broken buffer cannot flood the
+/// client or the main loop (#507).
+const MAX_SYNTAX_DIAGNOSTICS: usize = 100;
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct HierarchyData {
     file: u32,
@@ -159,6 +163,14 @@ pub struct LspEngine {
     workspace_roots: Vec<PathBuf>,
     /// Options used to (re)build the index when workspace folders change (#420).
     build_options: BuildOptions,
+    /// Opt-in Tree-sitter syntax diagnostics (#507). Off by default so startup/RSS gates
+    /// and every non-opt-in session are untouched.
+    syntax_diagnostics: bool,
+    /// Open buffers whose diagnostics must be (re)published after the debounce deadline.
+    diagnostics_pending: FxHashSet<Uri>,
+    /// Buffers with a non-empty diagnostic set already published, so a fix or close can
+    /// clear the stale squiggles instead of leaving them forever.
+    diagnostics_published: FxHashSet<Uri>,
 }
 
 /// Whether a watched path is an input to the workspace model (Gradle/Bazel build scripts,
@@ -196,6 +208,9 @@ impl LspEngine {
             resource_roots: None,
             workspace_roots: vec![knav_index::canonicalize_best_effort(root)],
             build_options: opts,
+            syntax_diagnostics: false,
+            diagnostics_pending: FxHashSet::default(),
+            diagnostics_published: FxHashSet::default(),
         })
     }
 
@@ -219,6 +234,9 @@ impl LspEngine {
                 .map(|r| knav_index::canonicalize_best_effort(r))
                 .collect(),
             build_options: opts,
+            syntax_diagnostics: false,
+            diagnostics_pending: FxHashSet::default(),
+            diagnostics_published: FxHashSet::default(),
         })
     }
 
@@ -233,6 +251,9 @@ impl LspEngine {
             resource_roots: None,
             workspace_roots: vec![root],
             build_options: BuildOptions::default(),
+            syntax_diagnostics: false,
+            diagnostics_pending: FxHashSet::default(),
+            diagnostics_published: FxHashSet::default(),
         }
     }
 
@@ -299,6 +320,127 @@ impl LspEngine {
     /// responses for the client (hierarchical document symbols, markup formats, etc.).
     pub fn set_client_capabilities(&mut self, capabilities: ClientCapabilities) {
         self.client_capabilities = capabilities;
+    }
+
+    /// Enable opt-in Tree-sitter syntax diagnostics (#507). Off by default.
+    pub fn set_syntax_diagnostics(&mut self, enabled: bool) {
+        self.syntax_diagnostics = enabled;
+    }
+
+    /// Whether opt-in syntax diagnostics are enabled for this session.
+    pub fn syntax_diagnostics_enabled(&self) -> bool {
+        self.syntax_diagnostics
+    }
+
+    /// Whether the main loop has diagnostics waiting for the debounce deadline.
+    pub fn has_pending_diagnostics(&self) -> bool {
+        !self.diagnostics_pending.is_empty()
+    }
+
+    /// Queue a buffer for the debounced diagnostics pass, but only when it is a Kotlin/Java
+    /// buffer (the only languages `knav-syntax` parses).
+    fn mark_diagnostics_pending(&mut self, uri: &Uri) {
+        if !self.syntax_diagnostics {
+            return;
+        }
+        let parseable = match uri_to_path(uri) {
+            Some(path) => matches!(
+                path.extension().and_then(|e| e.to_str()),
+                Some("kt" | "kts" | "java")
+            ),
+            None => self
+                .non_file_documents
+                .get(uri)
+                .and_then(|doc| Self::non_file_extension(&doc.language_id))
+                .is_some(),
+        };
+        if parseable {
+            self.diagnostics_pending.insert(uri.clone());
+        }
+    }
+
+    /// Buffer text and a path carrying the right extension for the syntax parser. `None`
+    /// when the document is closed or is not a source buffer.
+    fn diagnostic_buffer(&self, uri: &Uri) -> Option<(PathBuf, String)> {
+        if let Some(path) = uri_to_path(uri) {
+            if !self.document_versions.contains_key(uri) {
+                return None;
+            }
+            let text = self.index.path_text(&path)?.into_owned();
+            return Some((path, text));
+        }
+        let doc = self.non_file_documents.get(uri)?;
+        let ext = Self::non_file_extension(&doc.language_id)?;
+        Some((PathBuf::from(format!("buffer.{ext}")), doc.text.clone()))
+    }
+
+    /// Compute and drain the diagnostics that are due after the debounce window (#507).
+    ///
+    /// Only the open buffer is parsed (never the workspace), at most
+    /// [`MAX_SYNTAX_DIAGNOSTICS`] are kept per file, and a buffer that became valid or was
+    /// closed yields an empty publish so the client clears the stale squiggles.
+    pub fn take_pending_diagnostics(&mut self) -> Vec<PublishDiagnosticsParams> {
+        if self.diagnostics_pending.is_empty() {
+            return Vec::new();
+        }
+        let pending: Vec<Uri> = self.diagnostics_pending.drain().collect();
+        let mut out = Vec::new();
+        for uri in pending {
+            let was_published = self.diagnostics_published.contains(&uri);
+            let Some((path, text)) = self.diagnostic_buffer(&uri) else {
+                if was_published {
+                    self.diagnostics_published.remove(&uri);
+                    out.push(PublishDiagnosticsParams {
+                        uri,
+                        diagnostics: Vec::new(),
+                        version: None,
+                    });
+                }
+                continue;
+            };
+            let issues = knav_syntax::syntax_errors(&path, &text);
+            let line_index = utf16::LineIndex::new(text);
+            let mut diagnostics = Vec::new();
+            for (span, message) in issues {
+                if diagnostics.len() >= MAX_SYNTAX_DIAGNOSTICS {
+                    break;
+                }
+                diagnostics.push(Diagnostic {
+                    range: Range::new(
+                        Position::new(
+                            span.start_line,
+                            line_index.utf8_to_utf16(span.start_line, span.start_col),
+                        ),
+                        Position::new(
+                            span.end_line,
+                            line_index.utf8_to_utf16(span.end_line, span.end_col),
+                        ),
+                    ),
+                    severity: Some(DiagnosticSeverity::ERROR),
+                    source: Some("knav".to_string()),
+                    message,
+                    ..Default::default()
+                });
+            }
+            if diagnostics.is_empty() {
+                if was_published {
+                    self.diagnostics_published.remove(&uri);
+                    out.push(PublishDiagnosticsParams {
+                        uri,
+                        diagnostics,
+                        version: None,
+                    });
+                }
+            } else {
+                self.diagnostics_published.insert(uri.clone());
+                out.push(PublishDiagnosticsParams {
+                    uri,
+                    diagnostics,
+                    version: None,
+                });
+            }
+        }
+        out
     }
 
     /// Markup format the client accepts for hover content. LSP defaults to plain text and
@@ -636,16 +778,18 @@ impl LspEngine {
                 // reads through `path_text` sees the buffer instead of stale disk text (#390).
                 self.index.set_path_text_overlay(&path, text);
             }
+            self.mark_diagnostics_pending(&params.text_document.uri);
         } else {
             // No filesystem path (`untitled:`, unnamed buffers): keep the buffer so text-only
             // features can serve it instead of silently dropping the document (#320).
             self.non_file_documents.insert(
-                params.text_document.uri,
+                params.text_document.uri.clone(),
                 NonFileDocument {
                     text: params.text_document.text,
                     language_id: params.text_document.language_id,
                 },
             );
+            self.mark_diagnostics_pending(&params.text_document.uri);
         }
     }
 
@@ -678,6 +822,7 @@ impl LspEngine {
             }
         }
         self.document_versions.insert(uri.clone(), version);
+        self.mark_diagnostics_pending(uri);
     }
 
     /// Apply incremental changes to one file-backed buffer.
@@ -784,7 +929,16 @@ impl LspEngine {
 
     /// On `didClose`, discard unsaved buffer edits by re-indexing the on-disk file (or removing if deleted).
     pub fn handle_did_close(&mut self, params: DidCloseTextDocumentParams) {
-        self.document_versions.remove(&params.text_document.uri);
+        let uri = &params.text_document.uri;
+        self.document_versions.remove(uri);
+        if self.syntax_diagnostics {
+            // A pending diagnostic that was never published is moot; a published one must
+            // be cleared on close so the squiggles do not outlive the buffer (#507).
+            self.diagnostics_pending.remove(uri);
+            if self.diagnostics_published.contains(uri) {
+                self.diagnostics_pending.insert(uri.clone());
+            }
+        }
         if let Some(path) = uri_to_path(&params.text_document.uri) {
             if self.try_sync_android_resource(&path, !path.is_file(), None, false) {
                 self.index.clear_path_text_overlay(&path);
@@ -2581,6 +2735,14 @@ pub fn run_stdio_server(opts: BuildOptions) -> Result<()> {
     let engine_result = open_engine(&roots, opts, init_params.capabilities.clone());
     end_startup_progress(&connection, progress)?;
     let mut engine = engine_result?;
+    if let Some(options) = init_params.initialization_options.as_ref() {
+        // Opt-in only: absent/false keeps the exact pre-#507 startup and query path.
+        let enabled = options
+            .get("syntaxDiagnostics")
+            .and_then(|value| value.as_bool())
+            .unwrap_or(false);
+        engine.set_syntax_diagnostics(enabled);
+    }
     eprintln!(
         "[knav] ready in {:.0}ms ({} modules, {} files, {} decls, {} bin classes, {} xml resources)",
         t0.elapsed().as_secs_f64() * 1000.0,
@@ -2692,6 +2854,9 @@ fn cancelled_response(id: RequestId, token: &CancelToken) -> Response {
 /// `$/cancelRequest` queued behind a burst of read requests is honoured before any of
 /// them runs, and so pending document edits are applied before queries observe them.
 pub fn main_loop(connection: &Connection, engine: &mut LspEngine) -> Result<()> {
+    // Debounce window for opt-in syntax diagnostics (#507). One obvious policy knob.
+    const SYNTAX_DIAGNOSTICS_DEBOUNCE: std::time::Duration =
+        std::time::Duration::from_millis(200);
     // After `shutdown`, LSP 3.17 still requires the server to answer every request
     // (`InvalidRequest`), ignore every notification except `exit`, and keep running until
     // the client sends `exit`. Delegating this to `Connection::handle_shutdown` turned any
@@ -2699,11 +2864,36 @@ pub fn main_loop(connection: &Connection, engine: &mut LspEngine) -> Result<()> 
     let mut shutdown_received = false;
     let mut inbox: VecDeque<Message> = VecDeque::new();
     let mut edits_since_reclaim: u32 = 0;
+    // Debounced syntax diagnostics (#507): edits only mark buffers dirty; the parse and the
+    // publish happen once the client has been quiet for the debounce window, so keystrokes
+    // are never delayed. `None` means nothing is pending and `recv()` may block normally.
+    let mut diagnostics_deadline: Option<std::time::Instant> = None;
     loop {
         if inbox.is_empty() {
-            match connection.receiver.recv() {
-                Ok(msg) => inbox.push_back(msg),
-                Err(_) => break,
+            match diagnostics_deadline {
+                Some(deadline) => {
+                    let now = std::time::Instant::now();
+                    if now < deadline {
+                        match connection.receiver.recv_timeout(deadline - now) {
+                            Ok(msg) => inbox.push_back(msg),
+                            // Timeout (or disconnect): publish now. A disconnect is caught
+                            // by the plain `recv()` on the next iteration.
+                            Err(_) => {
+                                publish_syntax_diagnostics(connection, engine)?;
+                                diagnostics_deadline = None;
+                                continue;
+                            }
+                        }
+                    } else {
+                        publish_syntax_diagnostics(connection, engine)?;
+                        diagnostics_deadline = None;
+                        continue;
+                    }
+                }
+                None => match connection.receiver.recv() {
+                    Ok(msg) => inbox.push_back(msg),
+                    Err(_) => break,
+                },
             }
         }
         // Drain everything the client has already sent. The loop stays single-threaded;
@@ -2732,6 +2922,13 @@ pub fn main_loop(connection: &Connection, engine: &mut LspEngine) -> Result<()> 
         ) {
             break;
         }
+        // Every batch restarts the quiet window while something is pending, so a burst of
+        // keystrokes coalesces into one publish. After `shutdown` nothing may be published.
+        diagnostics_deadline = if !shutdown_received && engine.has_pending_diagnostics() {
+            Some(std::time::Instant::now() + SYNTAX_DIAGNOSTICS_DEBOUNCE)
+        } else {
+            None
+        };
     }
     // LSP 3.17: the server exits successfully only after `shutdown`; a plain client
     // disconnect must not look like a clean exit (#481).
@@ -2745,6 +2942,18 @@ pub fn main_loop(connection: &Connection, engine: &mut LspEngine) -> Result<()> 
 enum LoopFlow {
     Continue,
     Exit,
+}
+
+/// Publish every diagnostic batch that became due (#507). Push diagnostics need no server
+/// capability, so nothing is advertised when the option is off.
+fn publish_syntax_diagnostics(connection: &Connection, engine: &mut LspEngine) -> Result<()> {
+    for params in engine.take_pending_diagnostics() {
+        connection.sender.send(Message::Notification(Notification::new(
+            "textDocument/publishDiagnostics".to_string(),
+            params,
+        )))?;
+    }
+    Ok(())
 }
 
 fn is_exit_notification(msg: &Message) -> bool {

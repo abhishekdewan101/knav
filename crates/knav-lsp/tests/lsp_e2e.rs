@@ -1113,3 +1113,153 @@ fun main() {
     // Cursor not on a resolvable symbol: an empty array, never an error.
     assert!(document_highlights_at(&mut engine, &uri, Position::new(0, 0)).is_empty());
 }
+
+/// #507: opt-in Tree-sitter syntax diagnostics are debounced, sourced from the open buffer,
+/// and cleared when the buffer becomes valid or closes.
+#[test]
+fn opt_in_syntax_diagnostics_are_debounced_and_cleared() {
+    fn recv_diagnostics(client: &Connection) -> PublishDiagnosticsParams {
+        match client
+            .receiver
+            .recv_timeout(std::time::Duration::from_secs(5))
+            .expect("expected a publishDiagnostics notification")
+        {
+            Message::Notification(not) => {
+                assert_eq!(not.method, "textDocument/publishDiagnostics");
+                serde_json::from_value(not.params).unwrap()
+            }
+            other => panic!("expected publishDiagnostics, got {other:?}"),
+        }
+    }
+
+    fn open(uri: &Uri, text: &str, version: i32) -> Notification {
+        Notification::new(
+            "textDocument/didOpen".to_string(),
+            DidOpenTextDocumentParams {
+                text_document: TextDocumentItem {
+                    uri: uri.clone(),
+                    language_id: "kotlin".to_string(),
+                    version,
+                    text: text.to_string(),
+                },
+            },
+        )
+    }
+
+    fn change(uri: &Uri, text: &str, version: i32) -> Notification {
+        Notification::new(
+            "textDocument/didChange".to_string(),
+            DidChangeTextDocumentParams {
+                text_document: VersionedTextDocumentIdentifier {
+                    uri: uri.clone(),
+                    version,
+                },
+                content_changes: vec![TextDocumentContentChangeEvent {
+                    range: None,
+                    range_length: None,
+                    text: text.to_string(),
+                }],
+            },
+        )
+    }
+
+    const BROKEN: &str = "package p\nfun f() {\n    val x = 1\n";
+    const VALID: &str = "package p\nfun f() {\n    val x = 1\n}\n";
+
+    let (_tmp, mut engine) = setup_e2e_workspace();
+    assert!(!engine.syntax_diagnostics_enabled(), "off by default");
+    engine.set_syntax_diagnostics(true);
+    let (server, client) = Connection::memory();
+    let uri: Uri = "untitled:Diagnostics.kt".parse().unwrap();
+
+    client
+        .sender
+        .send(Message::Notification(open(&uri, BROKEN, 1)))
+        .unwrap();
+    let handle = std::thread::spawn(move || main_loop(&server, &mut engine));
+
+    // Exactly one debounced notification for the burst that opened the broken buffer.
+    let broken = recv_diagnostics(&client);
+    assert_eq!(broken.uri, uri);
+    assert!(!broken.diagnostics.is_empty(), "unbalanced brace must squiggle");
+    for diagnostic in &broken.diagnostics {
+        assert_eq!(diagnostic.source.as_deref(), Some("knav"));
+        assert_eq!(diagnostic.severity, Some(DiagnosticSeverity::ERROR));
+    }
+    assert!(
+        broken
+            .diagnostics
+            .iter()
+            .any(|d| d.range.start.line >= 1 && d.range.end.line >= d.range.start.line),
+        "diagnostic range must cover the broken function body: {:?}",
+        broken.diagnostics
+    );
+
+    // Fixing the buffer clears the squiggles.
+    client
+        .sender
+        .send(Message::Notification(change(&uri, VALID, 2)))
+        .unwrap();
+    assert!(
+        recv_diagnostics(&client).diagnostics.is_empty(),
+        "a valid buffer must clear previous diagnostics"
+    );
+
+    // Breaking it again publishes, then closing the buffer clears.
+    client
+        .sender
+        .send(Message::Notification(change(&uri, BROKEN, 3)))
+        .unwrap();
+    assert!(!recv_diagnostics(&client).diagnostics.is_empty());
+    client
+        .sender
+        .send(Message::Notification(Notification::new(
+            "textDocument/didClose".to_string(),
+            DidCloseTextDocumentParams {
+                text_document: TextDocumentIdentifier { uri: uri.clone() },
+            },
+        )))
+        .unwrap();
+    assert!(
+        recv_diagnostics(&client).diagnostics.is_empty(),
+        "didClose must clear diagnostics"
+    );
+
+    // A valid buffer that was never broken publishes nothing at all.
+    client
+        .sender
+        .send(Message::Notification(open(&uri, VALID, 4)))
+        .unwrap();
+    assert!(
+        client
+            .receiver
+            .recv_timeout(std::time::Duration::from_millis(500))
+            .is_err(),
+        "a valid buffer must not publish a diagnostics notification"
+    );
+
+    client
+        .sender
+        .send(Message::Request(Request::new(
+            RequestId::from(200),
+            "shutdown".to_string(),
+            (),
+        )))
+        .unwrap();
+    loop {
+        if let Message::Response(resp) = client.receiver.recv().unwrap() {
+            if resp.id == RequestId::from(200) {
+                break;
+            }
+        }
+    }
+    client
+        .sender
+        .send(Message::Notification(Notification::new(
+            "exit".to_string(),
+            (),
+        )))
+        .unwrap();
+    drop(client);
+    handle.join().unwrap().expect("clean shutdown");
+}
