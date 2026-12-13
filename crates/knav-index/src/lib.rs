@@ -5454,7 +5454,13 @@ mod tests {
             build_script_only: build_script_jars.clone(),
         }));
         assert_eq!(binary.lookup_fqn("com.example.Foo").unwrap().jar_id, 0);
-        assert!(binary.lookup_fqn("com.example.OnlyBuildLogic").is_none());
+        assert_eq!(
+            binary
+                .lookup_fqn("com.example.OnlyBuildLogic")
+                .map(|c| c.jar_id),
+            Some(1),
+            "a build-logic-only class stays resolvable as the last candidate"
+        );
 
         knav_binary::set_jar_scope(Some(JarScope {
             preferred: module_jars[1].clone(),

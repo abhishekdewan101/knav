@@ -1156,8 +1156,15 @@ impl JarSet {
 /// The classpath a query is evaluated against.
 ///
 /// `preferred` is the querying module's own JAR set. `build_script_only` are JARs that only
-/// build-logic modules can see: a regular module must never resolve a class from them even
-/// when its own (static) classpath is incomplete.
+/// build-logic modules can see: they are the last candidate a regular module considers, but
+/// they are never removed from the candidate set (#490).
+///
+/// The scope is a *preference*, never a filter. A static Gradle classpath is routinely
+/// incomplete (compiler plugins, convention plugins, annotation processors, version
+/// conflicts), so hiding an out-of-scope JAR makes classes that resolved before the scope
+/// existed unresolvable again. Measured on the Metro corpus, a hard build-logic-only filter
+/// cost 1.01 pp of `types` (87.47 -> 86.46) with no gain on nowinandroid; ordering alone
+/// keeps both corpora at or above their recorded baselines.
 #[derive(Clone, Debug, Default)]
 pub struct JarScope {
     pub preferred: Arc<JarSet>,
@@ -1165,10 +1172,11 @@ pub struct JarScope {
 }
 
 impl JarScope {
-    /// `0` = on this module's classpath, `1` = unknown but not build-logic-only, `2` = hidden.
+    /// `0` = on this module's classpath, `1` = unknown/out of scope, `2` = build-logic-only.
     ///
-    /// An empty `preferred` set means "module classpath unknown" (single-module or Bazel
-    /// workspace): preserve the historical global lookup instead of filtering anything out.
+    /// Higher ranks sort later; none of them are dropped. An empty `preferred` set means
+    /// "module classpath unknown" (single-module or Bazel workspace): preserve the historical
+    /// global lookup order.
     fn rank(&self, jar_id: u32) -> u8 {
         if self.preferred.is_empty() || jar_id >= u32::MAX - 1 || self.preferred.contains(jar_id) {
             0
@@ -1687,11 +1695,13 @@ impl BinaryIndex {
     }
 
     /// Stable ordered view of class indices: preferred JARs first, build-logic-only JARs last.
+    ///
+    /// Never drops a candidate: a class that is the only definition of an FQN stays
+    /// resolvable no matter which JAR it lives in (#490).
     fn order_class_indices(&self, ids: &mut Vec<u32>) {
         if !Self::has_active_scope() {
             return;
         }
-        ids.retain(|&ci| self.class_rank(ci) < 2);
         ids.sort_by_key(|&ci| (self.class_rank(ci), ci));
     }
 
@@ -1700,7 +1710,6 @@ impl BinaryIndex {
         if !Self::has_active_scope() {
             return;
         }
-        pairs.retain(|(ci, _)| self.class_rank(*ci) < 2);
         pairs.sort_by_key(|&(ci, mi)| (self.class_rank(ci), ci, mi));
     }
 
@@ -1725,7 +1734,6 @@ impl BinaryIndex {
                 .iter()
                 .copied()
                 .map(|ci| (self.class_rank(ci), ci))
-                .filter(|(rank, _)| *rank < 2)
                 .min()
                 .map(|(_, ci)| &self.classes[ci as usize]);
         }
@@ -7473,7 +7481,7 @@ mod tests {
     }
 
     #[test]
-    fn jar_scope_selects_conflicting_version_and_hides_build_logic_only_classes() {
+    fn jar_scope_prefers_module_jar_and_keeps_build_logic_only_as_last_resort() {
         clear_jar_scope();
         let mk = |fqn: &str, jar_id: u32| BinaryClass {
             value_class_underlying: None,
@@ -7526,15 +7534,17 @@ mod tests {
             Arc::new(set)
         };
 
-        // :app sees its own Foo and never the build-logic-only class.
+        // :app prefers its own Foo, and a build-logic-only class stays resolvable as the
+        // last candidate instead of disappearing (#490).
         set_jar_scope(Some(JarScope {
             preferred: set(&[0]),
             build_script_only: set(&[1]),
         }));
         assert_eq!(idx.lookup_fqn("com.example.Foo").unwrap().jar_id, 0);
-        assert!(
-            idx.lookup_fqn("com.example.OnlyBuildLogic").is_none(),
-            "build-logic-only class leaked into :app"
+        assert_eq!(
+            idx.lookup_fqn("com.example.OnlyBuildLogic").unwrap().jar_id,
+            1,
+            "the only definition must stay resolvable"
         );
 
         // :build-logic sees its own Foo version and its own classes.
@@ -7552,6 +7562,67 @@ mod tests {
         }));
         assert_eq!(idx.lookup_fqn("com.example.Foo").unwrap().jar_id, 0);
         assert!(idx.lookup_fqn("com.example.OnlyBuildLogic").is_some());
+
+        clear_jar_scope();
+    }
+
+    /// #490: the module scope is a preference, not a filter. A class whose only definition
+    /// lives in a JAR the module does not list must still resolve, and an in-scope version
+    /// must win when both exist.
+    #[test]
+    fn jar_scope_never_hides_the_only_definition() {
+        clear_jar_scope();
+        let mk = |fqn: &str, jar_id: u32| BinaryClass {
+            value_class_underlying: None,
+            fqn: fqn.to_string(),
+            simple_name: fqn.rsplit('.').next().unwrap_or(fqn).to_string(),
+            package: fqn
+                .rsplit_once('.')
+                .map(|(p, _)| p)
+                .unwrap_or("")
+                .to_string(),
+            kind: BinaryClassKind::Class,
+            super_fqn: None,
+            interfaces: Vec::new(),
+            members: Vec::new(),
+            ctor_params: Vec::new(),
+            type_params: Vec::new(),
+            type_param_decls: Vec::new(),
+            typealiases: Vec::new(),
+            jar_id,
+            is_deprecated: false,
+        };
+        let mut idx = BinaryIndex {
+            jars: vec![(PathBuf::from("app-lib.jar"), None), (PathBuf::from("other.jar"), None)],
+            classes: vec![mk("com.example.Foo", 1)],
+            ..BinaryIndex::default()
+        };
+        idx.rebuild_maps();
+
+        let set = |ids: &[u32]| {
+            let mut set = JarSet::default();
+            for &id in ids {
+                set.insert(id);
+            }
+            Arc::new(set)
+        };
+        set_jar_scope(Some(JarScope {
+            preferred: set(&[0]),
+            build_script_only: set(&[1]),
+        }));
+        assert_eq!(
+            idx.lookup_fqn("com.example.Foo").map(|c| c.jar_id),
+            Some(1),
+            "an unlisted JAR holding the only definition must stay resolvable"
+        );
+        assert_eq!(idx.lookup_simple("Foo").len(), 1);
+
+        // Both JARs define Foo: the in-scope version wins, the other stays as fallback.
+        idx.classes.push(mk("com.example.Foo", 0));
+        idx.rebuild_maps();
+        assert_eq!(idx.lookup_fqn("com.example.Foo").map(|c| c.jar_id), Some(0));
+        let simple: Vec<u32> = idx.lookup_simple("Foo").iter().map(|c| c.jar_id).collect();
+        assert_eq!(simple, vec![0, 1]);
 
         clear_jar_scope();
     }
