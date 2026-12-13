@@ -847,3 +847,132 @@ fn watched_build_and_catalog_changes_reload_the_workspace_model() {
         other => panic!("unexpected new module definition: {other:?}"),
     }
 }
+
+/// #499: a `$/cancelRequest` for a request in the same batch must abort the handler at a
+/// loop boundary and answer -32800, while an identical uncancelled request still processes
+/// every declaration. The `processed` counter proves the abort was early, not that the
+/// request happened to be fast.
+#[test]
+fn in_flight_request_aborts_on_cancel_at_loop_boundary() {
+    let (_tmp, mut engine) = setup_e2e_workspace();
+    let (server, client) = Connection::memory();
+    let uri: Uri = "untitled:Cancel.kt".parse().unwrap();
+    let decl_count = 4000usize;
+    let mut text = String::from("package p\n");
+    for i in 0..decl_count {
+        text.push_str(&format!("class C{i}\n"));
+    }
+
+    client
+        .sender
+        .send(Message::Notification(Notification::new(
+            "textDocument/didOpen".to_string(),
+            DidOpenTextDocumentParams {
+                text_document: TextDocumentItem {
+                    uri: uri.clone(),
+                    language_id: "kotlin".to_string(),
+                    version: 1,
+                    text,
+                },
+            },
+        )))
+        .unwrap();
+
+    let params = || DocumentSymbolParams {
+        text_document: TextDocumentIdentifier { uri: uri.clone() },
+        work_done_progress_params: Default::default(),
+        partial_result_params: Default::default(),
+    };
+    client
+        .sender
+        .send(Message::Request(Request::new(
+            RequestId::from(7),
+            "textDocument/documentSymbol".to_string(),
+            params(),
+        )))
+        .unwrap();
+    client
+        .sender
+        .send(Message::Notification(Notification::new(
+            "$/cancelRequest".to_string(),
+            CancelParams {
+                id: NumberOrString::Number(7),
+            },
+        )))
+        .unwrap();
+    // The identical request without a cancel is the control: it must process everything.
+    client
+        .sender
+        .send(Message::Request(Request::new(
+            RequestId::from(8),
+            "textDocument/documentSymbol".to_string(),
+            params(),
+        )))
+        .unwrap();
+
+    let handle = std::thread::spawn(move || main_loop(&server, &mut engine));
+
+    let mut responses = std::collections::HashMap::new();
+    while responses.len() < 2 {
+        match client.receiver.recv().unwrap() {
+            Message::Response(resp) => {
+                responses.insert(resp.id.clone(), resp);
+            }
+            other => panic!("unexpected message from the server: {other:?}"),
+        }
+    }
+
+    let cancelled = responses.get(&RequestId::from(7)).expect("cancelled response");
+    let err = cancelled
+        .response_result
+        .as_ref()
+        .expect_err("a cancelled request must not return a result");
+    assert_eq!(err.code, -32800, "cancelled request must be RequestCanceled: {err:?}");
+    let processed = err
+        .data
+        .as_ref()
+        .and_then(|d| d.get("processed"))
+        .and_then(|v| v.as_u64())
+        .expect("cancelled response carries the processed counter");
+    assert!(
+        processed < decl_count as u64 / 10,
+        "handler must abort early, processed {processed} of {decl_count} decls"
+    );
+
+    let control = responses.get(&RequestId::from(8)).expect("control response");
+    let control: DocumentSymbolResponse =
+        serde_json::from_value(control.response_result.as_ref().unwrap().clone()).unwrap();
+    let DocumentSymbolResponse::Flat(symbols) = control else {
+        panic!("expected flat symbol information");
+    };
+    assert_eq!(
+        symbols.len(),
+        decl_count,
+        "the uncancelled control request must process every declaration"
+    );
+
+    client
+        .sender
+        .send(Message::Request(Request::new(
+            RequestId::from(200),
+            "shutdown".to_string(),
+            (),
+        )))
+        .unwrap();
+    loop {
+        if let Message::Response(resp) = client.receiver.recv().unwrap() {
+            if resp.id == RequestId::from(200) {
+                break;
+            }
+        }
+    }
+    client
+        .sender
+        .send(Message::Notification(Notification::new(
+            "exit".to_string(),
+            (),
+        )))
+        .unwrap();
+    drop(client);
+    handle.join().unwrap().expect("clean shutdown");
+}

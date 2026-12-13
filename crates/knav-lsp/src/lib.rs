@@ -21,12 +21,14 @@ use knav_resolve::semantic_tokens::collect_semantic_tokens_in_range;
 use knav_syntax::{DeclKind, SourceLanguage, TextSpan};
 use lsp_server::{Connection, ErrorCode, Message, Notification, Request, RequestId, Response};
 use lsp_types::*;
-use rustc_hash::FxHashMap;
+use rustc_hash::{FxHashMap, FxHashSet};
 use serde::{Deserialize, Serialize};
 use std::collections::hash_map::DefaultHasher;
 use std::collections::{HashMap, VecDeque};
 use std::hash::{Hash, Hasher};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 
 pub use uri::{path_to_uri, uri_to_path};
 
@@ -1252,6 +1254,17 @@ impl LspEngine {
     }
 
     pub fn handle_references(&mut self, params: ReferenceParams) -> Option<Vec<Location>> {
+        self.handle_references_with_cancel(params, None)
+    }
+
+    fn handle_references_with_cancel(
+        &mut self,
+        params: ReferenceParams,
+        token: Option<&CancelToken>,
+    ) -> Option<Vec<Location>> {
+        if token.map_or(false, |t| t.check()) {
+            return None;
+        }
         let position = params.text_document_position;
         let include_declaration = params.context.include_declaration;
         let refs = if let Some(fid) = self
@@ -1268,18 +1281,20 @@ impl LspEngine {
             find_android_xml_references(&self.index, &path, byte, include_declaration)
         };
         let mut cache = SpanRangeCache::default();
-        let locs: Vec<Location> = refs
-            .into_iter()
-            .filter_map(|r| {
-                Some(Location {
-                    uri: self.path_uri(&r.path)?,
-                    range: match r.file_id {
-                        Some(fid) => self.span_to_lsp_range_cached(fid, r.span, &mut cache),
-                        None => self.span_to_lsp_range_path_cached(&r.path, r.span, &mut cache),
-                    },
-                })
-            })
-            .collect();
+        let mut locs: Vec<Location> = Vec::with_capacity(refs.len());
+        for r in refs {
+            if token.map_or(false, |t| t.check()) {
+                return None;
+            }
+            let Some(uri) = self.path_uri(&r.path) else {
+                continue;
+            };
+            let range = match r.file_id {
+                Some(fid) => self.span_to_lsp_range_cached(fid, r.span, &mut cache),
+                None => self.span_to_lsp_range_path_cached(&r.path, r.span, &mut cache),
+            };
+            locs.push(Location { uri, range });
+        }
         Some(locs)
     }
 
@@ -1338,11 +1353,20 @@ impl LspEngine {
         &mut self,
         params: DocumentSymbolParams,
     ) -> Option<DocumentSymbolResponse> {
+        self.handle_document_symbol_with_cancel(params, None)
+    }
+
+    #[allow(deprecated)]
+    fn handle_document_symbol_with_cancel(
+        &mut self,
+        params: DocumentSymbolParams,
+        token: Option<&CancelToken>,
+    ) -> Option<DocumentSymbolResponse> {
         let fid = self
             .resolve_file_id(&params.text_document.uri)
             .or_else(|| self.sync_non_file_document(&params.text_document.uri))?;
         let f = self.index.get_file(fid)?;
-        let syms = build_doc_symbols_linear(self, fid, &f.summary.decls);
+        let syms = build_doc_symbols_linear(self, fid, &f.summary.decls, token)?;
         // LSP 3.17 only permits `DocumentSymbol[]` when the client advertises
         // `hierarchicalDocumentSymbolSupport`; otherwise respond with flat
         // `SymbolInformation[]`, which every client can deserialize (#321).
@@ -1367,37 +1391,57 @@ impl LspEngine {
         &self,
         params: WorkspaceSymbolParams,
     ) -> Option<WorkspaceSymbolResponse> {
+        self.handle_workspace_symbol_with_cancel(params, None)
+    }
+
+    #[allow(deprecated)]
+    fn handle_workspace_symbol_with_cancel(
+        &self,
+        params: WorkspaceSymbolParams,
+        token: Option<&CancelToken>,
+    ) -> Option<WorkspaceSymbolResponse> {
+        if token.map_or(false, |t| t.check()) {
+            return None;
+        }
         let results = self.index.search_symbols(&params.query, 100);
         let mut cache = SpanRangeCache::default();
-        let infos: Vec<SymbolInformation> = results
-            .into_iter()
-            .filter_map(|(did, _)| {
-                let d = self.index.get_decl(did)?;
-                let f = self.index.get_file(did.file)?;
-                let container_name = d
-                    .parent_idx
-                    .and_then(|p| f.summary.decls.get(p as usize))
-                    .map(|p| p.fqn.clone())
-                    .or_else(|| {
-                        if f.summary.package.is_empty() {
-                            None
-                        } else {
-                            Some(f.summary.package.clone())
-                        }
-                    });
-                Some(SymbolInformation {
-                    name: d.name.clone(),
-                    kind: decl_kind_to_lsp(d.kind),
-                    tags: deprecated_tags(d.modifiers.is_deprecated),
-                    deprecated: deprecated_flag(d.modifiers.is_deprecated),
-                    location: Location {
-                        uri: self.path_uri(&f.path)?,
-                        range: self.span_to_lsp_range_cached(did.file, d.name_span, &mut cache),
-                    },
-                    container_name,
-                })
-            })
-            .collect();
+        let mut infos: Vec<SymbolInformation> = Vec::with_capacity(results.len());
+        for (did, _) in results {
+            if token.map_or(false, |t| t.check()) {
+                return None;
+            }
+            let Some(d) = self.index.get_decl(did) else {
+                continue;
+            };
+            let Some(f) = self.index.get_file(did.file) else {
+                continue;
+            };
+            let container_name = d
+                .parent_idx
+                .and_then(|p| f.summary.decls.get(p as usize))
+                .map(|p| p.fqn.clone())
+                .or_else(|| {
+                    if f.summary.package.is_empty() {
+                        None
+                    } else {
+                        Some(f.summary.package.clone())
+                    }
+                });
+            let Some(uri) = self.path_uri(&f.path) else {
+                continue;
+            };
+            infos.push(SymbolInformation {
+                name: d.name.clone(),
+                kind: decl_kind_to_lsp(d.kind),
+                tags: deprecated_tags(d.modifiers.is_deprecated),
+                deprecated: deprecated_flag(d.modifiers.is_deprecated),
+                location: Location {
+                    uri,
+                    range: self.span_to_lsp_range_cached(did.file, d.name_span, &mut cache),
+                },
+                container_name,
+            });
+        }
         Some(WorkspaceSymbolResponse::Flat(infos))
     }
 
@@ -1655,6 +1699,17 @@ impl LspEngine {
         &mut self,
         params: CompletionParams,
     ) -> Option<CompletionResponse> {
+        self.handle_completion_with_cancel(params, None)
+    }
+
+    fn handle_completion_with_cancel(
+        &mut self,
+        params: CompletionParams,
+        token: Option<&CancelToken>,
+    ) -> Option<CompletionResponse> {
+        if token.map_or(false, |t| t.check()) {
+            return None;
+        }
         let uri = &params.text_document_position.text_document.uri;
         let pos = params.text_document_position.position;
         let file_id = self
@@ -1679,7 +1734,8 @@ impl LspEngine {
                 result,
                 self.completion_documentation_kind(),
                 self.snippet_support(),
-            ),
+                token,
+            )?,
         }))
     }
 
@@ -1746,6 +1802,17 @@ impl LspEngine {
     }
 
     pub fn handle_code_action(&mut self, params: CodeActionParams) -> Option<CodeActionResponse> {
+        self.handle_code_action_with_cancel(params, None)
+    }
+
+    fn handle_code_action_with_cancel(
+        &mut self,
+        params: CodeActionParams,
+        token: Option<&CancelToken>,
+    ) -> Option<CodeActionResponse> {
+        if token.map_or(false, |t| t.check()) {
+            return None;
+        }
         let uri = params.text_document.uri;
         let fid = self
             .resolve_file_id(&uri)
@@ -1815,29 +1882,28 @@ impl LspEngine {
             .map_or(false, |f| f.summary.has_non_ascii);
         let line_idx = has_non_ascii.then(|| utf16::LineIndex::new(source_text));
 
-        let mut actions: Vec<CodeActionOrCommand> = suggestions
-            .into_iter()
-            .filter(|sug| allows(sug.kind))
-            .filter_map(|sug| {
-                let edit = code_action_workspace_edit(
-                    &uri,
-                    sug.edits,
-                    line_idx.as_ref(),
-                );
-                // Clients without `codeActionLiteralSupport` cannot deserialize a
-                // structured CodeAction, and a Command would need a
-                // `workspace/executeCommand` handler this server does not provide (#466).
-                literal_support.then(|| {
-                    CodeActionOrCommand::CodeAction(CodeAction {
-                        title: sug.title,
-                        kind: Some(kind_of(sug.kind)),
-                        edit: Some(edit),
-                        is_preferred: Some(sug.is_preferred),
-                        ..Default::default()
-                    })
-                })
-            })
-            .collect();
+        let mut actions: Vec<CodeActionOrCommand> = Vec::new();
+        for sug in suggestions {
+            if token.map_or(false, |t| t.check()) {
+                return None;
+            }
+            if !allows(sug.kind) {
+                continue;
+            }
+            let edit = code_action_workspace_edit(&uri, sug.edits, line_idx.as_ref());
+            // Clients without `codeActionLiteralSupport` cannot deserialize a
+            // structured CodeAction, and a Command would need a
+            // `workspace/executeCommand` handler this server does not provide (#466).
+            if literal_support {
+                actions.push(CodeActionOrCommand::CodeAction(CodeAction {
+                    title: sug.title,
+                    kind: Some(kind_of(sug.kind)),
+                    edit: Some(edit),
+                    is_preferred: Some(sug.is_preferred),
+                    ..Default::default()
+                }));
+            }
+        }
 
         // Lightweight unresolved Safe Delete: the reference search happens in
         // `codeAction/resolve`, never on the initial request.
@@ -1917,6 +1983,17 @@ impl LspEngine {
         &mut self,
         params: SemanticTokensParams,
     ) -> Option<SemanticTokensResult> {
+        self.handle_semantic_tokens_full_with_cancel(params, None)
+    }
+
+    fn handle_semantic_tokens_full_with_cancel(
+        &mut self,
+        params: SemanticTokensParams,
+        token: Option<&CancelToken>,
+    ) -> Option<SemanticTokensResult> {
+        if token.map_or(false, |t| t.check()) {
+            return None;
+        }
         let fid = self
             .resolve_file_id(&params.text_document.uri)
             .or_else(|| self.sync_non_file_document(&params.text_document.uri))?;
@@ -1924,7 +2001,7 @@ impl LspEngine {
         let line_idx = self.line_index_for(fid);
         Some(SemanticTokensResult::Tokens(SemanticTokens {
             result_id: None,
-            data: encode_semantic_tokens(spans, line_idx.as_ref()),
+            data: encode_semantic_tokens(spans, line_idx.as_ref(), token)?,
         }))
     }
 
@@ -1935,6 +2012,17 @@ impl LspEngine {
         &mut self,
         params: SemanticTokensRangeParams,
     ) -> Option<SemanticTokensRangeResult> {
+        self.handle_semantic_tokens_range_with_cancel(params, None)
+    }
+
+    fn handle_semantic_tokens_range_with_cancel(
+        &mut self,
+        params: SemanticTokensRangeParams,
+        token: Option<&CancelToken>,
+    ) -> Option<SemanticTokensRangeResult> {
+        if token.map_or(false, |t| t.check()) {
+            return None;
+        }
         let fid = self
             .resolve_file_id(&params.text_document.uri)
             .or_else(|| self.sync_non_file_document(&params.text_document.uri))?;
@@ -1947,13 +2035,19 @@ impl LspEngine {
         let line_idx = self.line_index_for(fid);
         let (start_line, start_col) = range_pos_to_utf8(line_idx.as_ref(), params.range.start);
         let (end_line, end_col) = range_pos_to_utf8(line_idx.as_ref(), params.range.end);
-        let in_range = spans.into_iter().filter(|tok| {
+        let mut in_range = Vec::new();
+        for tok in spans {
+            if token.map_or(false, |t| t.check()) {
+                return None;
+            }
             let token_start = (tok.span.start_line, tok.span.start_col);
             let token_end = (tok.span.end_line, tok.span.end_col);
             // Half-open overlap: token_end > range_start && token_start < range_end.
-            token_end > (start_line, start_col) && token_start < (end_line, end_col)
-        });
-        let data = encode_semantic_tokens(in_range.collect(), line_idx.as_ref());
+            if token_end > (start_line, start_col) && token_start < (end_line, end_col) {
+                in_range.push(tok);
+            }
+        }
+        let data = encode_semantic_tokens(in_range, line_idx.as_ref(), token)?;
         Some(SemanticTokensRangeResult::Tokens(SemanticTokens {
             result_id: None,
             data,
@@ -1972,6 +2066,17 @@ impl LspEngine {
     }
 
     pub fn handle_inlay_hints(&mut self, params: InlayHintParams) -> Option<Vec<InlayHint>> {
+        self.handle_inlay_hints_with_cancel(params, None)
+    }
+
+    fn handle_inlay_hints_with_cancel(
+        &mut self,
+        params: InlayHintParams,
+        token: Option<&CancelToken>,
+    ) -> Option<Vec<InlayHint>> {
+        if token.map_or(false, |t| t.check()) {
+            return None;
+        }
         let fid = self
             .resolve_file_id(&params.text_document.uri)
             .or_else(|| self.sync_non_file_document(&params.text_document.uri))?;
@@ -2000,42 +2105,42 @@ impl LspEngine {
         } else {
             None
         };
-        Some(
-            hints
-                .into_iter()
-                .filter_map(|h| {
-                    let utf16_col = line_idx
-                        .as_ref()
-                        .map(|li| li.utf8_to_utf16(h.line, h.col))
-                        .unwrap_or(h.col);
-                    // LSP ranges are half-open: start is inclusive, end is exclusive. Filter on the
-                    // full (line, UTF-16 character) range, not just the line numbers (#93).
-                    let start = params.range.start;
-                    let end = params.range.end;
-                    let after_start = h.line > start.line
-                        || (h.line == start.line && utf16_col >= start.character);
-                    let before_end = h.line < end.line
-                        || (h.line == end.line && utf16_col < end.character);
-                    if !(after_start && before_end) {
-                        return None;
-                    }
-                    Some(InlayHint {
-                        position: Position::new(h.line, utf16_col),
-                        label: InlayHintLabel::String(h.label),
-                        kind: Some(if h.is_param_hint {
-                            InlayHintKind::PARAMETER
-                        } else {
-                            InlayHintKind::TYPE
-                        }),
-                        text_edits: None,
-                        tooltip: None,
-                        padding_left: None,
-                        padding_right: if h.is_param_hint { Some(true) } else { None },
-                        data: None,
-                    })
-                })
-                .collect(),
-        )
+        let mut out = Vec::with_capacity(hints.len());
+        for h in hints {
+            if token.map_or(false, |t| t.check()) {
+                return None;
+            }
+            let utf16_col = line_idx
+                .as_ref()
+                .map(|li| li.utf8_to_utf16(h.line, h.col))
+                .unwrap_or(h.col);
+            // LSP ranges are half-open: start is inclusive, end is exclusive. Filter on the
+            // full (line, UTF-16 character) range, not just the line numbers (#93).
+            let start = params.range.start;
+            let end = params.range.end;
+            let after_start =
+                h.line > start.line || (h.line == start.line && utf16_col >= start.character);
+            let before_end =
+                h.line < end.line || (h.line == end.line && utf16_col < end.character);
+            if !(after_start && before_end) {
+                continue;
+            }
+            out.push(InlayHint {
+                position: Position::new(h.line, utf16_col),
+                label: InlayHintLabel::String(h.label),
+                kind: Some(if h.is_param_hint {
+                    InlayHintKind::PARAMETER
+                } else {
+                    InlayHintKind::TYPE
+                }),
+                text_edits: None,
+                tooltip: None,
+                padding_left: None,
+                padding_right: if h.is_param_hint { Some(true) } else { None },
+                data: None,
+            });
+        }
+        Some(out)
     }
 
     /// Safely resolve `HierarchyData` without panicking if the file was edited or shrunk.
@@ -2313,6 +2418,95 @@ pub fn run_stdio_server(opts: BuildOptions) -> Result<()> {
     Ok(())
 }
 
+/// Request ids cancelled with `$/cancelRequest` in the current batch.
+///
+/// The main loop stays single-threaded: only this set (and the per-request flags it
+/// hands out) is shared, so an in-flight handler can observe a cancellation at a loop
+/// boundary without an async runtime.
+#[derive(Clone, Default)]
+struct CancellationRegistry {
+    state: Arc<Mutex<CancellationState>>,
+}
+
+#[derive(Default)]
+struct CancellationState {
+    cancelled: FxHashSet<RequestId>,
+    flags: FxHashMap<RequestId, Arc<AtomicBool>>,
+}
+
+impl CancellationRegistry {
+    /// Mark `id` cancelled, waking any token already handed out for it.
+    fn cancel(&self, id: RequestId) {
+        let mut state = self.state.lock().unwrap();
+        state.cancelled.insert(id.clone());
+        if let Some(flag) = state.flags.get(&id) {
+            flag.store(true, Ordering::Relaxed);
+        }
+    }
+
+    /// Create the token observed by the handler for `id`.
+    fn token(&self, id: RequestId) -> CancelToken {
+        let mut state = self.state.lock().unwrap();
+        let flag = state.flags.entry(id.clone()).or_default().clone();
+        if state.cancelled.contains(&id) {
+            flag.store(true, Ordering::Relaxed);
+        }
+        CancelToken {
+            id,
+            registry: self.clone(),
+            flag,
+            processed: std::cell::Cell::new(0),
+        }
+    }
+}
+
+/// Cheap cancellation token threaded through the long-running request handlers.
+struct CancelToken {
+    id: RequestId,
+    registry: CancellationRegistry,
+    flag: Arc<AtomicBool>,
+    /// Units of work (occurrences, decls, items) examined before the abort. The token is
+    /// thread-local to the main loop; only the registry and flag are shared.
+    processed: std::cell::Cell<usize>,
+}
+
+impl CancelToken {
+    fn is_cancelled(&self) -> bool {
+        self.flag.load(Ordering::Relaxed)
+    }
+
+    /// Count one unit of work and report whether the request must stop.
+    fn check(&self) -> bool {
+        self.processed.set(self.processed.get() + 1);
+        self.is_cancelled()
+    }
+
+    fn processed(&self) -> usize {
+        self.processed.get()
+    }
+}
+
+impl Drop for CancelToken {
+    fn drop(&mut self) {
+        let mut state = self.registry.state.lock().unwrap();
+        state.flags.remove(&self.id);
+        state.cancelled.remove(&self.id);
+    }
+}
+
+/// Report a cancelled request, exposing how many work units were examined so a test can
+/// prove the handler aborted early instead of finishing and discarding the result.
+fn cancelled_response(id: RequestId, token: &CancelToken) -> Response {
+    Response {
+        id,
+        response_result: Err(lsp_server::ResponseError {
+            code: ErrorCode::RequestCanceled as i32,
+            message: "request cancelled".to_string(),
+            data: Some(serde_json::json!({ "processed": token.processed() })),
+        }),
+    }
+}
+
 /// Run the LSP message loop until the client sends `shutdown` + `exit`.
 ///
 /// Messages are drained into a local inbox before dispatching so that a
@@ -2414,12 +2608,13 @@ fn process_inbox(
         after_shutdown = inbox.split_off(pos + 1);
     }
 
-    cancel_queued_requests(connection, inbox)?;
+    let cancellations = CancellationRegistry::default();
+    collect_cancellations(inbox, &cancellations);
     apply_document_notifications(engine, inbox);
 
     for msg in inbox.drain(..) {
         if matches!(
-            handle_message(connection, engine, msg, shutdown_received)?,
+            handle_message(connection, engine, msg, shutdown_received, &cancellations)?,
             LoopFlow::Exit
         ) {
             return Ok(LoopFlow::Exit);
@@ -2427,7 +2622,7 @@ fn process_inbox(
     }
     for msg in after_shutdown {
         if matches!(
-            handle_message(connection, engine, msg, shutdown_received)?,
+            handle_message(connection, engine, msg, shutdown_received, &cancellations)?,
             LoopFlow::Exit
         ) {
             return Ok(LoopFlow::Exit);
@@ -2443,42 +2638,36 @@ fn request_id_from_number_or_string(id: NumberOrString) -> RequestId {
     }
 }
 
-/// Pull every `$/cancelRequest` out of the batch and answer each queued request with
-/// `RequestCanceled` (-32800) instead of dispatching it.
-fn cancel_queued_requests(connection: &Connection, inbox: &mut VecDeque<Message>) -> Result<()> {
-    let mut cancelled: Vec<RequestId> = Vec::new();
+/// Pull every `$/cancelRequest` out of the batch into the cancellation registry.
+///
+/// A request that was already dequeued (or is about to be dispatched) still observes the
+/// cancellation through its token, so it aborts at the next loop boundary and answers
+/// `RequestCanceled` (-32800) instead of running to completion.
+fn collect_cancellations(inbox: &mut VecDeque<Message>, registry: &CancellationRegistry) {
+    let pending: FxHashSet<RequestId> = inbox
+        .iter()
+        .filter_map(|msg| match msg {
+            Message::Request(req) => Some(req.id.clone()),
+            _ => None,
+        })
+        .collect();
     let mut retained = VecDeque::with_capacity(inbox.len());
     for msg in inbox.drain(..) {
         match &msg {
             Message::Notification(not) if not.method == "$/cancelRequest" => {
                 if let Ok(params) = serde_json::from_value::<CancelParams>(not.params.clone()) {
-                    cancelled.push(request_id_from_number_or_string(params.id));
+                    let id = request_id_from_number_or_string(params.id);
+                    // A cancel for a request that already answered must never poison a
+                    // later request that reuses the id.
+                    if pending.contains(&id) {
+                        registry.cancel(id);
+                    }
                 }
             }
             _ => retained.push_back(msg),
         }
     }
     *inbox = retained;
-    if cancelled.is_empty() {
-        return Ok(());
-    }
-    let mut kept = VecDeque::with_capacity(inbox.len());
-    for msg in inbox.drain(..) {
-        match msg {
-            Message::Request(req) if cancelled.contains(&req.id) => {
-                connection
-                    .sender
-                    .send(Message::Response(Response::new_err(
-                        req.id,
-                        ErrorCode::RequestCanceled as i32,
-                        "request cancelled".to_string(),
-                    )))?;
-            }
-            other => kept.push_back(other),
-        }
-    }
-    *inbox = kept;
-    Ok(())
 }
 
 fn did_change_params(not: &Notification) -> Option<DidChangeTextDocumentParams> {
@@ -2553,6 +2742,7 @@ fn handle_message(
     engine: &mut LspEngine,
     msg: Message,
     shutdown_received: &mut bool,
+    cancellations: &CancellationRegistry,
 ) -> Result<LoopFlow> {
     match msg {
         Message::Request(req) => {
@@ -2568,7 +2758,7 @@ fn handle_message(
                     )
                 }
             } else {
-                dispatch_request(engine, req)
+                dispatch_request_with_cancel(engine, req, cancellations)
             };
             connection.sender.send(Message::Response(resp))?;
             Ok(LoopFlow::Continue)
@@ -2686,6 +2876,27 @@ fn dispatch_notification(engine: &mut LspEngine, not: Notification) {
 /// Dispatch an LSP request while always preserving `req.id` on JSON parse errors
 /// and returning standard JSON-RPC `MethodNotFound` (-32601) for unsupported methods.
 pub fn dispatch_request(engine: &mut LspEngine, req: Request) -> Response {
+    let registry = CancellationRegistry::default();
+    dispatch_request_with_cancel(engine, req, &registry)
+}
+
+fn dispatch_request_with_cancel(
+    engine: &mut LspEngine,
+    req: Request,
+    registry: &CancellationRegistry,
+) -> Response {
+    let id = req.id.clone();
+    let token = registry.token(id.clone());
+    let resp = dispatch_request_inner(engine, req, &token);
+    if token.is_cancelled() {
+        // The handler aborted at a loop boundary (or finished just as the cancel was
+        // observed); the response was not sent yet, so it is safe to replace it.
+        return cancelled_response(id, &token);
+    }
+    resp
+}
+
+fn dispatch_request_inner(engine: &mut LspEngine, req: Request, token: &CancelToken) -> Response {
     let id = req.id;
     let params = req.params;
 
@@ -2694,6 +2905,11 @@ pub fn dispatch_request(engine: &mut LspEngine, req: Request) -> Response {
             match serde_json::from_value::<$ty>(params) {
                 Ok(p) => p,
                 Err(e) => {
+                    // A cancelled request must answer -32800 even when its params are
+                    // malformed (the handler never gets to run).
+                    if token.is_cancelled() {
+                        return cancelled_response(id, token);
+                    }
                     return Response::new_err(
                         id,
                         ErrorCode::InvalidParams as i32,
@@ -2726,7 +2942,7 @@ pub fn dispatch_request(engine: &mut LspEngine, req: Request) -> Response {
         }
         "textDocument/references" => {
             let p = parse_or_err!(ReferenceParams);
-            ok_resp(id, engine.handle_references(p))
+            ok_resp(id, engine.handle_references_with_cancel(p, Some(token)))
         }
         "textDocument/hover" => {
             let p = parse_or_err!(HoverParams);
@@ -2734,11 +2950,11 @@ pub fn dispatch_request(engine: &mut LspEngine, req: Request) -> Response {
         }
         "textDocument/documentSymbol" => {
             let p = parse_or_err!(DocumentSymbolParams);
-            ok_resp(id, engine.handle_document_symbol(p))
+            ok_resp(id, engine.handle_document_symbol_with_cancel(p, Some(token)))
         }
         "workspace/symbol" => {
             let p = parse_or_err!(WorkspaceSymbolParams);
-            ok_resp(id, engine.handle_workspace_symbol(p))
+            ok_resp(id, engine.handle_workspace_symbol_with_cancel(p, Some(token)))
         }
         "textDocument/prepareRename" => {
             let p = parse_or_err!(TextDocumentPositionParams);
@@ -2777,11 +2993,11 @@ pub fn dispatch_request(engine: &mut LspEngine, req: Request) -> Response {
         }
         "textDocument/inlayHint" => {
             let p = parse_or_err!(InlayHintParams);
-            ok_resp(id, engine.handle_inlay_hints(p))
+            ok_resp(id, engine.handle_inlay_hints_with_cancel(p, Some(token)))
         }
         "textDocument/completion" => {
             let p = parse_or_err!(CompletionParams);
-            ok_resp(id, engine.handle_completion(p))
+            ok_resp(id, engine.handle_completion_with_cancel(p, Some(token)))
         }
         "textDocument/signatureHelp" => {
             let p = parse_or_err!(SignatureHelpParams);
@@ -2789,7 +3005,7 @@ pub fn dispatch_request(engine: &mut LspEngine, req: Request) -> Response {
         }
         "textDocument/codeAction" => {
             let p = parse_or_err!(CodeActionParams);
-            ok_resp(id, engine.handle_code_action(p))
+            ok_resp(id, engine.handle_code_action_with_cancel(p, Some(token)))
         }
         "codeAction/resolve" => {
             let p = parse_or_err!(CodeAction);
@@ -2797,11 +3013,11 @@ pub fn dispatch_request(engine: &mut LspEngine, req: Request) -> Response {
         }
         "textDocument/semanticTokens/full" => {
             let p = parse_or_err!(SemanticTokensParams);
-            ok_resp(id, engine.handle_semantic_tokens_full(p))
+            ok_resp(id, engine.handle_semantic_tokens_full_with_cancel(p, Some(token)))
         }
         "textDocument/semanticTokens/range" => {
             let p = parse_or_err!(SemanticTokensRangeParams);
-            ok_resp(id, engine.handle_semantic_tokens_range(p))
+            ok_resp(id, engine.handle_semantic_tokens_range_with_cancel(p, Some(token)))
         }
         "textDocument/foldingRange" => {
             let p = parse_or_err!(FoldingRangeParams);
@@ -3117,12 +3333,16 @@ fn apply_content_change(text: &mut String, change: &TextDocumentContentChangeEve
 fn encode_semantic_tokens(
     spans: Vec<SemanticTokenSpan>,
     line_idx: Option<&utf16::LineIndex>,
-) -> Vec<SemanticToken> {
+    token: Option<&CancelToken>,
+) -> Option<Vec<SemanticToken>> {
     let mut data: Vec<SemanticToken> = Vec::with_capacity(spans.len());
     let mut prev_line = 0u32;
     let mut prev_start = 0u32;
 
     for tok in spans {
+        if token.map_or(false, |t| t.check()) {
+            return None;
+        }
         let line = tok.span.start_line;
         let (start_col, end_col) = match line_idx {
             Some(li) => (
@@ -3151,7 +3371,7 @@ fn encode_semantic_tokens(
         prev_line = line;
         prev_start = start_col;
     }
-    data
+    Some(data)
 }
 
 /// Convert an LSP UTF-16 position to the UTF-8 `(line, byte column)` used by `TextSpan`.
@@ -3175,12 +3395,14 @@ fn completion_items(
     result: knav_resolve::CompletionResult,
     doc_kind: MarkupKind,
     snippet_support: bool,
-) -> Vec<CompletionItem> {
-    result
-        .items
-        .into_iter()
-        .map(|c| {
-            let kind = match c.kind {
+    token: Option<&CancelToken>,
+) -> Option<Vec<CompletionItem>> {
+    let mut out = Vec::with_capacity(result.items.len());
+    for c in result.items {
+        if token.map_or(false, |t| t.check()) {
+            return None;
+        }
+        let kind = match c.kind {
                 CompletionKind::Class => CompletionItemKind::CLASS,
                 CompletionKind::Interface => CompletionItemKind::INTERFACE,
                 CompletionKind::Enum => CompletionItemKind::ENUM,
@@ -3225,21 +3447,21 @@ fn completion_items(
                     new_text: ai.insert_text,
                 }]
             });
-            CompletionItem {
-                label: c.label,
-                kind: Some(kind),
-                detail: c.detail,
-                documentation,
-                tags,
-                sort_text,
-                filter_text,
-                insert_text,
-                insert_text_format,
-                additional_text_edits,
-                ..Default::default()
-            }
-        })
-        .collect()
+        out.push(CompletionItem {
+            label: c.label,
+            kind: Some(kind),
+            detail: c.detail,
+            documentation,
+            tags,
+            sort_text,
+            filter_text,
+            insert_text,
+            insert_text_format,
+            additional_text_edits,
+            ..Default::default()
+        });
+    }
+    Some(out)
 }
 
 /// UTF-16 LSP position -> UTF-8 byte offset in `text` (Android XML rename entry point).
@@ -3342,7 +3564,8 @@ fn build_doc_symbols_linear(
     engine: &LspEngine,
     file_id: FileId,
     decls: &[knav_syntax::DeclSummary],
-) -> Vec<DocumentSymbol> {
+    token: Option<&CancelToken>,
+) -> Option<Vec<DocumentSymbol>> {
     let mut children_map: FxHashMap<Option<u32>, Vec<u32>> = FxHashMap::default();
     for (idx, d) in decls.iter().enumerate() {
         children_map
@@ -3361,12 +3584,16 @@ fn build_doc_symbols_linear(
         children_map: &FxHashMap<Option<u32>, Vec<u32>>,
         line_cache: &mut SpanRangeCache,
         parent: Option<u32>,
-    ) -> Vec<DocumentSymbol> {
+        token: Option<&CancelToken>,
+    ) -> Option<Vec<DocumentSymbol>> {
         let Some(indices) = children_map.get(&parent) else {
-            return Vec::new();
+            return Some(Vec::new());
         };
         let mut out = Vec::with_capacity(indices.len());
         for &idx in indices {
+            if token.map_or(false, |t| t.check()) {
+                return None;
+            }
             let d = &decls[idx as usize];
             let children = build_node(
                 engine,
@@ -3376,7 +3603,8 @@ fn build_doc_symbols_linear(
                 children_map,
                 line_cache,
                 Some(idx),
-            );
+                token,
+            )?;
             let full = engine.span_to_lsp_range_cached(file_id, d.full_span, line_cache);
             let sel = engine.span_to_lsp_range_cached(file_id, d.name_span, line_cache);
             let range = if sel.start < full.start || sel.end > full.end {
@@ -3399,7 +3627,7 @@ fn build_doc_symbols_linear(
                 },
             });
         }
-        out
+        Some(out)
     }
 
     build_node(
@@ -3410,6 +3638,7 @@ fn build_doc_symbols_linear(
         &children_map,
         &mut line_cache,
         None,
+        token,
     )
 }
 
