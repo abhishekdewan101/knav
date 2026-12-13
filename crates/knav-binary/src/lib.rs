@@ -4,8 +4,8 @@ pub mod kotlin_meta;
 use classfile::{
     ACC_ANNOTATION, ACC_ENUM, ACC_FINAL, ACC_INTERFACE, ACC_PROTECTED, ACC_PUBLIC, ACC_STATIC,
     ACC_SYNTHETIC, ACC_VARARGS,
-    jvm_descriptor_to_kotlin, map_jvm_internal_to_binary_fqn, parse_class_file,
-    parse_method_descriptor, ParsedClassFile,
+    jvm_descriptor_to_kotlin, map_jvm_internal_to_binary_fqn, map_jvm_internal_to_kotlin,
+    parse_class_file, parse_method_descriptor, ParsedClassFile,
 };
 use rayon::prelude::*;
 use rustc_hash::{FxHashMap, FxHashSet};
@@ -753,7 +753,7 @@ impl JarCacheHeader {
     }
 }
 
-const CACHE_FORMAT_VERSION: u32 = 37;
+const CACHE_FORMAT_VERSION: u32 = 38;
 
 #[derive(Debug, Default)]
 pub struct BinaryIndex {
@@ -2258,7 +2258,11 @@ fn parse_archive_entries<R: Read + std::io::Seek>(
             .kotlin_metadata
             .as_ref()
             .map_or(false, |m| matches!(m.kind, 2 | 4 | 5));
-        let retained = (parsed.access_flags & ACC_PUBLIC) != 0 || is_kotlin_facade_part;
+        // Kotlin `$WhenMappings` / `$EntriesMappings` are public but ACC_SYNTHETIC and
+        // cannot be referenced from source (#471).
+        let retained = ((parsed.access_flags & ACC_PUBLIC) != 0
+            && (parsed.access_flags & ACC_SYNTHETIC) == 0)
+            || is_kotlin_facade_part;
         if !retained {
             // Still collect value-class underlyings from package-private helpers, but do not
             // pay for a full member decode of a class we are about to discard.
@@ -2455,7 +2459,15 @@ fn finalize_classes_recording(
             if m.name == "<init>" {
                 // Collect visible JVM constructors as fallback for Java / Android SDK classes (#32)
                 if !m.descriptor.contains("DefaultConstructorMarker") {
-                    let (cparams, _) = parse_method_descriptor(&m.descriptor);
+                    let (mut cparams, _) = parse_method_descriptor(&m.descriptor);
+                    // A non-static inner class's JVM constructor starts with its enclosing
+                    // instance, which is not a source-level parameter (#471).
+                    if let Some((enclosing, _)) = parsed.internal_name.rsplit_once('$') {
+                        let enclosing_ty = map_jvm_internal_to_kotlin(enclosing);
+                        if cparams.first() == Some(&enclosing_ty) {
+                            cparams.remove(0);
+                        }
+                    }
                     jvm_ctors.push(
                         cparams
                             .into_iter()
@@ -2960,7 +2972,8 @@ fn finalize_classes_recording(
                 .as_ref()
                 .and_then(|m| m.value_class_underlying.as_deref())
                 .map(Arc::from),
-            is_deprecated: parsed.is_deprecated,
+            is_deprecated: parsed.is_deprecated
+                || kt_meta.as_ref().map_or(false, |m| m.is_deprecated),
             jar_id: BUILTIN_JAR_ID,
         });
     }
