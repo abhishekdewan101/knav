@@ -7661,4 +7661,49 @@ fun use(b: Base, a: ImplA, bb: ImplB) {
             "a complete exported graph prunes the unlinked importer"
         );
     }
+    /// Resolve `name` at its `nth` occurrence of `kind` in Strict mode and return the decl id.
+    fn strict_decl_at(
+        idx: &WorkspaceIndex,
+        fid: FileId,
+        name: &str,
+        kind: OccKind,
+        nth: usize,
+    ) -> DeclId {
+        let (line, col) = occ_pos(idx, fid, name, Some(kind), nth);
+        match resolve_at_with_mode(idx, fid, line, col, ResolveMode::Strict) {
+            Some(ResolvedTarget::WorkspaceDecl(d)) => d,
+            other => panic!("`{name}` did not resolve in Strict mode: {other:?}"),
+        }
+    }
+
+    /// #495: a fluent call segment must be looked up with its real arity. `HttpUrl.Builder` has
+    /// both `var host: String?` and `fun host(host: String): Builder`; binding the property makes
+    /// the rest of the chain (`port(...)`, `build()`) unresolvable in Strict mode.
+    #[test]
+    fn chain_call_segment_prefers_function_over_same_named_property() {
+        let (tmp, idx) = build_single_file(&[(
+            "app/src/main/kotlin/p/HttpUrl.kt",
+            "package p\n\nclass HttpUrl {\n  class Builder {\n    var scheme: String? = null\n    fun scheme(scheme: String): Builder = this\n    var host: String? = null\n    fun host(host: String): Builder = this\n    var port: Int = -1\n    fun port(port: Int): Builder = this\n    fun build(): HttpUrl = HttpUrl()\n  }\n}\n\nval url: HttpUrl = HttpUrl.Builder().scheme(\"https\").host(\"x\").port(8080).build()\n",
+        )]);
+        let fid = file_id(&idx, &tmp, "app/src/main/kotlin/p/HttpUrl.kt");
+        let d = strict_decl_at(&idx, fid, "build", OccKind::MemberCall, 0);
+        let decl = idx.decl(d);
+        assert_eq!(decl.name, "build");
+        assert_eq!(decl.kind, DeclKind::Function, "must bind the called function, not a property");
+    }
+
+    /// #495: same shape inside a constructor delegation - `Builder.headers` is both a property
+    /// and a function, and the one-argument call must bind the function.
+    #[test]
+    fn constructor_delegation_chain_call_uses_argument_arity() {
+        let (tmp, idx) = build_single_file(&[(
+            "app/src/main/kotlin/p/MockResponse.kt",
+            "package p\n\nclass MockResponse {\n  constructor() : this(Builder().code(200).headers(emptyList()).body(\"x\"))\n  private constructor(b: Builder) {}\n  class Builder {\n    val headers: List<String> = emptyList()\n    fun code(code: Int): Builder = this\n    fun headers(headers: List<String>): Builder = this\n    fun body(body: String): Builder = this\n  }\n}\n",
+        )]);
+        let fid = file_id(&idx, &tmp, "app/src/main/kotlin/p/MockResponse.kt");
+        let d = strict_decl_at(&idx, fid, "headers", OccKind::MemberCall, 0);
+        let decl = idx.decl(d);
+        assert_eq!(decl.name, "headers");
+        assert_eq!(decl.kind, DeclKind::Function, "must bind the called function, not a property");
+    }
 }

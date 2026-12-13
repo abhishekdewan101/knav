@@ -4136,7 +4136,7 @@ fn infer_chain_type_ex_args(
         };
         // A lowercase call (`mapper(...)`, `f()`) is not marked with a `()` suffix in the
         // qualifier chain, so recover call-ness from the call occurrence before `at_byte`.
-        let root_is_call = root_suffix_call || segment_is_call_before(file, root_seg, at_byte);
+        let root_is_call = root_suffix_call || segment_is_call_before(file, root_seg, at_byte, false);
         let (t, tr) =
             infer_root_segment_type(idx, file_id, root_seg, at_byte, enclosing, mode, depth + 1)?;
         let mut t = t;
@@ -4201,11 +4201,11 @@ fn infer_chain_type_ex_args(
     let mut prev_seg_was_call = if start_idx >= 1 {
         let prev_raw = &chain[start_idx - 1];
         let prev_seg = prev_raw.strip_suffix("()").unwrap_or(prev_raw);
-        prev_raw.ends_with("()") || segment_is_call_before(file, prev_seg, at_byte)
+        prev_raw.ends_with("()") || segment_is_call_before(file, prev_seg, at_byte, false)
     } else {
         false
     };
-    for raw_seg in &chain[start_idx..] {
+    for (seg_i, raw_seg) in chain[start_idx..].iter().enumerate() {
         // A call on a function-typed value yields the function's return type (#229):
         // `mapper(...).await()` must look `await` up on `QueryResult`, not on `FunctionN`.
         if prev_seg_was_call {
@@ -4217,8 +4217,21 @@ fn infer_chain_type_ex_args(
             Some(s) => (s, true),
             None => (raw_seg.as_str(), false),
         };
-        let seg_is_call = seg_suffix_call || segment_is_call_before(file, seg, at_byte);
+        // The queried segment's own occurrence starts exactly at `at_byte`, so the last segment
+        // must search inclusively for its call occurrence.
+        let is_last_segment = start_idx + seg_i + 1 == chain.len();
+        let seg_is_call =
+            seg_suffix_call || segment_is_call_before(file, seg, at_byte, is_last_segment);
         prev_seg_was_call = seg_is_call;
+        // A call segment must be looked up with its real arity: a same-named property
+        // (`HttpUrl.Builder.host: String?`) otherwise wins over the overload actually being
+        // invoked (`fun host(host: String): Builder`) and the chain collapses to the property's
+        // type, breaking every later segment (#495).
+        let seg_arg_count = if seg_is_call {
+            segment_arg_count_before(file, seg, at_byte, is_last_segment)
+        } else {
+            None
+        };
         // Elvis sentinel emitted by the syntax extractor: `nullable ?: fallback` is non-null.
         if seg == "?:" {
             current_type.nullable = false;
@@ -4243,7 +4256,7 @@ fn infer_chain_type_ex_args(
             file_id,
             &current_type,
             seg,
-            None,
+            seg_arg_count,
             enclosing,
             mode,
             true,
@@ -4439,7 +4452,12 @@ fn substitute_binary_return_type(
 /// True when `seg` is invoked as a call (with parentheses) before `at_byte` in `file`.
 /// The qualifier chain only marks constructor-like calls with a `()` suffix, so lowercase
 /// calls (`mapper(...)`, `f()`) need this occurrence-based check.
-fn segment_is_call_before(file: &knav_index::IndexedFile, seg: &str, at_byte: u32) -> bool {
+fn segment_is_call_before(
+    file: &knav_index::IndexedFile,
+    seg: &str,
+    at_byte: u32,
+    inclusive: bool,
+) -> bool {
     // Only the CLOSEST preceding occurrence of `seg` describes this chain segment: an
     // unrelated earlier `Token()` call must not make `Token.create()` look like a call on
     // a value (which would drop the type-qualifier/companion handling).
@@ -4447,12 +4465,44 @@ fn segment_is_call_before(file: &knav_index::IndexedFile, seg: &str, at_byte: u3
         .occurrences
         .iter()
         .filter(|o| {
-            o.name == seg && o.span.start_byte < at_byte && o.span.end_byte <= at_byte
+            o.name == seg
+                && if inclusive {
+                    o.span.start_byte <= at_byte
+                } else {
+                    o.span.start_byte < at_byte
+                }
+                && o.span.end_byte <= at_byte
         })
         .max_by_key(|o| o.span.start_byte)
         .is_some_and(|o| {
             matches!(o.kind, OccKind::Call | OccKind::MemberCall) && o.arg_count.is_some()
         })
+}
+
+/// Argument count of the closest call occurrence of `seg` at or before `at_byte`, used to keep
+/// chain inference arity-aware when a property and a function share a name (#495). The queried
+/// segment's own occurrence starts exactly at `at_byte`, so the last segment searches inclusively.
+fn segment_arg_count_before(
+    file: &knav_index::IndexedFile,
+    seg: &str,
+    at_byte: u32,
+    inclusive: bool,
+) -> Option<u16> {
+    file.summary
+        .occurrences
+        .iter()
+        .filter(|o| {
+            o.name == seg
+                && if inclusive {
+                    o.span.start_byte <= at_byte
+                } else {
+                    o.span.start_byte < at_byte
+                }
+                && o.span.end_byte <= at_byte
+        })
+        .max_by_key(|o| o.span.start_byte)
+        .filter(|o| matches!(o.kind, OccKind::Call | OccKind::MemberCall))
+        .and_then(|o| o.arg_count)
 }
 
 /// Return type of a function-typed value (`() -> Box`, `(A) -> B`, `FunctionN<..., R>`).
