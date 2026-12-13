@@ -1278,6 +1278,18 @@ impl BinaryIndex {
         cache_dir: Option<&Path>,
         android_sources_dir: Option<PathBuf>,
     ) -> Self {
+        let mut idx = Self::build_deferred(jars, cache_dir, android_sources_dir);
+        idx.rebuild_maps();
+        idx
+    }
+
+    /// Same as [`Self::build`] but without the final map rebuild, for callers that append
+    /// synthesized classes before the maps are ever queried (warm startup).
+    pub fn build_deferred(
+        jars: &[(PathBuf, Option<PathBuf>)],
+        cache_dir: Option<&Path>,
+        android_sources_dir: Option<PathBuf>,
+    ) -> Self {
         let jar_cache_dir = cache_dir.map(|d| d.join("jars"));
         if let Some(ref d) = jar_cache_dir {
             let _ = std::fs::create_dir_all(d);
@@ -1339,13 +1351,12 @@ impl BinaryIndex {
         }
         all_classes.extend(builtins);
 
-        let mut idx = Self {
+        let idx = Self {
             jars: jars.to_vec(),
             classes: all_classes,
             android_sources_dir,
             ..Self::default()
         };
-        idx.rebuild_maps();
         idx
     }
 
@@ -1388,11 +1399,24 @@ impl BinaryIndex {
         // Deduplicate an FQN *within one JAR* in-place so dead BinaryClass trees are freed from
         // RAM, while keeping one version per `jar_id`: conflicting JAR versions must both stay
         // resolvable and be selected by the querying module's classpath scope (#490).
-        let mut seen_fqns: rustc_hash::FxHashSet<(u32, String)> =
-            rustc_hash::FxHashSet::with_capacity_and_hasher(self.classes.len(), Default::default());
-        self.classes
-            .retain(|cls| seen_fqns.insert((cls.jar_id, cls.fqn.clone())));
-        drop(seen_fqns);
+        // Borrow the FQNs for the duplicate scan instead of cloning every one into the set.
+        let keep: Vec<bool> = {
+            let mut seen_fqns: rustc_hash::FxHashSet<(u32, &str)> =
+                rustc_hash::FxHashSet::with_capacity_and_hasher(
+                    self.classes.len(),
+                    Default::default(),
+                );
+            self.classes
+                .iter()
+                .map(|cls| seen_fqns.insert((cls.jar_id, cls.fqn.as_str())))
+                .collect()
+        };
+        let mut next = 0usize;
+        self.classes.retain(|_| {
+            let keep = keep[next];
+            next += 1;
+            keep
+        });
         self.classes.shrink_to_fit();
 
         // Merge members of the real JDK/stdlib classes mapped onto synthetic Kotlin builtins

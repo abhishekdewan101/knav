@@ -1492,7 +1492,7 @@ impl WorkspaceIndex {
                 )
             },
             || {
-                BinaryIndex::build(
+                BinaryIndex::build_deferred(
                     &jar_inputs,
                     if opts.use_disk_cache {
                         Some(cache_dir.as_path())
@@ -1619,9 +1619,10 @@ impl WorkspaceIndex {
                 parsed_fresh,
             },
         };
-        if index.synthesize_android_binaries() {
-            index.binary.rebuild_maps();
-        }
+        // The binary maps are only needed after synthesis has added its classes, so the
+        // deferred build skips the first (always invalidated) map rebuild.
+        index.synthesize_android_binaries();
+        index.binary.rebuild_maps();
         index.synthesis.classes_signature = Some(index.synthesized_classes_signature());
         index.rebuild_tables();
         index.last_stats.cache_hits = cache_hits;
@@ -2477,16 +2478,39 @@ impl WorkspaceIndex {
         let mut occ_count = 0usize;
         let mut ws_file_count = 0usize;
 
+        // Keep both spellings resolvable: startup walks symlinked source dirs, while
+        // edits/deletes arrive canonicalized (and vice versa) (#410). Canonicalizing every
+        // file is a syscall per file, so resolve the distinct parent directories once and
+        // only canonicalize a file whose directory actually differs (a symlinked prefix).
+        let parents: FxHashMap<&Path, PathBuf> = {
+            let mut dirs: Vec<&Path> = self
+                .files
+                .iter()
+                .filter(|f| !f.is_deleted)
+                .filter_map(|f| f.path.parent())
+                .collect();
+            dirs.sort_unstable();
+            dirs.dedup();
+            dirs.par_iter()
+                .map(|d| (*d, canonicalize_best_effort(d)))
+                .collect()
+        };
         for f in &self.files {
             if f.is_deleted {
                 continue;
             }
-            // Keep both spellings resolvable: startup walks symlinked source dirs, while
-            // edits/deletes arrive canonicalized (and vice versa) (#410).
             self.path_to_file.insert(f.path.clone(), f.id);
-            let canon = canonicalize_best_effort(&f.path);
-            if canon != f.path {
-                self.path_to_file.insert(canon, f.id);
+            let Some(parent) = f.path.parent() else {
+                continue;
+            };
+            let Some(canon_parent) = parents.get(parent) else {
+                continue;
+            };
+            if canon_parent != parent {
+                let canon = canonicalize_best_effort(&f.path);
+                if canon != f.path {
+                    self.path_to_file.insert(canon, f.id);
+                }
             }
             if f.is_external {
                 continue;
@@ -4293,41 +4317,53 @@ fn collect_res_manifest(
     inputs: &[(u32, Option<String>, Vec<PathBuf>)],
     manifests: &[(u32, Option<String>, PathBuf)],
 ) -> Vec<ResFileStamp> {
-    let mut out = Vec::new();
-    for (module_id, namespace, res_dirs) in inputs {
-        for res_dir in res_dirs {
-            if !res_dir.is_dir() {
-                continue;
-            }
-            for entry in WalkDir::new(res_dir)
-                .follow_links(true)
-                .min_depth(2)
-                .max_depth(2)
-                .into_iter()
-                .flatten()
-            {
-                if !entry.file_type().is_file() {
+    // Every resource directory is an independent tree: stat them in parallel, then merge
+    // into one deterministically sorted manifest.
+    let per_module: Vec<Vec<ResFileStamp>> = inputs
+        .par_iter()
+        .map(|(module_id, namespace, res_dirs)| {
+            let mut out = Vec::new();
+            for res_dir in res_dirs {
+                if !res_dir.is_dir() {
                     continue;
                 }
-                if let Some(stamp) = file_stamp(entry.path()) {
-                    out.push(res_file_stamp(
-                        entry.path(),
-                        *module_id,
-                        namespace.clone(),
-                        stamp,
-                    ));
+                for entry in WalkDir::new(res_dir)
+                    .follow_links(true)
+                    .min_depth(2)
+                    .max_depth(2)
+                    .into_iter()
+                    .flatten()
+                {
+                    if !entry.file_type().is_file() {
+                        continue;
+                    }
+                    if let Some(stamp) = file_stamp(entry.path()) {
+                        out.push(res_file_stamp(
+                            entry.path(),
+                            *module_id,
+                            namespace.clone(),
+                            stamp,
+                        ));
+                    }
                 }
-            }
-            // The manifest sits next to `res/` and is indexed by the same pass.
-            if let Some(manifest) = res_dir.parent().map(|p| p.join("AndroidManifest.xml")) {
-                if manifest.is_file() {
-                    if let Some(stamp) = file_stamp(&manifest) {
-                        out.push(res_file_stamp(&manifest, *module_id, namespace.clone(), stamp));
+                // The manifest sits next to `res/` and is indexed by the same pass.
+                if let Some(manifest) = res_dir.parent().map(|p| p.join("AndroidManifest.xml")) {
+                    if manifest.is_file() {
+                        if let Some(stamp) = file_stamp(&manifest) {
+                            out.push(res_file_stamp(
+                                &manifest,
+                                *module_id,
+                                namespace.clone(),
+                                stamp,
+                            ));
+                        }
                     }
                 }
             }
-        }
-    }
+            out
+        })
+        .collect();
+    let mut out: Vec<ResFileStamp> = per_module.into_iter().flatten().collect();
     // Explicit project manifests, including those of source sets without a `res/` dir.
     for (module_id, namespace, manifest) in manifests {
         if manifest.is_file() {
@@ -6907,6 +6943,70 @@ mod tests {
         assert_eq!(third.last_stats.parsed_fresh, 1);
         assert!(third.name_to_decls.contains_key("changedTwo"));
         assert!(!third.name_to_decls.contains_key("unchangedOne"));
+    }
+
+    /// Warm startup must reproduce the cold index exactly: same files, same summaries and
+    /// every derived lookup table byte-for-byte equal after loading from the disk cache.
+    #[test]
+    fn warm_cache_load_builds_identical_index_tables() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let src = root.join("src/main/kotlin");
+        fs::create_dir_all(&src).unwrap();
+        fs::write(
+            src.join("A.kt"),
+            "package com.example.a\n\n\
+             class Alpha { fun member(): Int = 1 }\n\n\
+             fun Alpha.extension(): Int = member()\n\n\
+             object Holder { val value = Alpha() }\n\n\
+             fun topLevel(x: Int): Int = x\n",
+        )
+        .unwrap();
+        fs::write(
+            src.join("B.kt"),
+            "package com.example.b\n\n\
+             import com.example.a.Alpha\nimport com.example.a.extension\n\n\
+             class Beta : Alpha() {\n\
+                 fun use() = extension()\n\
+                 fun named(arg: Int = 1) = arg\n\
+             }\n\n\
+             fun callSite() = Beta().named(arg = 2)\n",
+        )
+        .unwrap();
+
+        let model = single_module_model(root, &src);
+        let opts = BuildOptions {
+            use_disk_cache: true,
+            index_binaries: false,
+            static_project_only: true,
+        };
+        let cold = WorkspaceIndex::build_from_model(model.clone(), opts).unwrap();
+        assert_eq!(cold.last_stats.parsed_fresh, 2);
+        let warm = WorkspaceIndex::build_from_model(model, opts).unwrap();
+        assert_eq!(warm.last_stats.cache_hits, 2);
+        assert_eq!(warm.last_stats.parsed_fresh, 0);
+
+        assert_eq!(cold.path_to_file, warm.path_to_file);
+        assert_eq!(cold.fqn_to_decls, warm.fqn_to_decls);
+        assert_eq!(cold.name_to_decls, warm.name_to_decls);
+        assert_eq!(cold.pkg_to_decls, warm.pkg_to_decls);
+        assert_eq!(cold.extension_by_name, warm.extension_by_name);
+        assert_eq!(cold.members_by_parent, warm.members_by_parent);
+        assert_eq!(cold.subtypes_by_super, warm.subtypes_by_super);
+        assert_eq!(cold.ident_to_files, warm.ident_to_files);
+        assert_eq!(cold.alias_to_files, warm.alias_to_files);
+        assert_eq!(cold.facade_to_files, warm.facade_to_files);
+        assert_eq!(cold.android_res.entries.len(), warm.android_res.entries.len());
+        assert_eq!(cold.binary.classes.len(), warm.binary.classes.len());
+        assert_eq!(cold.files.len(), warm.files.len());
+        for (c, w) in cold.files.iter().zip(&warm.files) {
+            assert_eq!(c.id, w.id);
+            assert_eq!(c.path, w.path);
+            assert_eq!(c.summary.package, w.summary.package);
+            assert_eq!(c.summary.decls.len(), w.summary.decls.len());
+            assert_eq!(c.summary.occurrences.len(), w.summary.occurrences.len());
+            assert_eq!(c.summary.imports.len(), w.summary.imports.len());
+        }
     }
 
     /// #221: a stat stamp is only trusted when it carries ctime + inode and sub-second

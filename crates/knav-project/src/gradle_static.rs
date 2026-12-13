@@ -135,7 +135,7 @@ pub fn discover_static(root: &Path) -> Result<WorkspaceModel> {
     let root_module = modules.iter().find(|m| m.gradle_path == ":").map(|m| m.id);
     // Two independent filesystem sweeps: overlap their I/O latency.
     let (scoped_imports, build_scripts) = rayon::join(
-        || crate::sdk::detect_scoped_imports(source_dirs),
+        || crate::sdk::detect_scoped_imports(root, source_dirs),
         || discover_build_scripts(root, &modules, root_module),
     );
     // A coordinate declared at several versions (typically `:app` on 1.x and

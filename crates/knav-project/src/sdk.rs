@@ -3,6 +3,7 @@ use rayon::prelude::*;
 use rustc_hash::{FxHashMap, FxHashSet};
 use serde::{Deserialize, Serialize};
 use std::cell::RefCell;
+#[cfg(test)]
 use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
 use walkdir::WalkDir;
@@ -919,7 +920,7 @@ const KOTLIN_COMPILER_IMPORT_ROOTS: &[&str] = &[
 /// thousands of classes and are only meaningful to projects that actually import their packages.
 /// Detecting those imports keeps the binary index proportional to real usage instead of eagerly
 /// doubling it (the reverted #144/#145/#146 attempt).
-#[derive(Debug, Default, Clone, PartialEq, Eq)]
+#[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ScopedImportRoots {
     /// Slash-separated package roots imported from `intellij-core` (`com/intellij/psi`).
     pub intellij: Vec<String>,
@@ -945,8 +946,11 @@ impl ScopedImportRoots {
 ///
 /// Only `import` lines are inspected, each file is read once, and the scan is bounded by source
 /// bytes - it never opens the cached JARs. Generated sources (which dwarf handwritten code and
-/// never import IDE/compiler APIs in practice) are skipped by size.
+/// never import IDE/compiler APIs in practice) are skipped by size. The result is cached in
+/// `.knav/cache/scoped_imports.json` against the exact file manifest, so a warm start that
+/// only changes unrelated source bodies reads no source file at all.
 pub fn detect_scoped_imports<'a>(
+    root: &Path,
     source_dirs: impl IntoIterator<Item = &'a Path>,
 ) -> ScopedImportRoots {
     const MAX_SCANNED_FILE_BYTES: u64 = 4 * 1024 * 1024;
@@ -962,44 +966,55 @@ pub fn detect_scoped_imports<'a>(
         }
     }
 
-    // Walk and read each source tree in the same parallel task: the two phases are both
-    // I/O-latency bound, and a global walk-then-read barrier only serialises them. The
-    // kept roots are disjoint, so the per-directory results merge to the same set as the
-    // old global sort+dedup.
-    let scanned: Vec<ScopedImportRoots> = deduped
-        .par_iter()
-        .map(|dir| {
-            let mut found = ScopedImportRoots::default();
-            for entry in WalkDir::new(dir)
-                .follow_links(false)
-                .into_iter()
-                .filter_map(|e| e.ok())
-                .filter(|entry| entry.file_type().is_file())
-            {
-                let path = entry.path();
-                if !matches!(
-                    path.extension().and_then(|e| e.to_str()).unwrap_or(""),
-                    "kt" | "java" | "kts"
-                ) {
-                    continue;
-                }
-                if !std::fs::metadata(path)
-                    .map(|m| m.len() <= MAX_SCANNED_FILE_BYTES)
-                    .unwrap_or(false)
+    // The walk has to happen on every start to notice added/removed files, but the file
+    // contents only change when a stamp changes: keep the previous scan result keyed by the
+    // exact file manifest so warm startup reads no source file at all.
+    let cache_path = root.join(".knav/cache/scoped_imports.json");
+    let manifest: Vec<ScopedFileStamp> = {
+        let mut files: Vec<ScopedFileStamp> = deduped
+            .par_iter()
+            .map(|dir| {
+                let mut local = Vec::new();
+                for entry in WalkDir::new(dir)
+                    .follow_links(false)
+                    .into_iter()
+                    .filter_map(|e| e.ok())
+                    .filter(|entry| entry.file_type().is_file())
                 {
-                    continue;
+                    let path = entry.path();
+                    if !matches!(
+                        path.extension().and_then(|e| e.to_str()).unwrap_or(""),
+                        "kt" | "java" | "kts"
+                    ) {
+                        continue;
+                    }
+                    let Some(stamp) = scoped_file_stamp(path) else {
+                        continue;
+                    };
+                    if stamp.size > MAX_SCANNED_FILE_BYTES {
+                        continue;
+                    }
+                    local.push(ScopedFileStamp {
+                        path: path.to_path_buf(),
+                        ..stamp
+                    });
                 }
-                let scan = scan_scoped_imports_in_file(path);
-                found.intellij.extend(scan.intellij);
-                found.intellij_types.extend(scan.intellij_types);
-                found.kotlin_compiler.extend(scan.kotlin_compiler);
-                found
-                    .kotlin_compiler_types
-                    .extend(scan.kotlin_compiler_types);
-                found.hamcrest |= scan.hamcrest;
-            }
-            found
-        })
+                local
+            })
+            .flatten()
+            .collect();
+        files.sort_by(|a, b| a.path.cmp(&b.path));
+        files
+    };
+    if let Some(cached) = load_scoped_import_cache(&cache_path, &manifest) {
+        return cached;
+    }
+
+    // Read each source file in parallel; the kept roots are disjoint, so the per-file
+    // results merge to the same set as a global sort+dedup.
+    let scanned: Vec<ScopedImportRoots> = manifest
+        .par_iter()
+        .map(|file| scan_scoped_imports_in_file(&file.path))
         .collect();
     let mut roots = ScopedImportRoots::default();
     for found in scanned {
@@ -1019,19 +1034,186 @@ pub fn detect_scoped_imports<'a>(
     roots.intellij_types.dedup();
     roots.kotlin_compiler_types.sort_unstable();
     roots.kotlin_compiler_types.dedup();
+    save_scoped_import_cache(&cache_path, &manifest, &roots);
     roots
 }
 
+/// Format version of `.knav/cache/scoped_imports.json`.
+const SCOPED_IMPORT_CACHE_VERSION: u32 = 1;
+
+/// Stat stamp of one scanned source file.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+struct ScopedFileStamp {
+    path: PathBuf,
+    size: u64,
+    mtime_secs: u64,
+    mtime_nanos: u32,
+    ctime_secs: u64,
+    ctime_nanos: u32,
+    inode: u64,
+}
+
+impl ScopedFileStamp {
+    /// Whether the stamp alone can prove the file unchanged. Without ctime/inode or with
+    /// coarse timestamps a same-size rewrite inside one tick is invisible, so the cache is
+    /// simply not used in that case.
+    fn is_trusted(&self) -> bool {
+        self.ctime_secs != 0
+            && self.inode != 0
+            && self.mtime_nanos != 0
+            && self.ctime_nanos != 0
+    }
+}
+
+fn scoped_file_stamp(path: &Path) -> Option<ScopedFileStamp> {
+    let meta = std::fs::metadata(path).ok()?;
+    let (mtime_secs, mtime_nanos) = meta
+        .modified()
+        .ok()
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .map(|d| (d.as_secs(), d.subsec_nanos()))
+        .unwrap_or((0, 0));
+    let (ctime_secs, ctime_nanos, inode) = {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt;
+            (
+                meta.ctime().max(0) as u64,
+                meta.ctime_nsec().max(0) as u32,
+                meta.ino(),
+            )
+        }
+        #[cfg(not(unix))]
+        {
+            let _ = &meta;
+            (0, 0, 0)
+        }
+    };
+    Some(ScopedFileStamp {
+        path: path.to_path_buf(),
+        size: meta.len(),
+        mtime_secs,
+        mtime_nanos,
+        ctime_secs,
+        ctime_nanos,
+        inode,
+    })
+}
+
+#[derive(Serialize, Deserialize)]
+struct ScopedImportCache {
+    version: u32,
+    files: Vec<ScopedFileStamp>,
+    result: ScopedImportRoots,
+}
+
+fn load_scoped_import_cache(
+    cache_path: &Path,
+    manifest: &[ScopedFileStamp],
+) -> Option<ScopedImportRoots> {
+    let bytes = std::fs::read(cache_path).ok()?;
+    let cache: ScopedImportCache = serde_json::from_slice(&bytes).ok()?;
+    if cache.version != SCOPED_IMPORT_CACHE_VERSION
+        || cache.files.len() != manifest.len()
+        || !cache.files.iter().zip(manifest).all(|(a, b)| a == b)
+        || !manifest.iter().all(ScopedFileStamp::is_trusted)
+    {
+        return None;
+    }
+    Some(cache.result)
+}
+
+fn save_scoped_import_cache(
+    cache_path: &Path,
+    manifest: &[ScopedFileStamp],
+    result: &ScopedImportRoots,
+) {
+    if !manifest.iter().all(ScopedFileStamp::is_trusted) {
+        return;
+    }
+    let Some(parent) = cache_path.parent() else {
+        return;
+    };
+    if std::fs::create_dir_all(parent).is_err() {
+        return;
+    }
+    let cache = ScopedImportCache {
+        version: SCOPED_IMPORT_CACHE_VERSION,
+        files: manifest.to_vec(),
+        result: result.clone(),
+    };
+    let Ok(bytes) = serde_json::to_vec(&cache) else {
+        return;
+    };
+    let tmp = cache_path.with_extension("json.tmp");
+    if std::fs::write(&tmp, bytes).is_ok() {
+        let _ = std::fs::rename(&tmp, cache_path);
+    }
+}
+
 fn scan_scoped_imports_in_file(path: &Path) -> ScopedImportRoots {
-    let Ok(file) = std::fs::File::open(path) else {
+    // Callers cap the file size (`MAX_SCANNED_FILE_BYTES`), and only the header matters:
+    // reading the whole file in one syscall and scanning it in place avoids the per-line
+    // `String` allocation of `BufRead::lines` on the warm-startup hot path.
+    let Ok(bytes) = std::fs::read(path) else {
         return ScopedImportRoots::default();
     };
-    scan_scoped_imports_in_reader(BufReader::new(file))
+    scan_scoped_imports_in_bytes(&bytes)
+}
+
+/// Allocation-free equivalent of [`scan_scoped_imports_in_reader`] over an in-memory file.
+fn scan_scoped_imports_in_bytes(bytes: &[u8]) -> ScopedImportRoots {
+    const MAX_HEADER_BYTES: usize = 64 * 1024;
+
+    let mut found = ScopedImportRoots::default();
+    let mut header_bytes = 0usize;
+    let mut seen_import = false;
+    for raw in bytes.split(|&b| b == b'\n') {
+        let line = raw.strip_suffix(b"\r").unwrap_or(raw);
+        let len = line.len() + 1;
+        let trimmed = trim_ascii_start(line);
+        if let Some(rest) = trimmed.strip_prefix(b"import ") {
+            let Ok(rest) = std::str::from_utf8(rest) else {
+                break;
+            };
+            seen_import = true;
+            header_bytes = header_bytes.saturating_add(len);
+            record_scoped_import(rest, &mut found);
+            continue;
+        }
+        header_bytes = header_bytes.saturating_add(len);
+        let is_header = trimmed.is_empty()
+            || trimmed.starts_with(b"//")
+            || trimmed.starts_with(b"/*")
+            || trimmed.starts_with(b"*")
+            || trimmed.starts_with(b"package")
+            || trimmed.starts_with(b"@")
+            || trimmed.starts_with(b"#!");
+        if is_header {
+            if !seen_import && header_bytes > MAX_HEADER_BYTES {
+                break;
+            }
+            continue;
+        }
+        break;
+    }
+    found
+}
+
+fn trim_ascii_start(mut bytes: &[u8]) -> &[u8] {
+    while let [first, rest @ ..] = bytes {
+        if !first.is_ascii_whitespace() {
+            break;
+        }
+        bytes = rest;
+    }
+    bytes
 }
 
 /// Stream a source file line by line instead of loading it whole: only the import block is
 /// interesting, and generated/legacy sources can be megabytes with a tiny header. Reading stops
 /// as soon as the header ends, so a huge body after the imports is never consumed (#382).
+#[cfg(test)]
 fn scan_scoped_imports_in_reader<R: BufRead>(reader: R) -> ScopedImportRoots {
     // Guard pathological header-less files (e.g. a multi-megabyte comment block).
     const MAX_HEADER_BYTES: usize = 64 * 1024;
@@ -3434,6 +3616,31 @@ mod tests {
     /// #382: startup must not read every source file in full just to see its imports. The scan
     /// streams the header and stops at the first declaration, leaving a huge body untouched.
     #[test]
+    fn scoped_import_scan_reuses_its_warm_cache_until_a_file_changes() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let src = root.join("src");
+        std::fs::create_dir_all(&src).unwrap();
+        let file = src.join("A.kt");
+        std::fs::write(&file, "import com.intellij.psi.PsiMethod\n").unwrap();
+
+        let first = detect_scoped_imports(root, [src.as_path()]);
+        assert_eq!(first.intellij, vec!["com/intellij/psi".to_string()]);
+        assert!(root.join(".knav/cache/scoped_imports.json").is_file());
+
+        // Unchanged stamps: the cached result is returned.
+        let second = detect_scoped_imports(root, [src.as_path()]);
+        assert_eq!(first, second);
+
+        // A changed file invalidates the manifest and is rescanned.
+        std::thread::sleep(std::time::Duration::from_millis(10));
+        std::fs::write(&file, "import org.hamcrest.Matcher\n").unwrap();
+        let third = detect_scoped_imports(root, [src.as_path()]);
+        assert!(third.hamcrest);
+        assert!(third.intellij.is_empty());
+    }
+
+    #[test]
     fn scoped_import_scan_stops_after_the_import_block() {
         let body = format!(
             "// license\npackage com.example\n\nimport com.intellij.psi.PsiMethod\n\nclass Huge {{\n{}\n}}\n",
@@ -5362,7 +5569,7 @@ mod tests {
         )
         .unwrap();
 
-        let scopes = detect_scoped_imports([src.as_path()]);
+        let scopes = detect_scoped_imports(&root, [src.as_path()]);
         assert_eq!(scopes.intellij, vec!["com/intellij/psi".to_string()]);
         assert_eq!(
             scopes.intellij_types,
@@ -5400,7 +5607,7 @@ mod tests {
         assert!(!names.iter().any(|n| n.contains("util")), "{names:?}");
 
         // No scoped imports: the JARs stay out of the binary index entirely.
-        let no_scopes = detect_scoped_imports([root.join("missing-src").as_path()]);
+        let no_scopes = detect_scoped_imports(&root, [root.join("missing-src").as_path()]);
         assert!(no_scopes.is_empty(), "{no_scopes:?}");
         let libs_none = resolve_cached_libraries_scoped_with_root(root, &[], root, &no_scopes);
         assert!(
@@ -5441,7 +5648,7 @@ mod tests {
         let src = root.join("src");
         std::fs::create_dir_all(&src).unwrap();
         std::fs::write(src.join("A.kt"), "import com.intellij.psi.PsiMethod\n").unwrap();
-        let scopes = detect_scoped_imports([src.as_path()]);
+        let scopes = detect_scoped_imports(&root, [src.as_path()]);
         let libs = resolve_cached_libraries_scoped_with_root(root, &[], root, &scopes);
         let intellij = libs
             .iter()
@@ -5499,7 +5706,7 @@ mod tests {
         )
         .unwrap();
 
-        let scopes = detect_scoped_imports([src.as_path()]);
+        let scopes = detect_scoped_imports(&root, [src.as_path()]);
         for pkg in ["lexer", "descriptors", "types"] {
             let expected = format!("org/jetbrains/kotlin/{pkg}");
             assert!(
