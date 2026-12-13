@@ -5,7 +5,10 @@ use knav_resolve::{
     complete_at, find_references_for_decl, plan_rename, resolve_at_with_mode, resolve_occurrence,
     resolve_occurrence_with_mode, ResolveMode, ResolvedTarget,
 };
-use knav_syntax::{IdentOccurrence, ImportDecl, OccKind, Symbol, TextSpan};
+use knav_syntax::{
+    DeclKind, IdentOccurrence, ImportDecl, OccKind, ParsedFileSummary, SourceLanguage, Symbol,
+    TextSpan,
+};
 use lsp_types::*;
 use rayon::prelude::*;
 use rustc_hash::{FxHashMap, FxHashSet};
@@ -422,6 +425,22 @@ pub struct BenchmarkReport {
     /// `None` when the measurement failed: never a fabricated `0.0`.
     #[serde(default)]
     pub rss_mb: Option<f64>,
+    /// Peak resident RSS of the cold index (the OS high-water mark, `getrusage(2)`
+    /// `ru_maxrss`, sampled BEFORE the cold index is dropped). The old harness discarded
+    /// the cold index and then sampled once, so the peak was never recorded (#493).
+    #[serde(default)]
+    pub cold_peak_rss_mb: Option<f64>,
+    /// The 3-point name for the warm resident measurement also reported as `rss_mb`
+    /// (kept for gate/back-compat).
+    #[serde(default)]
+    pub warm_rss_mb: Option<f64>,
+    /// Resident RSS after 200 identifier-mutating `didChange` edits: retired interner slots
+    /// and stale table postings accumulate here, which a single warm sample cannot see.
+    #[serde(default)]
+    pub post_churn_rss_mb: Option<f64>,
+    /// `post_churn_rss_mb - warm_rss_mb` (`None` when either sample is unavailable).
+    #[serde(default)]
+    pub rss_delta_mb: Option<f64>,
     pub resolution: ResolutionStats,
     /// Declared Maven coordinates and where each was satisfied (Gradle cache / mavenLocal).
     /// Reported only: it is never scored and never changes a bucket rate.
@@ -433,7 +452,25 @@ pub struct BenchmarkReport {
     pub hover: LatencySummary,
     pub workspace_symbol: LatencySummary,
     pub document_symbol: LatencySummary,
+    /// Kept under the old name for baseline compatibility: the body-edit summary
+    /// (`incremental_body_edit`, driven through `LspEngine::handle_did_change`).
     pub incremental_edit: LatencySummary,
+    /// Declaration-renaming `didChange` (decl + one use), which mutates `decls`/`occurrences`
+    /// and therefore the posting tables and the completion index (#493).
+    #[serde(default)]
+    pub incremental_decl_edit: LatencySummary,
+    /// `textDocument/semanticTokens/full`, fired on every keystroke by editors.
+    #[serde(default)]
+    pub semantic_tokens: LatencySummary,
+    #[serde(default)]
+    pub inlay_hint: LatencySummary,
+    #[serde(default)]
+    pub code_action: LatencySummary,
+    #[serde(default)]
+    pub signature_help: LatencySummary,
+    /// `prepareRename` + `rename` for one request (they are never timed apart).
+    #[serde(default)]
+    pub rename: LatencySummary,
     #[serde(default)]
     pub invariants: InvariantReport,
     #[serde(default)]
@@ -488,6 +525,25 @@ pub struct RegressionThresholds {
     pub min_completion_mrr: Option<f64>,
     #[serde(default)]
     pub min_invariant_rate: Option<f64>,
+    // v3 keystroke handlers + 3-point RSS (#493). All optional so old gate files stay valid.
+    #[serde(default)]
+    pub max_semantic_tokens_p95_ms: Option<f64>,
+    #[serde(default)]
+    pub max_inlay_hint_p95_ms: Option<f64>,
+    #[serde(default)]
+    pub max_code_action_p95_ms: Option<f64>,
+    #[serde(default)]
+    pub max_signature_help_p95_ms: Option<f64>,
+    #[serde(default)]
+    pub max_rename_p95_ms: Option<f64>,
+    #[serde(default)]
+    pub max_workspace_symbol_p95_ms: Option<f64>,
+    #[serde(default)]
+    pub max_document_symbol_p95_ms: Option<f64>,
+    #[serde(default)]
+    pub max_cold_peak_rss_mb: Option<f64>,
+    #[serde(default)]
+    pub max_post_churn_rss_mb: Option<f64>,
 }
 
 impl RegressionThresholds {
@@ -512,6 +568,15 @@ impl RegressionThresholds {
             && self.min_completion_top1_pct.is_none()
             && self.min_completion_mrr.is_none()
             && self.min_invariant_rate.is_none()
+            && self.max_semantic_tokens_p95_ms.is_none()
+            && self.max_inlay_hint_p95_ms.is_none()
+            && self.max_code_action_p95_ms.is_none()
+            && self.max_signature_help_p95_ms.is_none()
+            && self.max_rename_p95_ms.is_none()
+            && self.max_workspace_symbol_p95_ms.is_none()
+            && self.max_document_symbol_p95_ms.is_none()
+            && self.max_cold_peak_rss_mb.is_none()
+            && self.max_post_churn_rss_mb.is_none()
     }
 }
 
@@ -1282,6 +1347,237 @@ fn standalone_utf16_col(line: &str, utf8_col: u32) -> u32 {
 }
 
 // ---------------------------------------------------------------------------
+// Realistic `didChange` sampling (#493)
+// ---------------------------------------------------------------------------
+
+/// One range replacement against a buffer.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct BufferEdit {
+    span: TextSpan,
+    replacement: String,
+}
+
+/// Deterministic file sample stratified by size: `per_stratum` files from the smallest
+/// third, the middle third and the top decile.
+///
+/// `take(100)` used to sample whatever order the index happened to hold, which is
+/// dominated by tiny generated files and never exercises a large module. Strata make the
+/// edit phase representative and stay reproducible via the seeded shuffle.
+fn stratified_file_sample(sizes: &[(usize, u64)], per_stratum: usize, seed: u64) -> Vec<usize> {
+    if sizes.is_empty() || per_stratum == 0 {
+        return Vec::new();
+    }
+    let mut sorted = sizes.to_vec();
+    sorted.sort_by_key(|&(idx, len)| (len, idx));
+    let n = sorted.len();
+    let small_end = ((n as f64) / 3.0).ceil() as usize;
+    let median_end = (((n as f64) * 2.0) / 3.0).ceil() as usize;
+    let top_start = ((n as f64) * 0.9).floor() as usize;
+    let strata = [
+        (0usize, small_end.clamp(0, n)),
+        (small_end.min(n), median_end.clamp(0, n)),
+        (top_start.min(n), n),
+    ];
+    let mut out = Vec::new();
+    let mut seen = FxHashSet::default();
+    for (si, (start, end)) in strata.iter().enumerate() {
+        let pool: Vec<usize> = (*start..*end).collect();
+        if pool.is_empty() {
+            continue;
+        }
+        let mut rng = SplitMix64::new(
+            seed ^ (si as u64 + 1).wrapping_mul(0x9E37_79B9_7F4A_7C15),
+        );
+        for p in sample_indices(pool.len(), per_stratum.min(pool.len()), &mut rng) {
+            let idx = sorted[pool[p]].0;
+            if seen.insert(idx) {
+                out.push(idx);
+            }
+        }
+    }
+    out
+}
+
+/// Body edit: wrap an expression inside an existing function body. Declarations are
+/// unchanged but occurrences are not, so the file is genuinely re-parsed and the posting
+/// tables are genuinely rebuilt.
+fn prepare_body_edit(summary: &ParsedFileSummary) -> Option<BufferEdit> {
+    let fn_decls: FxHashSet<u32> = summary
+        .decls
+        .iter()
+        .enumerate()
+        .filter(|(_, d)| d.kind == DeclKind::Function)
+        .map(|(i, _)| i as u32)
+        .collect();
+    let occ = summary.occurrences.iter().find(|o| {
+        matches!(
+            o.kind,
+            OccKind::SimpleRef | OccKind::Call | OccKind::MemberCall | OccKind::MemberAccess
+        ) && o.enclosing_decl.is_some_and(|d| fn_decls.contains(&d))
+    })?;
+    let name = occ.name.as_str();
+    let replacement = match summary.language {
+        SourceLanguage::Kotlin => format!("run {{ {name} }}"),
+        SourceLanguage::Java => format!("java.util.Objects.requireNonNull({name})"),
+    };
+    Some(BufferEdit {
+        span: occ.span,
+        replacement,
+    })
+}
+
+/// Declaration edit: rename a declaration and one of its uses when the file has one. This
+/// changes `decls` and `occurrences`, so `remove_file_from_tables`/`insert_file_into_tables`,
+/// the completion index and the Android XML re-synthesis all run instead of the
+/// zero-mutation fast path.
+fn prepare_decl_edit(summary: &ParsedFileSummary) -> Option<Vec<BufferEdit>> {
+    let decl = summary.decls.iter().find(|d| {
+        d.name.len() >= 3
+            && d.name
+                .chars()
+                .next()
+                .is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
+            && d
+                .name
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || c == '_')
+    })?;
+    let new_name = format!("{}Renamed", decl.name);
+    let mut edits = vec![BufferEdit {
+        span: decl.name_span,
+        replacement: new_name.clone(),
+    }];
+    if let Some(use_occ) = summary.occurrences.iter().find(|o| {
+        o.kind != OccKind::DeclName
+            && o.span.start_byte != decl.name_span.start_byte
+            && o.name.as_str() == decl.name
+    }) {
+        edits.push(BufferEdit {
+            span: use_occ.span,
+            replacement: new_name,
+        });
+    }
+    // Descending byte order: applying the later range first keeps every earlier offset
+    // valid even though the replacement changes the buffer length (LSP applies the changes
+    // of one event in the order given).
+    edits.sort_by_key(|e| std::cmp::Reverse(e.span.start_byte));
+    Some(edits)
+}
+
+/// First `res/values/*.xml` file under `root` (bounded, deterministic walk). Used by the
+/// Android XML edit phase: the workspace index holds source files, not resource XML, so the
+/// path has to come from the filesystem.
+fn find_android_values_xml(root: &Path) -> Option<PathBuf> {
+    fn walk(dir: &Path, depth: usize) -> Option<PathBuf> {
+        if depth > 8 {
+            return None;
+        }
+        let mut subdirs = Vec::new();
+        for entry in std::fs::read_dir(dir).ok()?.flatten() {
+            let name = entry.file_name();
+            let name = name.to_string_lossy();
+            if name.starts_with('.') || name == "build" || name == "target" {
+                continue;
+            }
+            let path = entry.path();
+            if !path.is_dir() {
+                continue;
+            }
+            if name == "values"
+                && path
+                    .parent()
+                    .and_then(|p| p.file_name())
+                    .is_some_and(|n| n == "res")
+            {
+                let mut xmls: Vec<PathBuf> = std::fs::read_dir(&path)
+                    .ok()?
+                    .flatten()
+                    .map(|e| e.path())
+                    .filter(|p| p.extension().is_some_and(|e| e == "xml"))
+                    .collect();
+                xmls.sort();
+                if let Some(first) = xmls.into_iter().next() {
+                    return Some(first);
+                }
+            }
+            subdirs.push(path);
+        }
+        subdirs.sort();
+        subdirs.into_iter().find_map(|d| walk(&d, depth + 1))
+    }
+    walk(root, 0)
+}
+
+/// Same-length identifier for churn edit `i`: the length never changes, so the edited span
+/// stays valid across 200 successive edits without re-reading the summary.
+fn churn_name(i: usize, len: usize) -> String {
+    let mut s = format!("k{i}");
+    while s.len() < len {
+        s.push('0');
+    }
+    s.truncate(len.max(1));
+    s
+}
+
+/// UTF-16 LSP range for a byte-span, using an independent line lookup over `text`.
+fn span_to_utf16_range(text: &str, span: TextSpan) -> Range {
+    let pos = |line: u32, col: u32| {
+        Position::new(
+            line,
+            knav_lsp::utf16::nth_line(text, line)
+                .map(|l| knav_lsp::utf16::utf8_to_utf16_col(l, col))
+                .unwrap_or(col),
+        )
+    };
+    Range::new(
+        pos(span.start_line, span.start_col),
+        pos(span.end_line, span.end_col),
+    )
+}
+
+/// Apply one buffer edit through the real `didChange` handler and time just the handler.
+/// The buffer is restored with a full replacement afterwards, outside the timed region.
+fn time_did_change(
+    engine: &mut LspEngine,
+    uri: &Uri,
+    base_text: &str,
+    edits: &[BufferEdit],
+    version: &mut i32,
+    times: &mut Vec<f64>,
+) {
+    let changes: Vec<TextDocumentContentChangeEvent> = edits
+        .iter()
+        .map(|e| TextDocumentContentChangeEvent {
+            range: Some(span_to_utf16_range(base_text, e.span)),
+            range_length: None,
+            text: e.replacement.clone(),
+        })
+        .collect();
+    *version += 1;
+    let t = Instant::now();
+    engine.handle_did_change(DidChangeTextDocumentParams {
+        text_document: VersionedTextDocumentIdentifier {
+            uri: uri.clone(),
+            version: *version,
+        },
+        content_changes: changes,
+    });
+    times.push(t.elapsed().as_secs_f64() * 1000.0);
+    *version += 1;
+    engine.handle_did_change(DidChangeTextDocumentParams {
+        text_document: VersionedTextDocumentIdentifier {
+            uri: uri.clone(),
+            version: *version,
+        },
+        content_changes: vec![TextDocumentContentChangeEvent {
+            range: None,
+            range_length: None,
+            text: base_text.to_string(),
+        }],
+    });
+}
+
+// ---------------------------------------------------------------------------
 // Main benchmark
 // ---------------------------------------------------------------------------
 
@@ -1306,6 +1602,9 @@ pub fn run_benchmark(
         },
     )?;
     let cold_index_ms = t_cold.elapsed().as_secs_f64() * 1000.0;
+    // Sample the OS high-water mark BEFORE the cold index is dropped: `ru_maxrss` never
+    // shrinks, so this is the only point where the cold peak is still attributable.
+    let cold_peak_rss_mb = peak_rss_mb();
     drop(cold_idx);
 
     // 2. Warm index (loads from persistent `.knav/cache`)
@@ -1322,6 +1621,7 @@ pub fn run_benchmark(
 
     // Warm resident RSS: measured before any query or mutation phase.
     let rss_mb = current_rss_mb();
+    let warm_rss_mb = rss_mb;
 
     let resolution = compute_resolution_stats(&warm_idx, index_binaries);
     let artifact_resolution = warm_idx.project.artifact_resolution.clone();
@@ -1513,25 +1813,296 @@ pub fn run_benchmark(
         dsym_times.push(t.elapsed().as_secs_f64() * 1000.0);
     }
 
-    // Incremental single-file edit (`didChange` re-parse + index slot update). Mutating, so
-    // it runs after every read-only latency phase.
-    let mut edit_times = Vec::new();
-    let sample_edit_files: Vec<(PathBuf, String)> = engine
+    // Keystroke / cursor-move handlers (#493): editors fire semantic tokens, inlay hints and
+    // code actions while typing, and prepareRename+rename when a rename starts. They were
+    // completely untimed, so a latency regression there was invisible. Every sample goes
+    // through the public `LspEngine::handle_*` entry point, never an internal helper.
+    let handler_files: Vec<usize> = {
+        let mut seen = FxHashSet::default();
+        decl_points
+            .iter()
+            .filter(|(fi, _)| seen.insert(*fi))
+            .map(|(fi, _)| *fi)
+            .take(20)
+            .collect()
+    };
+    let mut handler_targets: Vec<(Uri, u32)> = Vec::new();
+    for fi in &handler_files {
+        let Some(f) = engine.index.files.get(*fi) else {
+            continue;
+        };
+        let Some(uri) = path_to_uri(&f.path) else {
+            continue;
+        };
+        // Counted outside the timed region: the handler itself must not pay for our setup.
+        let last_line = std::fs::read_to_string(&f.path)
+            .map(|t| t.lines().count().saturating_sub(1) as u32)
+            .unwrap_or(0);
+        handler_targets.push((uri, last_line));
+    }
+    let mut sem_times = Vec::new();
+    let mut inlay_times = Vec::new();
+    for (uri, last_line) in &handler_targets {
+        let t = Instant::now();
+        let _ = engine.handle_semantic_tokens_full(SemanticTokensParams {
+            text_document: TextDocumentIdentifier { uri: uri.clone() },
+            work_done_progress_params: Default::default(),
+            partial_result_params: Default::default(),
+        });
+        sem_times.push(t.elapsed().as_secs_f64() * 1000.0);
+        let t = Instant::now();
+        let _ = engine.handle_inlay_hints(InlayHintParams {
+            text_document: TextDocumentIdentifier { uri: uri.clone() },
+            range: Range::new(Position::new(0, 0), Position::new(*last_line, 0)),
+            work_done_progress_params: Default::default(),
+        });
+        inlay_times.push(t.elapsed().as_secs_f64() * 1000.0);
+    }
+
+    let mut ca_queries: Vec<(Uri, Range)> = Vec::new();
+    let mut rename_queries: Vec<(Uri, Position)> = Vec::new();
+    for (fi, di) in &decl_points {
+        let Some(f) = engine.index.files.get(*fi) else {
+            continue;
+        };
+        let Some(d) = f.summary.decls.get(*di) else {
+            continue;
+        };
+        let Some(uri) = path_to_uri(&f.path) else {
+            continue;
+        };
+        let range = span_range(&engine.index, f.id, d.name_span, &mut line_cache);
+        ca_queries.push((uri.clone(), range));
+        rename_queries.push((uri.clone(), range.start));
+        // Quick fixes (auto-import, unused import, safe delete) are offered at reference
+        // positions, not only at declaration names.
+        for occ in f.summary.occurrences.iter().take(8) {
+            let occ_range = span_range(&engine.index, f.id, occ.span, &mut line_cache);
+            ca_queries.push((uri.clone(), occ_range));
+        }
+    }
+
+    let mut ca_times = Vec::new();
+    // A modern editor (Zed/Neovim) advertises code-action literal support. Without it the
+    // handler drops every suggestion and the phase would measure an empty response.
+    engine.set_client_capabilities(ClientCapabilities {
+        text_document: Some(TextDocumentClientCapabilities {
+            code_action: Some(CodeActionClientCapabilities {
+                code_action_literal_support: Some(CodeActionLiteralSupport {
+                    code_action_kind: CodeActionKindLiteralSupport {
+                        value_set: vec![
+                            "quickfix".to_string(),
+                            "refactor".to_string(),
+                            "source.organizeImports".to_string(),
+                        ],
+                    },
+                }),
+                ..Default::default()
+            }),
+            ..Default::default()
+        }),
+        ..Default::default()
+    });
+    for (uri, range) in ca_queries.iter().take(400) {
+        if ca_times.len() >= 40 {
+            break;
+        }
+        let params = CodeActionParams {
+            text_document: TextDocumentIdentifier { uri: uri.clone() },
+            range: *range,
+            context: CodeActionContext {
+                diagnostics: vec![],
+                only: None,
+                trigger_kind: None,
+            },
+            work_done_progress_params: Default::default(),
+            partial_result_params: Default::default(),
+        };
+        // Probe untimed: an empty response is an early return, not a handler latency.
+        if engine
+            .handle_code_action(params.clone())
+            .map_or(true, |r| r.is_empty())
+        {
+            continue;
+        }
+        let t = Instant::now();
+        let _ = engine.handle_code_action(params);
+        ca_times.push(t.elapsed().as_secs_f64() * 1000.0);
+    }
+    engine.set_client_capabilities(ClientCapabilities::default());
+
+    let mut rename_times = Vec::new();
+    for (uri, pos) in rename_queries.iter().take(30) {
+        let tp = TextDocumentPositionParams {
+            text_document: TextDocumentIdentifier { uri: uri.clone() },
+            position: *pos,
+        };
+        if engine.handle_prepare_rename(tp.clone()).is_none() {
+            continue;
+        }
+        let t = Instant::now();
+        let _ = engine.handle_prepare_rename(tp.clone());
+        let _ = engine.handle_rename(RenameParams {
+            text_document_position: tp,
+            new_name: "knavBenchRenamed".to_string(),
+            work_done_progress_params: Default::default(),
+        });
+        rename_times.push(t.elapsed().as_secs_f64() * 1000.0);
+    }
+
+    let mut sig_queries: Vec<(Uri, Position)> = Vec::new();
+    for (fi, _) in &decl_points {
+        let Some(f) = engine.index.files.get(*fi) else {
+            continue;
+        };
+        let Some(uri) = path_to_uri(&f.path) else {
+            continue;
+        };
+        let text = std::fs::read_to_string(&f.path).ok();
+        for occ in f
+            .summary
+            .occurrences
+            .iter()
+            .filter(|o| o.kind == OccKind::Call)
+            .take(2)
+        {
+            // The cursor has to sit inside the argument list: right after the `(` that
+            // follows the callee, not on the callee itself.
+            let (mut line, mut col) = (occ.span.end_line, occ.span.end_col);
+            if let Some(t) = &text {
+                if let Some(rel) = t
+                    .get(occ.span.end_byte as usize..)
+                    .and_then(|rest| rest.find('('))
+                {
+                    let (l, c) = byte_to_line_col(t, occ.span.end_byte as usize + rel + 1);
+                    line = l;
+                    col = c;
+                }
+            }
+            sig_queries.push((
+                uri.clone(),
+                lsp_position(&engine.index, f.id, line, col, &mut line_cache),
+            ));
+        }
+    }
+    let mut sig_times = Vec::new();
+    for (uri, pos) in sig_queries.iter().take(30) {
+        let params = SignatureHelpParams {
+            text_document_position_params: TextDocumentPositionParams {
+                text_document: TextDocumentIdentifier { uri: uri.clone() },
+                position: *pos,
+            },
+            work_done_progress_params: Default::default(),
+            context: None,
+        };
+        if engine.handle_signature_help(params.clone()).is_none() {
+            continue;
+        }
+        let t = Instant::now();
+        let _ = engine.handle_signature_help(params);
+        sig_times.push(t.elapsed().as_secs_f64() * 1000.0);
+    }
+
+    // Incremental edits through the real `didChange` handler. Mutating, so they run after
+    // every read-only latency phase. Files are stratified by size instead of `take(100)`:
+    // the index order is dominated by tiny generated files (#493).
+    let mut edit_version = 0i32;
+    let edit_candidates: Vec<(usize, u64)> = engine
         .index
         .files
         .iter()
-        .take(100)
+        .filter(|f| {
+            matches!(
+                f.summary.language,
+                SourceLanguage::Kotlin | SourceLanguage::Java
+            ) && !f.is_external
+        })
         .filter_map(|f| {
-            let content = std::fs::read_to_string(&f.path).ok()?;
-            Some((f.path.clone(), content))
+            std::fs::metadata(&f.path).ok().map(|m| (f.id.0 as usize, m.len()))
         })
         .collect();
-    for (p, content) in sample_edit_files {
-        let edited = format!("{content}\n// benchmark edit\n");
-        let t = Instant::now();
-        let _ = engine.index.update_file(&p, &edited);
-        edit_times.push(t.elapsed().as_secs_f64() * 1000.0);
-        let _ = engine.index.update_file(&p, &content);
+    let edit_files = stratified_file_sample(&edit_candidates, 4, seed ^ 0xED17);
+
+    let mut body_edit_times = Vec::new();
+    let mut decl_edit_times = Vec::new();
+    for fi in &edit_files {
+        let Some(f) = engine.index.files.get(*fi) else {
+            continue;
+        };
+        let Some(uri) = path_to_uri(&f.path) else {
+            continue;
+        };
+        let Some(content) = std::fs::read_to_string(&f.path).ok() else {
+            continue;
+        };
+        let body = prepare_body_edit(&f.summary);
+        let decl = prepare_decl_edit(&f.summary);
+        if let Some(edit) = body {
+            time_did_change(
+                &mut engine,
+                &uri,
+                &content,
+                &[edit],
+                &mut edit_version,
+                &mut body_edit_times,
+            );
+        }
+        if let Some(edits) = decl {
+            time_did_change(
+                &mut engine,
+                &uri,
+                &content,
+                &edits,
+                &mut edit_version,
+                &mut decl_edit_times,
+            );
+        }
+    }
+
+    // Android XML resource edit (only when the workspace has `res/` files): a
+    // `didChange` on `res/values/*.xml` re-synthesises the Android resource index, which
+    // the source-only edit loop never exercised.
+    if let Some((path, content)) = find_android_values_xml(root).and_then(|p| {
+        let text = std::fs::read_to_string(&p).ok()?;
+        text.contains("</resources>").then_some((p, text))
+    }) {
+        if let Some(uri) = path_to_uri(&path) {
+            if let Some(insert_at) = content.rfind("</resources>") {
+                let before = &content[..insert_at];
+                let line = before.matches('\n').count() as u32;
+                let col = before
+                    .rsplit('\n')
+                    .next()
+                    .map(|l| l.encode_utf16().count() as u32)
+                    .unwrap_or(0);
+                edit_version += 1;
+                let t = Instant::now();
+                engine.handle_did_change(DidChangeTextDocumentParams {
+                    text_document: VersionedTextDocumentIdentifier {
+                        uri: uri.clone(),
+                        version: edit_version,
+                    },
+                    content_changes: vec![TextDocumentContentChangeEvent {
+                        range: Some(Range::new(Position::new(line, col), Position::new(line, col))),
+                        range_length: None,
+                        text: "<string name=\"knav_bench_edit\">x</string>\n".to_string(),
+                    }],
+                });
+                decl_edit_times.push(t.elapsed().as_secs_f64() * 1000.0);
+                edit_version += 1;
+                engine.handle_did_change(DidChangeTextDocumentParams {
+                    text_document: VersionedTextDocumentIdentifier {
+                        uri,
+                        version: edit_version,
+                    },
+                    content_changes: vec![TextDocumentContentChangeEvent {
+                        range: None,
+                        range_length: None,
+                        text: content,
+                    }],
+                });
+            }
+        }
     }
 
     // ---- completion: every eligible occurrence counts, resolved or not ----
@@ -1693,6 +2264,54 @@ pub fn run_benchmark(
         inv
     };
 
+    // Post-churn RSS (#493): 200 identifier-mutating edits on one file. Every rename interns
+    // a fresh symbol and retires the old posting, so the live set after the churn is what a
+    // long editing session actually reaches; a single warm sample cannot see it.
+    let mut churn_version = edit_version;
+    let churn_target = edit_files.iter().copied().find_map(|fi| {
+        let f = engine.index.files.get(fi)?;
+        let d = f.summary.decls.iter().find(|d| {
+            d.name.len() >= 4
+                && d.name
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || c == '_')
+        })?;
+        let uri = path_to_uri(&f.path)?;
+        let content = std::fs::read_to_string(&f.path).ok()?;
+        Some((uri, content, d.name_span, d.name.len()))
+    });
+    if let Some((uri, content, span, len)) = churn_target {
+        // `churn_name` keeps the length constant, so the span stays valid across all edits.
+        for i in 0..200 {
+            churn_version += 1;
+            engine.handle_did_change(DidChangeTextDocumentParams {
+                text_document: VersionedTextDocumentIdentifier {
+                    uri: uri.clone(),
+                    version: churn_version,
+                },
+                content_changes: vec![TextDocumentContentChangeEvent {
+                    range: Some(span_to_utf16_range(&content, span)),
+                    range_length: None,
+                    text: churn_name(i, len),
+                }],
+            });
+        }
+        churn_version += 1;
+        engine.handle_did_change(DidChangeTextDocumentParams {
+            text_document: VersionedTextDocumentIdentifier {
+                uri,
+                version: churn_version,
+            },
+            content_changes: vec![TextDocumentContentChangeEvent {
+                range: None,
+                range_length: None,
+                text: content,
+            }],
+        });
+    }
+    let post_churn_rss_mb = current_rss_mb();
+    let rss_delta_mb = rss_delta(warm_rss_mb, post_churn_rss_mb);
+
     Ok(BenchmarkReport {
         root: root.display().to_string(),
         modules: stats.module_count,
@@ -1703,6 +2322,10 @@ pub fn run_benchmark(
         cold_index_ms: round2(cold_index_ms),
         warm_index_ms: round2(warm_index_ms),
         rss_mb: rss_mb.map(round2),
+        cold_peak_rss_mb: cold_peak_rss_mb.map(round2),
+        warm_rss_mb: warm_rss_mb.map(round2),
+        post_churn_rss_mb: post_churn_rss_mb.map(round2),
+        rss_delta_mb,
         resolution,
         artifact_resolution,
         completion,
@@ -1711,7 +2334,13 @@ pub fn run_benchmark(
         hover: summarize_latencies(&mut hover_times),
         workspace_symbol: summarize_latencies(&mut wsym_times),
         document_symbol: summarize_latencies(&mut dsym_times),
-        incremental_edit: summarize_latencies(&mut edit_times),
+        incremental_edit: summarize_latencies(&mut body_edit_times),
+        incremental_decl_edit: summarize_latencies(&mut decl_edit_times),
+        semantic_tokens: summarize_latencies(&mut sem_times),
+        inlay_hint: summarize_latencies(&mut inlay_times),
+        code_action: summarize_latencies(&mut ca_times),
+        signature_help: summarize_latencies(&mut sig_times),
+        rename: summarize_latencies(&mut rename_times),
         invariants,
         seed,
         sample_fingerprint: sample_fp,
@@ -2210,6 +2839,28 @@ pub fn check_regression_gate(report: &BenchmarkReport, gate: &RegressionThreshol
         )),
         _ => {}
     }
+    // 3-point RSS (#493): the cold-index peak and the post-churn live set each get their
+    // own ceiling, and both fail closed when the measurement is missing.
+    for (name, value, limit) in [
+        (
+            "cold_peak_rss_mb",
+            report.cold_peak_rss_mb,
+            gate.max_cold_peak_rss_mb,
+        ),
+        (
+            "post_churn_rss_mb",
+            report.post_churn_rss_mb,
+            gate.max_post_churn_rss_mb,
+        ),
+    ] {
+        match (value, limit) {
+            (Some(v), Some(l)) if v > l => failures.push(format!("{name} {v:.2} > max {l:.2}")),
+            (None, Some(l)) => failures.push(format!(
+                "{name} unavailable (RSS measurement failed) > max {l:.2}"
+            )),
+            _ => {}
+        }
+    }
     let mut max = |name: &str, value: f64, limit: Option<f64>| {
         if let Some(l) = limit {
             if value > l {
@@ -2239,6 +2890,37 @@ pub fn check_regression_gate(report: &BenchmarkReport, gate: &RegressionThreshol
         "completion p95",
         report.completion.latency.p95_ms,
         gate.max_completion_p95_ms,
+    );
+    max(
+        "semantic_tokens p95",
+        report.semantic_tokens.p95_ms,
+        gate.max_semantic_tokens_p95_ms,
+    );
+    max(
+        "inlay_hint p95",
+        report.inlay_hint.p95_ms,
+        gate.max_inlay_hint_p95_ms,
+    );
+    max(
+        "code_action p95",
+        report.code_action.p95_ms,
+        gate.max_code_action_p95_ms,
+    );
+    max(
+        "signature_help p95",
+        report.signature_help.p95_ms,
+        gate.max_signature_help_p95_ms,
+    );
+    max("rename p95", report.rename.p95_ms, gate.max_rename_p95_ms);
+    max(
+        "workspace_symbol p95",
+        report.workspace_symbol.p95_ms,
+        gate.max_workspace_symbol_p95_ms,
+    );
+    max(
+        "document_symbol p95",
+        report.document_symbol.p95_ms,
+        gate.max_document_symbol_p95_ms,
     );
 
     let mut min = |name: &str, value: f64, limit: Option<f64>| {
@@ -2492,6 +3174,36 @@ const PERF_LATENCY_FLOOR_MS: f64 = 1.0;
 const PERF_RSS_FACTOR: f64 = 1.5;
 const PERF_P50_FACTOR: f64 = 2.0;
 const PERF_P95_FACTOR: f64 = 1.5;
+/// Re-record tolerances (#493): the ratchet may tolerate machine noise, but `--update`
+/// must not silently record a slowdown the ratchet would have flagged. A +49% p95 (still
+/// under the 1.5x ratchet factor) used to be written into the baseline unchallenged.
+const PERF_P95_FACTOR_RECORD: f64 = 1.15;
+const PERF_RSS_FACTOR_RECORD: f64 = 1.15;
+
+/// The tolerance set used by one comparison. `RATCHET` keeps the machine-noise factors;
+/// `RECORD` is stricter so re-recording a baseline cannot launder a regression.
+#[derive(Debug, Clone, Copy)]
+struct PerfFactors {
+    index: f64,
+    rss: f64,
+    p50: f64,
+    p95: f64,
+}
+
+impl PerfFactors {
+    const RATCHET: Self = Self {
+        index: PERF_INDEX_FACTOR,
+        rss: PERF_RSS_FACTOR,
+        p50: PERF_P50_FACTOR,
+        p95: PERF_P95_FACTOR,
+    };
+    const RECORD: Self = Self {
+        index: PERF_INDEX_FACTOR,
+        rss: PERF_RSS_FACTOR_RECORD,
+        p50: PERF_P50_FACTOR,
+        p95: PERF_P95_FACTOR_RECORD,
+    };
+}
 
 fn perf_cmp(
     failures: &mut Vec<String>,
@@ -2515,36 +3227,69 @@ fn perf_cmp(
 }
 
 /// RSS is never compared as `0.0`: an unavailable measurement is a failure, not a pass.
-fn perf_cmp_rss(failures: &mut Vec<String>, current: Option<f64>, baseline: Option<f64>) {
+fn perf_cmp_rss(
+    failures: &mut Vec<String>,
+    name: &str,
+    current: Option<f64>,
+    baseline: Option<f64>,
+    factor: f64,
+) {
     let Some(c) = current else {
-        failures.push(
-            "rss_mb unavailable (RSS measurement failed): cannot verify memory regression"
-                .to_string(),
-        );
+        failures.push(format!(
+            "{name} unavailable (RSS measurement failed): cannot verify memory regression"
+        ));
         return;
     };
     match baseline {
         Some(b) if b > 0.0 => {
-            if c > b * PERF_RSS_FACTOR {
-                failures.push(format!(
-                    "rss_mb {c:.3} > baseline {b:.3} x{PERF_RSS_FACTOR}"
-                ));
+            if c > b * factor {
+                failures.push(format!("{name} {c:.3} > baseline {b:.3} x{factor}"));
             }
         }
-        _ => failures
-            .push("rss_mb baseline unavailable (missing or 0): re-record with --update".to_string()),
+        _ => failures.push(format!(
+            "{name} baseline unavailable (missing or 0): re-record with --update"
+        )),
     }
+}
+
+/// Memory points added after the first baselines (#493): skipped when the baseline has no
+/// measurement (an old baseline cannot be blamed for a metric it never recorded), but
+/// still fail closed when the baseline HAS one and the current run cannot measure it.
+fn perf_cmp_optional_rss(
+    failures: &mut Vec<String>,
+    name: &str,
+    current: Option<f64>,
+    baseline: Option<f64>,
+    factor: f64,
+) {
+    if baseline.is_none() {
+        return;
+    }
+    perf_cmp_rss(failures, name, current, baseline, factor);
 }
 
 /// Opt-in performance ratchet: index time, memory and p50/p95/max of every query class.
 pub fn compare_perf(current: &BenchmarkReport, baseline: &BenchmarkReport) -> Vec<String> {
+    compare_perf_with(current, baseline, PerfFactors::RATCHET)
+}
+
+/// The stricter re-record comparison used by [`update_baseline`]'s monotone guard (#493).
+pub fn compare_perf_record(current: &BenchmarkReport, baseline: &BenchmarkReport) -> Vec<String> {
+    compare_perf_with(current, baseline, PerfFactors::RECORD)
+}
+
+fn compare_perf_with(
+    current: &BenchmarkReport,
+    baseline: &BenchmarkReport,
+    factors: PerfFactors,
+) -> Vec<String> {
     let mut failures = Vec::new();
     perf_cmp(
         &mut failures,
         "cold_index_ms",
         current.cold_index_ms,
         baseline.cold_index_ms,
-        PERF_INDEX_FACTOR,
+        factors.index,
         PERF_INDEX_FLOOR_MS,
     );
     perf_cmp(
@@ -2552,12 +3297,26 @@ pub fn compare_perf(current: &BenchmarkReport, baseline: &BenchmarkReport) -> Ve
         "warm_index_ms",
         current.warm_index_ms,
         baseline.warm_index_ms,
-        PERF_INDEX_FACTOR,
+        factors.index,
         PERF_INDEX_FLOOR_MS,
     );
-    perf_cmp_rss(&mut failures, current.rss_mb, baseline.rss_mb);
+    perf_cmp_rss(&mut failures, "rss_mb", current.rss_mb, baseline.rss_mb, factors.rss);
+    perf_cmp_optional_rss(
+        &mut failures,
+        "cold_peak_rss_mb",
+        current.cold_peak_rss_mb,
+        baseline.cold_peak_rss_mb,
+        factors.rss,
+    );
+    perf_cmp_optional_rss(
+        &mut failures,
+        "post_churn_rss_mb",
+        current.post_churn_rss_mb,
+        baseline.post_churn_rss_mb,
+        factors.rss,
+    );
 
-    let classes: [(&str, &LatencySummary, &LatencySummary); 7] = [
+    let classes: [(&str, &LatencySummary, &LatencySummary); 13] = [
         ("definition", &current.definition, &baseline.definition),
         ("references", &current.references, &baseline.references),
         ("hover", &current.hover, &baseline.hover),
@@ -2577,6 +3336,24 @@ pub fn compare_perf(current: &BenchmarkReport, baseline: &BenchmarkReport) -> Ve
             &baseline.incremental_edit,
         ),
         (
+            "incremental_decl_edit",
+            &current.incremental_decl_edit,
+            &baseline.incremental_decl_edit,
+        ),
+        (
+            "semantic_tokens",
+            &current.semantic_tokens,
+            &baseline.semantic_tokens,
+        ),
+        ("inlay_hint", &current.inlay_hint, &baseline.inlay_hint),
+        ("code_action", &current.code_action, &baseline.code_action),
+        (
+            "signature_help",
+            &current.signature_help,
+            &baseline.signature_help,
+        ),
+        ("rename", &current.rename, &baseline.rename),
+        (
             "completion",
             &current.completion.latency,
             &baseline.completion.latency,
@@ -2588,7 +3365,7 @@ pub fn compare_perf(current: &BenchmarkReport, baseline: &BenchmarkReport) -> Ve
             &format!("{name} p50"),
             cur.p50_ms,
             base.p50_ms,
-            PERF_P50_FACTOR,
+            factors.p50,
             PERF_LATENCY_FLOOR_MS,
         );
         perf_cmp(
@@ -2596,7 +3373,7 @@ pub fn compare_perf(current: &BenchmarkReport, baseline: &BenchmarkReport) -> Ve
             &format!("{name} p95"),
             cur.p95_ms,
             base.p95_ms,
-            PERF_P95_FACTOR,
+            factors.p95,
             PERF_LATENCY_FLOOR_MS,
         );
         // `max` is a single worst-case query and is dominated by cold file reads: it is
@@ -2855,8 +3632,10 @@ pub fn update_baseline(
         }
         // Performance is part of the baseline too: a slower index or query must not be
         // recorded silently. Missing perf data in an old baseline is what this re-record
-        // fixes, so only real regressions count.
-        let mut perf = compare_perf(report, &base.report);
+        // fixes, so only real regressions count. The strict RECORD tolerances (#493) make
+        // the monotone guard tighter than the ratchet: `--update` cannot launder a +49%
+        // p95 slowdown that the 1.5x ratchet would have tolerated but a reader would not.
+        let mut perf = compare_perf_record(report, &base.report);
         perf.retain(|f| !f.contains("baseline unavailable"));
         if (!regressions.is_empty() || !perf.is_empty()) && !force {
             let all: Vec<String> = regressions.into_iter().chain(perf).collect();
@@ -3081,9 +3860,48 @@ fn kb_to_mb(kb: f64) -> Option<f64> {
     positive_to_mb(kb, 1024.0)
 }
 
-#[cfg(any(target_os = "macos", test))]
 fn bytes_to_mb(bytes: f64) -> Option<f64> {
     positive_to_mb(bytes, 1024.0 * 1024.0)
+}
+
+/// `ru_maxrss` unit: bytes on macOS/BSD, kibibytes on Linux. A wrong unit is a silent
+/// 1024x memory report, so it is a named constant with a unit test, not an inline guess.
+#[cfg(target_os = "macos")]
+const MAXRSS_IS_BYTES: bool = true;
+#[cfg(not(target_os = "macos"))]
+const MAXRSS_IS_BYTES: bool = false;
+
+fn maxrss_to_mb(maxrss: f64, is_bytes: bool) -> Option<f64> {
+    if is_bytes {
+        bytes_to_mb(maxrss)
+    } else {
+        kb_to_mb(maxrss)
+    }
+}
+
+/// Peak resident set size in MB: the OS high-water mark for this process.
+///
+/// Unlike [`current_rss_mb`] this never shrinks, so sampling it before the cold index is
+/// dropped preserves the cold-index peak (#493).
+pub fn peak_rss_mb() -> Option<f64> {
+    use std::mem::MaybeUninit;
+    let mut usage = MaybeUninit::<libc::rusage>::uninit();
+    // SAFETY: `getrusage` only writes into the provided `rusage`; the pointer is valid and
+    // properly aligned, and `assume_init` runs only after a successful return.
+    let rc = unsafe { libc::getrusage(libc::RUSAGE_SELF, usage.as_mut_ptr()) };
+    if rc != 0 {
+        return None;
+    }
+    let usage = unsafe { usage.assume_init() };
+    maxrss_to_mb(usage.ru_maxrss as f64, MAXRSS_IS_BYTES)
+}
+
+/// Signed RSS growth between the warm and post-churn samples. `None` when either point is
+/// unavailable; a negative delta (the allocator returned memory) is a real measurement and
+/// is kept, not clamped to zero.
+fn rss_delta(warm: Option<f64>, post_churn: Option<f64>) -> Option<f64> {
+    let (w, p) = (warm?, post_churn?);
+    (w.is_finite() && p.is_finite()).then(|| round2(p - w))
 }
 
 #[cfg(any(target_os = "linux", test))]
@@ -4101,6 +4919,10 @@ mod tests {
             cold_index_ms: 1.0,
             warm_index_ms: 1.0,
             rss_mb: Some(1.0),
+            cold_peak_rss_mb: Some(1.5),
+            warm_rss_mb: Some(1.0),
+            post_churn_rss_mb: Some(1.2),
+            rss_delta_mb: Some(0.2),
             resolution,
             artifact_resolution: knav_project::sdk::ArtifactResolution {
                 declared: 2,
@@ -4131,6 +4953,12 @@ mod tests {
             workspace_symbol: LatencySummary::default(),
             document_symbol: LatencySummary::default(),
             incremental_edit: LatencySummary::default(),
+            incremental_decl_edit: LatencySummary::default(),
+            semantic_tokens: LatencySummary::default(),
+            inlay_hint: LatencySummary::default(),
+            code_action: LatencySummary::default(),
+            signature_help: LatencySummary::default(),
+            rename: LatencySummary::default(),
             invariants: InvariantReport {
                 invariants: vec![InvariantStat {
                     id: "I1".into(),
@@ -4687,6 +5515,331 @@ mod tests {
             decl_names(&with_scripts, &decls),
             decl_names(&without, &sample_decls(&without, &without_order, 10_000, 7)),
             "admitting build scripts must not change the declaration sample"
+        );
+    }
+
+    // -----------------------------------------------------------------------
+    // #493: realistic didChange, keystroke handler latencies, 3-point RSS
+    // -----------------------------------------------------------------------
+
+    #[test]
+    fn stratified_file_sample_covers_all_three_strata_deterministically() {
+        // 100 files with strictly increasing sizes: index i has length (i + 1) * 10.
+        let sizes: Vec<(usize, u64)> = (0..100).map(|i| (i, (i as u64 + 1) * 10)).collect();
+        let picked = stratified_file_sample(&sizes, 3, 7);
+        assert_eq!(picked, stratified_file_sample(&sizes, 3, 7));
+        assert_eq!(picked.len(), 9, "3 per stratum: {picked:?}");
+        let unique: std::collections::BTreeSet<_> = picked.iter().collect();
+        assert_eq!(unique.len(), picked.len(), "duplicates: {picked:?}");
+        assert!(picked.iter().any(|&i| i < 34), "no small file: {picked:?}");
+        assert!(
+            picked.iter().any(|&i| (34..67).contains(&i)),
+            "no median file: {picked:?}"
+        );
+        assert!(picked.iter().any(|&i| i >= 90), "no top-decile file: {picked:?}");
+        // Seeded: a different seed picks a different sample (the pools are larger than k).
+        assert_ne!(picked, stratified_file_sample(&sizes, 3, 8));
+        // Ordering of the input must not matter: only (index, size) pairs do.
+        let mut shuffled = sizes.clone();
+        shuffled.reverse();
+        assert_eq!(picked, stratified_file_sample(&shuffled, 3, 7));
+        // Degenerate inputs never panic and never duplicate.
+        assert!(stratified_file_sample(&[], 3, 1).is_empty());
+        assert!(stratified_file_sample(&sizes, 0, 1).is_empty());
+        assert_eq!(stratified_file_sample(&sizes[..1], 3, 1), vec![0]);
+        let two = stratified_file_sample(&sizes[..2], 3, 1);
+        assert_eq!(two, vec![0, 1]);
+    }
+
+    #[test]
+    fn rss_delta_keeps_sign_and_rejects_missing_points() {
+        assert_eq!(rss_delta(Some(10.0), Some(12.5)), Some(2.5));
+        // A shrink is a real measurement, not zero.
+        assert_eq!(rss_delta(Some(12.5), Some(10.0)), Some(-2.5));
+        assert_eq!(rss_delta(Some(10.0), None), None);
+        assert_eq!(rss_delta(None, Some(10.0)), None);
+        assert_eq!(rss_delta(Some(f64::NAN), Some(1.0)), None);
+        assert_eq!(rss_delta(Some(1.0), Some(f64::INFINITY)), None);
+    }
+
+    #[test]
+    fn maxrss_uses_bytes_on_macos_and_kib_on_linux() {
+        // The unit differs per platform and a wrong unit is a silent 1024x memory report.
+        assert_eq!(maxrss_to_mb(2.0 * 1024.0 * 1024.0, true), Some(2.0));
+        assert_eq!(maxrss_to_mb(2048.0, false), Some(2.0));
+        assert_eq!(maxrss_to_mb(0.0, true), None);
+        assert_eq!(maxrss_to_mb(0.0, false), None);
+        assert_eq!(
+            MAXRSS_IS_BYTES,
+            cfg!(target_os = "macos"),
+            "ru_maxrss is bytes on macOS/BSD and KiB on Linux"
+        );
+    }
+
+    #[test]
+    fn peak_rss_is_measurable_and_at_least_the_current_rss() {
+        // The high-water mark can never be below the live set at the same instant.
+        let peak = peak_rss_mb();
+        let current = current_rss_mb();
+        if let (Some(p), Some(c)) = (peak, current) {
+            assert!(p >= c - 0.5, "peak {p} < current {c}");
+        }
+        // Not asserting Some: a sandbox may forbid getrusage. It must never fabricate 0.
+        assert!(peak.map_or(true, |p| p > 0.0));
+    }
+
+    #[test]
+    fn churn_name_keeps_length_and_stays_an_identifier() {
+        for len in 1..=8 {
+            for i in [0usize, 7, 199] {
+                let n = churn_name(i, len);
+                assert_eq!(n.len(), len.max(1), "len {len} i {i}: {n}");
+                assert!(n.chars().next().unwrap().is_ascii_alphabetic(), "{n}");
+                assert!(n.chars().all(|c| c.is_ascii_alphanumeric() || c == '_'));
+            }
+            // Same length means the edited span stays valid across successive edits.
+            assert_eq!(churn_name(1, len).len(), churn_name(2, len).len());
+        }
+    }
+
+    #[test]
+    fn body_edit_keeps_decls_and_changes_occurrences() {
+        let src = "package p\n\nfun greet(name: String): String {\n    return name.trim()\n}\n";
+        let summary = knav_syntax::parse_file(Path::new("Greet.kt"), src).unwrap();
+        let decls_before = summary.decls.len();
+        let edit = prepare_body_edit(&summary).expect("a body occurrence");
+        assert!(matches!(
+            summary.language,
+            SourceLanguage::Kotlin | SourceLanguage::Java
+        ));
+        let mut edited = src.to_string();
+        edited.replace_range(
+            edit.span.start_byte as usize..edit.span.end_byte as usize,
+            &edit.replacement,
+        );
+        let reparsed = knav_syntax::parse_file(Path::new("Greet.kt"), &edited).unwrap();
+        assert_eq!(reparsed.decls.len(), decls_before, "decls must stay stable");
+        assert_ne!(
+            reparsed.occurrences.len(),
+            summary.occurrences.len(),
+            "the body edit must change occurrences, or the posting fast path hides it"
+        );
+    }
+
+    #[test]
+    fn decl_edit_renames_the_declaration_and_a_use_in_descending_order() {
+        let src = "package p\n\nfun helper(): Int = 1\n\nfun caller(): Int = helper()\n";
+        let summary = knav_syntax::parse_file(Path::new("H.kt"), src).unwrap();
+        let edits = prepare_decl_edit(&summary).expect("a renameable decl + use");
+        assert_eq!(edits.len(), 2);
+        // Descending byte order keeps earlier offsets valid while lengths change.
+        assert!(edits[0].span.start_byte > edits[1].span.start_byte);
+        assert!(edits
+            .iter()
+            .all(|e| e.replacement.ends_with("Renamed")));
+        let mut edited = src.to_string();
+        for e in &edits {
+            edited.replace_range(
+                e.span.start_byte as usize..e.span.end_byte as usize,
+                &e.replacement,
+            );
+        }
+        assert!(edited.contains("fun helperRenamed(): Int = 1"));
+        assert!(edited.contains("helperRenamed()"));
+        let reparsed = knav_syntax::parse_file(Path::new("H.kt"), &edited).unwrap();
+        // The rename mutated decls (a new name), which is exactly what forces the table
+        // rebuild the old EOF-comment edit never triggered.
+        assert!(reparsed.decls.iter().any(|d| d.name == "helperRenamed"));
+        assert!(!reparsed.decls.iter().any(|d| d.name == "helper"));
+
+        // No use in the file: the declaration rename alone still mutates the tables.
+        let lonely = knav_syntax::parse_file(
+            Path::new("L.kt"),
+            "package p\n\nfun lonely(): Int = 1\n",
+        )
+        .unwrap();
+        let edits = prepare_decl_edit(&lonely).expect("a renameable declaration");
+        assert_eq!(edits.len(), 1);
+        assert_eq!(edits[0].replacement, "lonelyRenamed");
+    }
+
+    #[test]
+    fn span_to_utf16_range_converts_multibyte_columns() {
+        let text = "val s = \"\u{1F600}\"\nval t = 1\n";
+        // Line 0: `val s = "<emoji>"` - the emoji is 4 UTF-8 bytes but 2 UTF-16 units.
+        let span = TextSpan {
+            start_byte: 9,
+            end_byte: 13,
+            start_line: 0,
+            start_col: 9,
+            end_line: 0,
+            end_col: 13,
+        };
+        let range = span_to_utf16_range(text, span);
+        assert_eq!(range.start, Position::new(0, 9));
+        assert_eq!(range.end, Position::new(0, 11));
+    }
+
+    #[test]
+    fn record_tolerances_are_tighter_than_the_ratchet() {
+        assert_eq!(PerfFactors::RATCHET.p95, PERF_P95_FACTOR);
+        assert_eq!(PerfFactors::RATCHET.rss, PERF_RSS_FACTOR);
+        assert_eq!(PerfFactors::RECORD.p95, PERF_P95_FACTOR_RECORD);
+        assert_eq!(PerfFactors::RECORD.rss, PERF_RSS_FACTOR_RECORD);
+        assert!(PERF_P95_FACTOR_RECORD < PERF_P95_FACTOR);
+        assert!(PERF_RSS_FACTOR_RECORD < PERF_RSS_FACTOR);
+        // Index and p50 keep the machine-noise tolerances in both modes.
+        assert_eq!(PerfFactors::RECORD.index, PerfFactors::RATCHET.index);
+        assert_eq!(PerfFactors::RECORD.p50, PerfFactors::RATCHET.p50);
+
+        let mut base = report_with(70.0, 50.0, 9);
+        base.definition = latency(1.0, 10.0, 20.0);
+        base.rss_mb = Some(100.0);
+        // +40% p95 and +40% RSS: tolerated by the ratchet, refused on re-record.
+        let mut worse = base.clone();
+        worse.definition = latency(1.0, 14.0, 20.0);
+        worse.rss_mb = Some(140.0);
+        assert!(
+            compare_perf(&worse, &base).is_empty(),
+            "the ratchet keeps the machine-noise factors: {:?}",
+            compare_perf(&worse, &base)
+        );
+        let record = compare_perf_record(&worse, &base);
+        assert!(record.iter().any(|m| m.contains("definition p95")), "{record:?}");
+        assert!(record.iter().any(|m| m.contains("rss_mb")), "{record:?}");
+        // +10% is accepted by both.
+        let mut slight = base.clone();
+        slight.definition = latency(1.0, 11.0, 20.0);
+        slight.rss_mb = Some(110.0);
+        assert!(compare_perf_record(&slight, &base).is_empty());
+    }
+
+    #[test]
+    fn update_refuses_to_record_a_large_p95_slowdown() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("baseline.json");
+        let mut r = report_with(70.0, 50.0, 9);
+        r.definition = latency(1.0, 10.0, 20.0);
+        update_baseline(&path, &r, false, false).unwrap();
+        // +49% p95: under the 1.5x ratchet factor, over the 1.15x record factor.
+        let mut slow = r.clone();
+        slow.definition = latency(1.0, 14.9, 20.0);
+        assert!(update_baseline(&path, &slow, false, false).is_err());
+        update_baseline(&path, &slow, true, false).unwrap();
+    }
+
+    #[test]
+    fn new_keystroke_and_rss_thresholds_are_wired_and_fail_closed() {
+        // `is_empty` must see every new field, or `load_gate` accepts a typo-only gate.
+        let mut gate = RegressionThresholds {
+            max_semantic_tokens_p95_ms: Some(1.0),
+            ..Default::default()
+        };
+        assert!(!gate.is_empty());
+        for name in [
+            "max_inlay_hint_p95_ms",
+            "max_code_action_p95_ms",
+            "max_signature_help_p95_ms",
+            "max_rename_p95_ms",
+            "max_workspace_symbol_p95_ms",
+            "max_document_symbol_p95_ms",
+            "max_cold_peak_rss_mb",
+            "max_post_churn_rss_mb",
+        ] {
+            let mut only = RegressionThresholds::default();
+            match name {
+                "max_inlay_hint_p95_ms" => only.max_inlay_hint_p95_ms = Some(1.0),
+                "max_code_action_p95_ms" => only.max_code_action_p95_ms = Some(1.0),
+                "max_signature_help_p95_ms" => only.max_signature_help_p95_ms = Some(1.0),
+                "max_rename_p95_ms" => only.max_rename_p95_ms = Some(1.0),
+                "max_workspace_symbol_p95_ms" => only.max_workspace_symbol_p95_ms = Some(1.0),
+                "max_document_symbol_p95_ms" => only.max_document_symbol_p95_ms = Some(1.0),
+                "max_cold_peak_rss_mb" => only.max_cold_peak_rss_mb = Some(1.0),
+                "max_post_churn_rss_mb" => only.max_post_churn_rss_mb = Some(1.0),
+                _ => unreachable!(),
+            }
+            assert!(!only.is_empty(), "{name} is not part of is_empty");
+        }
+
+        let mut r = report_with(70.0, 50.0, 9);
+        r.semantic_tokens = latency(1.0, 2.0, 3.0);
+        r.inlay_hint = latency(1.0, 2.0, 3.0);
+        r.code_action = latency(1.0, 2.0, 3.0);
+        r.signature_help = latency(1.0, 2.0, 3.0);
+        r.rename = latency(1.0, 2.0, 3.0);
+        r.workspace_symbol = latency(1.0, 2.0, 3.0);
+        r.document_symbol = latency(1.0, 2.0, 3.0);
+        r.cold_peak_rss_mb = Some(200.0);
+        r.post_churn_rss_mb = Some(150.0);
+        gate = RegressionThresholds {
+            max_semantic_tokens_p95_ms: Some(1.0),
+            max_inlay_hint_p95_ms: Some(1.0),
+            max_code_action_p95_ms: Some(1.0),
+            max_signature_help_p95_ms: Some(1.0),
+            max_rename_p95_ms: Some(1.0),
+            max_workspace_symbol_p95_ms: Some(1.0),
+            max_document_symbol_p95_ms: Some(1.0),
+            max_cold_peak_rss_mb: Some(100.0),
+            max_post_churn_rss_mb: Some(100.0),
+            ..Default::default()
+        };
+        let err = check_regression_gate(&r, &gate).unwrap_err().to_string();
+        for name in [
+            "semantic_tokens p95",
+            "inlay_hint p95",
+            "code_action p95",
+            "signature_help p95",
+            "rename p95",
+            "workspace_symbol p95",
+            "document_symbol p95",
+            "cold_peak_rss_mb",
+            "post_churn_rss_mb",
+        ] {
+            assert!(err.contains(name), "{name} not reported: {err}");
+        }
+        // Unavailable measurements fail closed against a configured ceiling.
+        r.cold_peak_rss_mb = None;
+        r.post_churn_rss_mb = None;
+        let err = check_regression_gate(&r, &gate).unwrap_err().to_string();
+        assert!(err.contains("cold_peak_rss_mb unavailable"), "{err}");
+        assert!(err.contains("post_churn_rss_mb unavailable"), "{err}");
+    }
+
+    #[test]
+    fn old_baseline_json_without_the_new_fields_still_loads() {
+        // A baseline recorded before #493 has no 3-point RSS and no handler latencies.
+        let r = report_with(70.0, 50.0, 9);
+        let mut raw = serde_json::to_value(&r).unwrap();
+        let obj = raw.as_object_mut().unwrap();
+        for key in [
+            "cold_peak_rss_mb",
+            "warm_rss_mb",
+            "post_churn_rss_mb",
+            "rss_delta_mb",
+            "incremental_decl_edit",
+            "semantic_tokens",
+            "inlay_hint",
+            "code_action",
+            "signature_help",
+            "rename",
+        ] {
+            obj.remove(key);
+        }
+        let old: BenchmarkReport = serde_json::from_value(raw).unwrap();
+        assert_eq!(old.cold_peak_rss_mb, None);
+        assert_eq!(old.post_churn_rss_mb, None);
+        assert_eq!(old.semantic_tokens.count, 0);
+        // Optional RSS points are skipped for an old baseline instead of failing the
+        // ratchet on a metric it never recorded, but a recorded one still fails closed.
+        assert!(compare_perf(&r, &old).is_empty());
+        let mut measured_but_missing_now = r.clone();
+        measured_but_missing_now.cold_peak_rss_mb = None;
+        let mut base = old.clone();
+        base.cold_peak_rss_mb = Some(1.5);
+        let failures = compare_perf(&measured_but_missing_now, &base);
+        assert!(
+            failures.iter().any(|f| f.contains("cold_peak_rss_mb unavailable")),
+            "{failures:?}"
         );
     }
 }
