@@ -2231,6 +2231,7 @@ pub fn main_loop(connection: &Connection, engine: &mut LspEngine) -> Result<()> 
     // message in between into a `ProtocolError` that killed the server (#466).
     let mut shutdown_received = false;
     let mut inbox: VecDeque<Message> = VecDeque::new();
+    let mut edits_since_reclaim: u32 = 0;
     loop {
         if inbox.is_empty() {
             match connection.receiver.recv() {
@@ -2242,6 +2243,21 @@ pub fn main_loop(connection: &Connection, engine: &mut LspEngine) -> Result<()> 
         // this only batches messages that are already queued.
         while let Ok(msg) = connection.receiver.try_recv() {
             inbox.push_back(msg);
+        }
+        // Quiescent point: no request is in flight, so the retired interner allocations left
+        // behind by document edits can be freed without racing a live handle (#490).
+        let edits = inbox
+            .iter()
+            .filter(|m| {
+                matches!(m, Message::Notification(n) if is_document_notification(&n.method))
+            })
+            .count() as u32;
+        if edits > 0 {
+            edits_since_reclaim += edits;
+            if edits_since_reclaim >= 256 {
+                edits_since_reclaim = 0;
+                knav_syntax::reclaim_retired_if_quiescent();
+            }
         }
         if matches!(
             process_inbox(connection, engine, &mut inbox, &mut shutdown_received)?,

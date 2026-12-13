@@ -26,8 +26,9 @@ use std::sync::{Mutex, OnceLock, RwLock};
 /// when it is re-parsed or removed. A slot index is recycled once the count reaches zero, but
 /// every handle also carries the slot generation it was created in. A stale handle therefore
 /// never observes the string of a later occupant: it resolves its own retired allocation,
-/// which is kept alive for the lifetime of the process. Ad-hoc interns that never enter an
-/// index are kept for the lifetime of the process as well.
+/// which stays alive until [`reclaim_retired_if_quiescent`] frees it (and for the lifetime
+/// of the process otherwise). Ad-hoc interns that never enter an index are kept for the
+/// lifetime of the process as well.
 #[derive(Clone, Copy)]
 pub struct Symbol(NonZeroU32);
 
@@ -80,8 +81,9 @@ impl<T> InternSlot<T> {
 
 /// Retired allocations indexed by `(slot id, generation)`. Handles are `Copy` and untracked,
 /// so an allocation can never be proven unreachable; retiring it keeps every stale handle
-/// valid while the map entry and slot index are reclaimed. Entries are intentionally never
-/// removed.
+/// valid while the map entry and slot index are reclaimed. Entries are removed only by
+/// [`reclaim_retired_if_quiescent`], which the caller may run when no transient handle can
+/// still reference them.
 static RETIRED_SYMBOLS: OnceLock<Mutex<HashMap<u64, usize>>> = OnceLock::new();
 static RETIRED_CHAINS: OnceLock<Mutex<HashMap<u64, usize>>> = OnceLock::new();
 
@@ -585,7 +587,7 @@ impl QualifierChain {
     }
 }
 
-fn intern_chain(chain: Vec<String>) -> QualifierChain {
+fn intern_chain(mut chain: Vec<String>) -> QualifierChain {
     if chain.is_empty() {
         return QualifierChain(None);
     }
@@ -608,6 +610,10 @@ fn intern_chain(chain: Vec<String>) -> QualifierChain {
         guard.refs.push(0);
         (guard.refs.len() - 1) as u32
     };
+    // The chain is immutable once built and the slot is read through a thin `AtomicPtr`,
+    // so a `Box<[String]>` fat pointer cannot be stored. Exact capacity is the equivalent
+    // memory win: `Vec` growth leaves up to 2x slack on short chains (#490).
+    chain.shrink_to_fit();
     let raw = Box::into_raw(Box::new(chain));
     let slot = alloc_chain_slot(id as usize);
     debug_assert!(slot.ptr.load(Ordering::Relaxed).is_null());
@@ -745,6 +751,65 @@ pub fn interned_chain_count_with_prefix(prefix: &str) -> usize {
         .keys()
         .filter(|c| c.first().is_some_and(|s| s.starts_with(prefix)))
         .count()
+}
+
+/// Number of retired (recycled) symbol allocations still kept for stale handles.
+#[doc(hidden)]
+pub fn retired_symbol_count() -> usize {
+    RETIRED_SYMBOLS
+        .get()
+        .map(|m| m.lock().unwrap_or_else(|e| e.into_inner()).len())
+        .unwrap_or(0)
+}
+
+/// Number of retired (recycled) qualifier-chain allocations still kept for stale handles.
+#[doc(hidden)]
+pub fn retired_chain_count() -> usize {
+    RETIRED_CHAINS
+        .get()
+        .map(|m| m.lock().unwrap_or_else(|e| e.into_inner()).len())
+        .unwrap_or(0)
+}
+
+/// Free the heap allocations of recycled symbol and qualifier-chain slots and return how
+/// many were freed. Returns `0` while a parse/deserialize is in flight.
+///
+/// # Caller contract
+///
+/// `Symbol`/`QualifierChain` handles are `Copy` and untracked, so a retired allocation can
+/// never be *proven* unreachable. Call this only at a quiescent point where
+/// - no [`InternGuard`] is held by any thread (`IN_FLIGHT == 0`), and
+/// - no transient handle that outlived its file's index entry is still held anywhere
+///   outside a retained `WorkspaceIndex` summary.
+///
+/// Handles owned by retained summaries are never affected: their slots have a non-zero
+/// file reference count and were never retired. A stale handle that is still held
+/// afterwards resolves to `""` (it never observes another occupant's string), and
+/// dereferencing one would be a use-after-free, which is exactly what the contract rules
+/// out. The LSP calls this between synchronous message-loop turns, never during a request.
+pub fn reclaim_retired_if_quiescent() -> usize {
+    if IN_FLIGHT.load(Ordering::Acquire) != 0 {
+        return 0;
+    }
+    let mut freed = 0;
+    if let Some(retired) = RETIRED_SYMBOLS.get() {
+        let mut retired = retired.lock().unwrap_or_else(|e| e.into_inner());
+        freed += retired.len();
+        for (_, ptr) in retired.drain() {
+            // SAFETY: the interner map key was dropped when the allocation was retired, and
+            // the caller guarantees no transient handle can still resolve this entry.
+            drop(unsafe { Box::from_raw(ptr as *mut String) });
+        }
+    }
+    if let Some(retired) = RETIRED_CHAINS.get() {
+        let mut retired = retired.lock().unwrap_or_else(|e| e.into_inner());
+        freed += retired.len();
+        for (_, ptr) in retired.drain() {
+            // SAFETY: see `RETIRED_SYMBOLS` above.
+            drop(unsafe { Box::from_raw(ptr as *mut Vec<String>) });
+        }
+    }
+    freed
 }
 
 // ---------------------------------------------------------------------------
