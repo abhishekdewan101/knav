@@ -146,6 +146,7 @@ pub fn find_references(
             let mut out: Vec<ReferenceLocation> = candidate_files
                 .par_iter()
                 .flat_map(|&fid| {
+                    let _scope = idx.binary_scope_guard(fid);
                     let f = idx.file(fid);
                     let local_aliases: Vec<String> = if is_type_target {
                         local_alias_for(idx, fid, &fqn).into_iter().collect()
@@ -284,6 +285,7 @@ fn find_references_for_file_facade(
     let mut out: Vec<ReferenceLocation> = candidate_files
         .par_iter()
         .flat_map(|&fid| {
+            let _scope = idx.binary_scope_guard(fid);
             let f = idx.file(fid);
             let local_alias = local_alias_for(idx, fid, &fqn);
             let mut local = Vec::new();
@@ -631,6 +633,7 @@ fn find_references_for_typealias_label(
         let mut named: Vec<ReferenceLocation> = cand_files
             .par_iter()
             .flat_map(|&fid| {
+                let _scope = idx.binary_scope_guard(fid);
                 let cf = idx.file(fid);
                 let mut local = Vec::new();
                 for occ in &cf.summary.occurrences {
@@ -694,6 +697,7 @@ fn find_references_for_function_type_param(
         let mut named: Vec<ReferenceLocation> = cand_files
             .par_iter()
             .flat_map(|&fid| {
+                let _scope = idx.binary_scope_guard(fid);
                 let cf = idx.file(fid);
                 let mut local = Vec::new();
                 for occ in &cf.summary.occurrences {
@@ -1101,6 +1105,7 @@ fn find_references_for_local(
                 let named_refs: Vec<ReferenceLocation> = cand_files
                     .par_iter()
                     .flat_map(|&fid| {
+                        let _scope = idx.binary_scope_guard(fid);
                         let cf = idx.file(fid);
                         let mut local = Vec::new();
                         for occ in &cf.summary.occurrences {
@@ -1934,6 +1939,9 @@ fn find_references_for_decl_cached(
         .flat_map(|&fid| {
             // Memoize implicit receiver scopes for every occurrence scanned in this file.
             let _resolve_session = ResolveSessionGuard::enter();
+            // The file's classpath owns every lookup in this scan (including nested rayon
+            // tasks): accessors must not switch it to another module's scope (#533).
+            let _scope = idx.binary_scope_guard(fid);
             let f = idx.file(fid);
             let local_alias = local_alias_for(idx, fid, &target_fqn);
             let write_ctx = accessor.map(|is_setter| AccessorWriteCtx {
@@ -1983,9 +1991,14 @@ fn find_references_for_decl_cached(
             if f.summary.occurrences.len() >= 128 {
                 f.summary
                     .occurrences
-                    .par_iter()
-                    .filter_map(scan)
-                    .collect::<Vec<_>>()
+                    .par_chunks(64)
+                    .flat_map(|chunk| {
+                        // A stolen nested task runs on a worker that may still carry another
+                        // file's scope; re-install this file's scope for the chunk (#533).
+                        let _scope = idx.binary_scope_guard(fid);
+                        chunk.iter().filter_map(scan).collect::<Vec<_>>()
+                    })
+                    .collect()
             } else {
                 f.summary
                     .occurrences
@@ -4498,6 +4511,7 @@ fn find_references_for_android_resource(
     let mut out: Vec<ReferenceLocation> = candidate_files
         .par_iter()
         .flat_map(|&fid| {
+            let _scope = idx.binary_scope_guard(fid);
             let f = idx.file(fid);
             let mut local = Vec::new();
             for occ in &f.summary.occurrences {

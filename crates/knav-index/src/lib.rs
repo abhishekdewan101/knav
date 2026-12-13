@@ -23,6 +23,42 @@ use walkdir::WalkDir;
 /// builtins) so an incremental refresh can drop exactly the synthesized surface (#285).
 const SYNTHESIZED_JAR_ID: u32 = u32::MAX - 1;
 
+thread_local! {
+    /// Depth of active [`WorkspaceIndex::with_binary_scope`] guards on this thread.
+    ///
+    /// While a guard is active the accessors ([`WorkspaceIndex::file`],
+    /// [`WorkspaceIndex::decl`], ...) must not switch the installed classpath: a scan of file F
+    /// is resolved against F's module even when it inspects a declaration from module G (#533).
+    static BINARY_SCOPE_PIN: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+}
+
+/// Pins the installed JAR scope for the lifetime of a [`WorkspaceIndex::with_binary_scope`].
+struct BinaryScopePin;
+
+impl BinaryScopePin {
+    fn enter() -> Self {
+        BINARY_SCOPE_PIN.with(|depth| depth.set(depth.get() + 1));
+        Self
+    }
+}
+
+impl Drop for BinaryScopePin {
+    fn drop(&mut self) {
+        BINARY_SCOPE_PIN.with(|depth| depth.set(depth.get().saturating_sub(1)));
+    }
+}
+
+/// RAII guard returned by [`WorkspaceIndex::binary_scope_guard`].
+///
+/// Holds the pin that keeps accessors from switching the scope and, when the scope actually
+/// changed, the [`knav_binary::JarScopeGuard`] that restores the previous one on drop.
+#[must_use = "the scope is only pinned while the guard is alive"]
+pub struct BinaryScopeGuard {
+    // Restore the previous scope before unpinning, so no accessor can slip in between.
+    _scope: Option<knav_binary::JarScopeGuard>,
+    _pin: BinaryScopePin,
+}
+
 #[cfg(test)]
 std::thread_local! {
     /// Number of `update_file` calls whose table postings were reused instead of rebuilt.
@@ -3222,6 +3258,11 @@ impl WorkspaceIndex {
     /// the module classpath is unchanged, different after any rebuild.
     #[inline]
     fn enter_binary_scope(&self, id: FileId) {
+        // Inside an explicit scope guard the scanned file owns the classpath. A lookup reached
+        // through a declaration from another module must not silently re-rank it (#533).
+        if BINARY_SCOPE_PIN.with(|depth| depth.get() > 0) {
+            return;
+        }
         let Some(file) = self.files.get(id.0 as usize) else {
             return;
         };
@@ -3241,8 +3282,35 @@ impl WorkspaceIndex {
     /// This is the RAII form of [`Self::enter_binary_scope`]: the thread-local scope never leaks
     /// into the next operation (#503).
     pub fn with_binary_scope<R>(&self, id: FileId, f: impl FnOnce() -> R) -> R {
-        let _guard = knav_binary::scoped_jar_scope(self.jar_scope_for(id));
+        let _guard = self.binary_scope_guard(id);
         f()
+    }
+
+    /// RAII guard installing `id`'s module classpath for the current thread.
+    ///
+    /// While the guard is alive the accessors keep that scope even when they inspect a
+    /// declaration from another module. Re-installing an unchanged scope is free, so a guard
+    /// can wrap every file scan and every nested occurrence chunk (#503, #533).
+    pub fn binary_scope_guard(&self, id: FileId) -> BinaryScopeGuard {
+        let pin = BinaryScopePin::enter();
+        let scope = self.jar_scope_for(id);
+        let unchanged = {
+            let current = knav_binary::current_jar_scope();
+            match (current.as_ref(), scope.as_ref()) {
+                (None, None) => true,
+                (Some(current), Some(scope)) => {
+                    Arc::ptr_eq(&current.preferred, &scope.preferred)
+                        && Arc::ptr_eq(&current.build_script_only, &scope.build_script_only)
+                }
+                _ => false,
+            }
+        };
+        let scope = if unchanged {
+            None
+        } else {
+            Some(knav_binary::scoped_jar_scope(scope))
+        };
+        BinaryScopeGuard { _scope: scope, _pin: pin }
     }
 
     /// RAII form of [`Self::enter_binary_scope`] for a declaration's file.
@@ -5752,6 +5820,109 @@ mod tests {
             Some(1),
             "a rebuilt module classpath must replace the cached scope"
         );
+    }
+
+    /// #533: a scope guard owns the classpath for its whole scan. Inspecting a declaration
+    /// from another module inside the guard must not switch the ambient scope away from the
+    /// scanned file: rayon reuses worker threads between files, so a leaked switch would make
+    /// duplicated-FQN resolution depend on scheduling.
+    #[test]
+    fn guarded_scope_is_not_switched_by_an_unrelated_declaration() {
+        use knav_binary::{BinaryClass, BinaryClassKind};
+
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().to_path_buf();
+        fs::write(
+            root.join("settings.gradle.kts"),
+            "include(\":app\", \":build-logic\")\n",
+        )
+        .unwrap();
+        let app_src = root.join("app/src");
+        let bl_src = root.join("build-logic/src");
+        fs::create_dir_all(&app_src).unwrap();
+        fs::create_dir_all(&bl_src).unwrap();
+        fs::write(app_src.join("App.kt"), "package com.example.app\nclass App\n").unwrap();
+        fs::write(
+            bl_src.join("Logic.kt"),
+            "package com.example.logic\nclass Logic\n",
+        )
+        .unwrap();
+
+        let mut index = WorkspaceIndex::build(
+            &root,
+            BuildOptions {
+                use_disk_cache: false,
+                index_binaries: false,
+                static_project_only: true,
+            },
+        )
+        .unwrap();
+
+        let mk = |fqn: &str, jar_id: u32| BinaryClass {
+            value_class_underlying: None,
+            fqn: fqn.to_string(),
+            simple_name: fqn.rsplit('.').next().unwrap_or(fqn).to_string(),
+            package: fqn
+                .rsplit_once('.')
+                .map(|(p, _)| p)
+                .unwrap_or("")
+                .to_string(),
+            kind: BinaryClassKind::Class,
+            super_fqn: None,
+            interfaces: Vec::new(),
+            members: Vec::new(),
+            ctor_params: Vec::new(),
+            type_params: Vec::new(),
+            type_param_decls: Vec::new(),
+            typealiases: Vec::new(),
+            jar_id,
+            is_deprecated: false,
+        };
+        index.binary.jars = vec![
+            (root.join("app-lib.jar"), None),
+            (root.join("build-logic.jar"), None),
+        ];
+        index.binary.classes = vec![mk("com.example.Foo", 0), mk("com.example.Foo", 1)];
+        index.binary.rebuild_maps();
+        let set = |ids: &[u32]| {
+            let mut set = JarSet::default();
+            for &id in ids {
+                set.insert(id);
+            }
+            Arc::new(set)
+        };
+
+        let app_file = index
+            .file_id_for_path(&app_src.join("App.kt"))
+            .expect("app file indexed");
+        let bl_file = index
+            .file_id_for_path(&bl_src.join("Logic.kt"))
+            .expect("build-logic file indexed");
+        let bl_decl = index
+            .fqn_to_decls
+            .get("com.example.logic.Logic")
+            .and_then(|d| d.first())
+            .copied()
+            .expect("build-logic declaration indexed");
+        let app_module = index.files[app_file.0 as usize].module_id.0 as usize;
+        let bl_module = index.files[bl_file.0 as usize].module_id.0 as usize;
+        let mut module_jars: Vec<Arc<JarSet>> = vec![Arc::new(JarSet::default()); app_module.max(bl_module) + 1];
+        module_jars[app_module] = set(&[0]);
+        module_jars[bl_module] = set(&[1]);
+        index.module_jars = module_jars;
+        index.build_script_jars = set(&[1]);
+
+        index.with_binary_scope(app_file, || {
+            // Reading a file and a declaration from the other module must not re-rank the
+            // lookup: the guard, not the last accessor, owns the classpath.
+            index.file(bl_file);
+            index.decl(bl_decl);
+            assert_eq!(
+                index.binary.lookup_fqn("com.example.Foo").map(|c| c.jar_id),
+                Some(0),
+                "the guarded scan's classpath must win over a cross-module accessor"
+            );
+        });
     }
 
     #[test]
