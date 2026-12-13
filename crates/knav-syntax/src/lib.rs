@@ -1550,7 +1550,8 @@ class Sub extends Base {
             .expect("Sub::new constructor reference");
         assert_eq!(
             &src[ctor_ref.span.start_byte as usize..ctor_ref.span.end_byte as usize],
-            "new"
+            "Sub",
+            "the constructor reference must be anchored on the type, not on `new`"
         );
     }
 
@@ -1869,5 +1870,150 @@ record R(@JsonProperty("x") int a) {}
             "a local class in an instance method stays inner"
         );
     }
+}
 
+#[cfg(test)]
+mod java_468_tests {
+    use crate::java::parse_java;
+    use crate::model::*;
+
+    fn occ_span<'a>(src: &'a str, o: &IdentOccurrence) -> &'a str {
+        &src[o.span.start_byte as usize..o.span.end_byte as usize]
+    }
+
+    /// #468.1: `Foo::new` must anchor the constructor reference on the type name, never on the
+    /// `new` token (rename unifies constructors with their owner and would rewrite `new`).
+    #[test]
+    fn java_constructor_reference_spans_the_type_not_new() {
+        let src = r#"package p;
+class Base { Base(int x) {} }
+class Sub extends Base {
+    Sub(int x) { super(x); }
+    void f() {
+        java.util.function.Supplier<Sub> s = Sub::new;
+        java.util.function.Supplier<Sub> q = java.util.function.Supplier::new;
+    }
+}
+"#;
+        let p = parse_java(src);
+        let refs: Vec<&IdentOccurrence> = p
+            .occurrences
+            .iter()
+            .filter(|o| o.kind == OccKind::CallableRef)
+            .collect();
+        assert!(
+            refs.iter().all(|o| occ_span(src, o) != "new"),
+            "a CallableRef must never span the `new` token: {:?}",
+            refs.iter().map(|o| (o.name.as_str(), occ_span(src, o))).collect::<Vec<_>>()
+        );
+        let sub = refs
+            .iter()
+            .find(|o| o.name == "Sub")
+            .expect("Sub::new constructor reference");
+        assert_eq!(occ_span(src, sub), "Sub");
+        assert!(sub.qualifier_chain.is_empty());
+        let supplier = refs
+            .iter()
+            .find(|o| o.name == "Supplier")
+            .expect("Supplier::new constructor reference");
+        assert_eq!(occ_span(src, supplier), "Supplier");
+    }
+
+    /// #468.2: method references on parameterized and array types keep their qualifier (or the
+    /// occurrence at all) instead of degrading to a bare SimpleRef / nothing.
+    #[test]
+    fn java_method_references_keep_generic_and_array_qualifiers() {
+        let src = r#"package p;
+class A {
+    void f() {
+        Fn<Foo<T>, Bar> a = Foo<T>::bar;
+        IntFunction<String[]> b = String[]::new;
+        IntFunction<int[]> c = int[]::new;
+        Fn<Outer.Inner, Bar> d = Outer.Inner::bar;
+    }
+}
+"#;
+        let p = parse_java(src);
+        let callable = |name: &str| {
+            p.occurrences
+                .iter()
+                .find(|o| o.name == name && o.kind == OccKind::CallableRef)
+        };
+        let bar = p
+            .occurrences
+            .iter()
+            .find(|o| {
+                o.name == "bar"
+                    && o.kind == OccKind::CallableRef
+                    && o.qualifier_chain.as_slice() == ["Foo"]
+            })
+            .unwrap_or_else(|| {
+                panic!(
+                    "Foo<T>::bar must stay qualified: {:?}",
+                    p.occurrences
+                        .iter()
+                        .filter(|o| o.name == "bar")
+                        .map(|o| (o.kind, o.qualifier_chain.as_slice()))
+                        .collect::<Vec<_>>()
+                )
+            });
+        assert_eq!(bar.kind, OccKind::CallableRef);
+        assert!(
+            p.occurrences
+                .iter()
+                .filter(|o| o.name == "bar" && o.kind == OccKind::SimpleRef)
+                .count()
+                == 0,
+            "method ref member must not be a bare SimpleRef"
+        );
+        let snew = callable("String").expect("String[]::new CallableRef");
+        assert_eq!(occ_span(src, snew), "String");
+        let inew = callable("int").expect("int[]::new CallableRef");
+        assert_eq!(occ_span(src, inew), "int");
+    }
+
+    /// #468.3: enum constant constructor arguments are a constructor call for the enum type,
+    /// so parameter hints and constructor references work for every constant.
+    #[test]
+    fn java_enum_constant_arguments_are_a_constructor_call() {
+        let src = r#"package p;
+enum Color {
+    RED(255, 0, 0),
+    GREEN(0, 255, 0);
+    Color(int r, int g, int b) {}
+}
+"#;
+        let p = parse_java(src);
+        let calls: Vec<&IdentOccurrence> = p
+            .occurrences
+            .iter()
+            .filter(|o| o.name == "Color" && o.kind == OccKind::Call)
+            .collect();
+        assert_eq!(calls.len(), 2, "one constructor call per enum constant: {calls:?}");
+        for call in &calls {
+            assert_eq!(call.arg_count, Some(3));
+            let hints = p
+                .call_arg_type_hints
+                .iter()
+                .find(|(span, _)| *span == call.span)
+                .map(|(_, hints)| hints)
+                .expect("enum constant argument hints");
+            assert_eq!(
+                hints,
+                &vec![
+                    ArgTypeHint::Type("Int".to_string()),
+                    ArgTypeHint::Type("Int".to_string()),
+                    ArgTypeHint::Type("Int".to_string()),
+                ]
+            );
+        }
+        assert_eq!(
+            p.occurrences
+                .iter()
+                .filter(|o| o.name == "RED" && o.kind == OccKind::DeclName)
+                .count(),
+            1,
+            "the constant keeps exactly one DeclName"
+        );
+    }
 }

@@ -1142,7 +1142,7 @@ impl<'a> JavaCtx<'a> {
             type_params: Vec::new(),
             type_param_spans: Vec::new(),
             params: Vec::new(),
-            return_type: parent_type,
+            return_type: parent_type.clone(),
             init_hint: None,
             supertypes: Vec::new(),
             doc: None,
@@ -1159,6 +1159,26 @@ impl<'a> JavaCtx<'a> {
             callee_hint: None,
             qualifier_segment: false,
         });
+        // #468: `RED(255, 0, 0)` is a constructor call of the enum type. Emit it so positional
+        // parameter hints and constructor references work, keeping the constant's DeclName as
+        // the first occurrence on that span (rename dedups identical spans by that name).
+        if let (Some(ty_name), Some(args)) = (parent_type, node.child_by_field_name("arguments"))
+        {
+            let arg_count = count_java_args(args);
+            if arg_count > 0 {
+                self.record_call_arg_hints(name_span, self.infer_java_call_arg_hints(Some(args)));
+                self.occurrences.push(IdentOccurrence {
+                    name: ty_name.into(),
+                    span: name_span,
+                    kind: OccKind::Call,
+                    qualifier_chain: Vec::new().into(),
+                    enclosing_decl: enclosing,
+                    arg_count: Some(arg_count),
+                    callee_hint: None,
+                    qualifier_segment: false,
+                });
+            }
+        }
         let mut c = node.walk();
         for ch in node.children(&mut c) {
             if ch.id() != nn.id() {
@@ -1300,6 +1320,26 @@ impl<'a> JavaCtx<'a> {
             }
             "type_identifier" | "identifier" => {
                 out.push((self.text(node).to_string(), self.span(node)));
+            }
+            // #468: array types (`String[]::new`, `int[]::new`) and primitive element types
+            // contribute their element type to the chain.
+            "array_type" => {
+                if let Some(el) = node.child_by_field_name("element") {
+                    self.collect_java_type_segments(el, out);
+                }
+            }
+            "integral_type" | "floating_point_type" | "boolean_type" | "void_type" => {
+                out.push((self.text(node).to_string(), self.span(node)));
+            }
+            // `java.util.function.Supplier::new`: the lhs is a field access expression, not a
+            // `_type` node, so keep each segment's exact span instead of the whole lhs span.
+            "field_access" => {
+                if let Some(o) = node.child_by_field_name("object") {
+                    self.collect_java_type_segments(o, out);
+                }
+                if let Some(f) = node.child_by_field_name("field") {
+                    out.push((self.text(f).to_string(), self.span(f)));
+                }
             }
             _ => {}
         }
@@ -2125,15 +2165,29 @@ impl<'a> JavaCtx<'a> {
                 rhs = Some(ch);
             }
         }
+        // #468: `extract_java_chain` only understands expression shapes. A parameterized
+        // (`Foo<T>::bar`) or array (`String[]::clone`) lhs is a `_type` node, so fall back to the
+        // type-segment collector instead of dropping the qualifier.
         let chain = lhs
-            .and_then(|l| self.extract_java_chain(l))
+            .and_then(|l| {
+                self.extract_java_chain(l).or_else(|| {
+                    let mut segs: Vec<(String, TextSpan)> = Vec::new();
+                    self.collect_java_type_segments(l, &mut segs);
+                    if segs.is_empty() {
+                        None
+                    } else {
+                        Some(segs.into_iter().map(|(n, _)| n).collect())
+                    }
+                })
+            })
             .unwrap_or_default();
         if let Some(l) = lhs {
             self.walk_node(l, enclosing);
         }
-        // `Foo::new`: the constructor reference lives on the type path, and `new` is an
-        // anonymous token, so emit a CallableRef at the `new` span named after the type.
-        if let Some(nt) = new_token {
+        // `Foo::new`: the constructor reference lives on the type path. Anchor it on the last
+        // type segment, NEVER on the `new` token: constructors are unified with their owner, so
+        // renaming the type would otherwise rewrite `new` (`Sub::new` -> `Renamed::Renamed`).
+        if new_token.is_some() {
             if let Some(l) = lhs {
                 let mut segs: Vec<(String, TextSpan)> = Vec::new();
                 self.collect_java_type_segments(l, &mut segs);
@@ -2148,11 +2202,11 @@ impl<'a> JavaCtx<'a> {
                     .position(|(n, _)| n.chars().next().map_or(false, |c| c.is_ascii_uppercase()))
                     .unwrap_or(0);
                 let mut segs: Vec<(String, TextSpan)> = segs.split_off(start.min(segs.len()));
-                if let Some((name, _)) = segs.pop() {
+                if let Some((name, span)) = segs.pop() {
                     let qualifier_chain: Vec<String> = segs.into_iter().map(|(n, _)| n).collect();
                     self.occurrences.push(IdentOccurrence {
                         name: name.into(),
-                        span: self.span(nt),
+                        span,
                         kind: OccKind::CallableRef,
                         qualifier_chain: (qualifier_chain).into(),
                         enclosing_decl: enclosing,
