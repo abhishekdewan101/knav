@@ -2986,7 +2986,14 @@ fn bom_managed_versions(
         .filter_map(|(g, a, v)| v.as_ref().map(|v| (g.clone(), a.clone(), v.clone())))
         .map(|(g, a, v)| (is_enforced(&g, &a, &v), g, a, v))
         .collect();
-    candidates.sort();
+    // Highest version first within one GA: plain platform constraints lose to a newer
+    // one exactly like Gradle conflict resolution, and `or_insert` keeps that winner.
+    candidates.sort_by(|a, b| {
+        a.0.cmp(&b.0)
+            .then_with(|| a.1.cmp(&b.1))
+            .then_with(|| a.2.cmp(&b.2))
+            .then_with(|| compare_versions(&b.3, &a.3))
+    });
     candidates.dedup();
     for (enforced, group, artifact, version) in candidates {
         let label = format!("{group}:{artifact}:{version}");
@@ -5565,6 +5572,37 @@ mod tests {
 
     /// A versionless coordinate pinned by a `platform(...)` BOM resolves under the pinned
     /// version, so the report must count it as resolved instead of leaving it unresolved.
+    #[test]
+    fn newer_platform_bom_wins_for_the_same_coordinate() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        for (bom_version, pin) in [("1.9.0", "10.0"), ("1.9.1", "11.0")] {
+            write_pom(
+                &root.join(format!(
+                    "com.example/example-bom/{bom_version}/h1/example-bom-{bom_version}.pom"
+                )),
+                &format!(
+                    "<project><groupId>com.example</groupId><artifactId>example-bom</artifactId><version>{bom_version}</version><packaging>pom</packaging><dependencyManagement><dependencies><dependency><groupId>com.example</groupId><artifactId>lib</artifactId><version>{pin}</version></dependency></dependencies></dependencyManagement></project>"
+                ),
+            );
+        }
+        let coords = vec![
+            ("com.example".to_string(), "example-bom".to_string(), Some("1.9.0".to_string())),
+            ("com.example".to_string(), "example-bom".to_string(), Some("1.9.1".to_string())),
+        ];
+        let managed = bom_managed_versions(
+            &coords,
+            &FxHashSet::default(),
+            root,
+            &mut ArtifactDiagnostics::default(),
+        );
+        assert_eq!(
+            managed.get(&("com.example".to_string(), "lib".to_string())),
+            Some(&"11.0".to_string()),
+            "the newer BOM must win: {managed:?}"
+        );
+    }
+
     #[test]
     fn open_ended_version_range_keeps_its_lower_bound() {
         assert!(version_satisfies_range("2.0", "[1.0,)"));
