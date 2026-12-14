@@ -515,16 +515,25 @@ fn main() -> Result<()> {
                 let artifacts = &report.artifact_resolution;
                 if artifacts.declared > 0 || artifacts.platforms_declared > 0 {
                     println!(
-                        "Artifacts: declared={} resolved={} unresolved={} substituted={} platforms={}/{} (reported only, not scored)",
+                        "Artifacts: declared={} resolved={} unresolved={} substituted={} malformed={} platforms={}/{} (reported only, not scored)",
                         artifacts.declared,
                         artifacts.resolved,
                         artifacts.unresolved.len(),
                         artifacts.version_substituted.len(),
+                        artifacts.malformed.len(),
                         artifacts.platforms_resolved,
                         artifacts.platforms_declared
                     );
                     for coord in &artifacts.version_substituted {
                         println!("           substituted {coord}");
+                    }
+                    for coord in &artifacts.malformed {
+                        println!("           malformed {coord}");
+                    }
+                    for coord in &artifacts.skipped_transitive {
+                        if !artifacts.malformed.contains(coord) {
+                            println!("           skipped transitive {coord}");
+                        }
                     }
                     for root in &artifacts.roots {
                         println!(

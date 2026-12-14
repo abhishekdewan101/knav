@@ -605,10 +605,47 @@ pub struct ArtifactResolution {
     pub platforms_resolved: usize,
     #[serde(default)]
     pub platforms_unresolved: Vec<String>,
+    /// Coordinates whose cached POM or `.module` metadata exists but could not be read or
+    /// parsed. The artifact itself may still resolve, but its transitive graph (or managed
+    /// versions) is dropped, so this is reported instead of silently disappearing (#559).
+    #[serde(default)]
+    pub malformed: Vec<String>,
+    /// Transitive coordinates whose dependency graph was skipped because their POM/module
+    /// metadata was malformed (#559).
+    #[serde(default)]
+    pub skipped_transitive: Vec<String>,
     #[serde(default)]
     pub roots: Vec<ArtifactRootReport>,
     #[serde(default)]
     pub scanned_roots: Vec<ScannedRoot>,
+}
+
+/// Malformed-metadata diagnostics collected while resolving one coordinate set.
+///
+/// Kept separate from [`ArtifactResolution`] so the helpers deep in POM/module expansion can
+/// report without knowing the final declared/resolved counters. Entries are deduplicated and
+/// sorted before they reach the report, so filesystem or hash-map order never leaks out.
+#[derive(Debug, Default)]
+struct ArtifactDiagnostics {
+    malformed: Vec<String>,
+    skipped_transitive: Vec<String>,
+}
+
+impl ArtifactDiagnostics {
+    fn malformed(&mut self, label: impl Into<String>) {
+        self.malformed.push(label.into());
+    }
+
+    fn skipped_transitive(&mut self, label: impl Into<String>) {
+        self.skipped_transitive.push(label.into());
+    }
+
+    fn finish(&mut self) {
+        self.malformed.sort();
+        self.malformed.dedup();
+        self.skipped_transitive.sort();
+        self.skipped_transitive.dedup();
+    }
 }
 
 thread_local! {
@@ -950,7 +987,8 @@ fn resolve_cached_libraries_with_roots_reporting(
     // `platform(...)` / `enforcedPlatform(...)` BOMs pin versionless dependencies. Their POMs
     // have no JAR/AAR, so resolve them directly here before the artifact walk would otherwise
     // fall back to the newest cached version.
-    let bom = bom_managed_versions(coordinates, platforms, cache_root);
+    let mut diagnostics = ArtifactDiagnostics::default();
+    let bom = bom_managed_versions(coordinates, platforms, cache_root, &mut diagnostics);
     if !bom.is_empty() {
         for ((g, a), versions) in merged.iter_mut() {
             for (v, _) in versions.iter_mut() {
@@ -972,15 +1010,19 @@ fn resolve_cached_libraries_with_roots_reporting(
         &mut seen_jars,
         &mut resolved_via,
         has_android_module,
+        &mut diagnostics,
     );
     out.sort_by(|a, b| a.jar_path.cmp(&b.jar_path));
-    let report = build_artifact_resolution(
+    let mut report = build_artifact_resolution(
         coordinates,
         platforms,
         Some(cache_root),
         maven_root,
         &resolved_via,
     );
+    diagnostics.finish();
+    report.malformed = diagnostics.malformed;
+    report.skipped_transitive = diagnostics.skipped_transitive;
     (out, report)
 }
 
@@ -2045,6 +2087,7 @@ mod gradle_module_meta {
         group: &str,
         module: &str,
         version: &str,
+        diagnostics: &mut super::ArtifactDiagnostics,
     ) -> Option<ModuleMeta> {
         let artifact_dir = cache_root.join(group).join(module);
         for (ver, version_dir) in sorted_version_dirs(&artifact_dir, Some(version)) {
@@ -2052,7 +2095,23 @@ mod gradle_module_meta {
                 continue;
             }
             let module_path = find_module_in_version_dir(&version_dir)?;
-            return parse(&std::fs::read(module_path).ok()?);
+            let label = format!("{group}:{module}:{version}");
+            let bytes = match std::fs::read(module_path) {
+                Ok(bytes) => bytes,
+                Err(_) => {
+                    diagnostics.malformed(label);
+                    return None;
+                }
+            };
+            let meta = match parse(&bytes) {
+                Some(meta) => meta,
+                None => {
+                    diagnostics.malformed(label);
+                    diagnostics.skipped_transitive(format!("{group}:{module}:{version}"));
+                    return None;
+                }
+            };
+            return Some(meta);
         }
         None
     }
@@ -2105,6 +2164,7 @@ mod gradle_module_meta {
         version_dir: &Path,
         meta: ModuleMeta,
         platform: Platform,
+        diagnostics: &mut super::ArtifactDiagnostics,
     ) -> Option<ResolvedModule> {
         let mut coordinates = Coordinates {
             group: group.to_string(),
@@ -2146,6 +2206,7 @@ mod gradle_module_meta {
                     &target.group,
                     &target.module,
                     &target.version,
+                    diagnostics,
                 )?;
                 let target_dir = cache_root.join(&target.group).join(&target.module);
                 let target_version_dir = sorted_version_dirs(&target_dir, Some(&target.version))
@@ -2198,6 +2259,7 @@ mod gradle_module_meta {
         artifact: &str,
         version_opt: Option<&str>,
         platform: Platform,
+        diagnostics: &mut super::ArtifactDiagnostics,
     ) -> ModuleLookup {
         let artifact_dir = cache_root.join(group).join(artifact);
         let mut saw_module = false;
@@ -2215,10 +2277,17 @@ mod gradle_module_meta {
                 continue;
             };
             saw_module = true;
-            let Ok(bytes) = std::fs::read(module_path) else {
-                continue;
+            let label = format!("{group}:{artifact}:{version}");
+            let bytes = match std::fs::read(module_path) {
+                Ok(bytes) => bytes,
+                Err(_) => {
+                    diagnostics.malformed(label);
+                    continue;
+                }
             };
             let Some(meta) = parse(&bytes) else {
+                diagnostics.malformed(label);
+                diagnostics.skipped_transitive(format!("{group}:{artifact}:{version}"));
                 continue;
             };
             if let Some(resolved) = resolve_meta(
@@ -2229,6 +2298,7 @@ mod gradle_module_meta {
                 &version_dir,
                 meta,
                 platform,
+                diagnostics,
             ) {
                 return ModuleLookup::Resolved(resolved);
             }
@@ -2246,6 +2316,7 @@ mod gradle_module_meta {
         group: &str,
         artifact: &str,
         version: &str,
+        diagnostics: &mut super::ArtifactDiagnostics,
     ) -> Vec<((String, String), String)> {
         let artifact_dir = cache_root.join(group).join(artifact);
         for (ver, version_dir) in sorted_version_dirs(&artifact_dir, Some(version)) {
@@ -2255,10 +2326,16 @@ mod gradle_module_meta {
             let Some(module_path) = find_module_in_version_dir(&version_dir) else {
                 continue;
             };
-            let Ok(bytes) = std::fs::read(module_path) else {
-                continue;
+            let label = format!("{group}:{artifact}:{version}");
+            let bytes = match std::fs::read(module_path) {
+                Ok(bytes) => bytes,
+                Err(_) => {
+                    diagnostics.malformed(label);
+                    continue;
+                }
             };
             let Some(meta) = parse(&bytes) else {
+                diagnostics.malformed(label);
                 continue;
             };
             return all_constraints(&meta)
@@ -2319,6 +2396,7 @@ fn resolve_cached_libraries_in(
         seen_jars,
         resolved_via,
         has_android_module,
+        &mut ArtifactDiagnostics::default(),
     )
 }
 
@@ -2329,6 +2407,7 @@ fn resolve_cached_libraries_multi_in(
     seen_jars: &mut FxHashSet<PathBuf>,
     resolved_via: &mut FxHashMap<((String, String), Option<String>), (ArtifactRootKind, String)>,
     has_android_module: bool,
+    diagnostics: &mut ArtifactDiagnostics,
 ) -> Vec<LibraryEntry> {
     let mut out = Vec::new();
     // Bound total transitive expansion so a large monorepo can never inflate the binary index
@@ -2414,6 +2493,7 @@ fn resolve_cached_libraries_multi_in(
                     &cand_art,
                     version_opt.as_deref(),
                     platform,
+                    diagnostics,
                 ) {
                     gradle_module_meta::ModuleLookup::Resolved(module) => {
                         module_constraints.extend(module.constraints);
@@ -2514,7 +2594,12 @@ fn resolve_cached_libraries_multi_in(
                     // replacement: publications frequently omit POM-only edges from their
                     // `.module` variants (#482). Dedupe by coordinate, keeping the module
                     // version when both describe the same dependency.
-                    let pom_deps = pom_transitive_deps(&vdir, cache_root);
+                    let pom_deps = pom_transitive_deps(
+                        &vdir,
+                        cache_root,
+                        &format!("{group}:{label_art}:{ver}"),
+                        diagnostics,
+                    );
                     let mut deps: Vec<((String, String), Option<String>, bool)> = Vec::new();
                     let mut dep_index: FxHashMap<(String, String), usize> = FxHashMap::default();
                     for dep in module_deps.into_iter().flatten().chain(pom_deps) {
@@ -2737,12 +2822,16 @@ fn pom_managed_versions(
     pom_path: &Path,
     cache_root: &Path,
     depth: u8,
+    label: &str,
+    diagnostics: &mut ArtifactDiagnostics,
 ) -> FxHashMap<(String, String), String> {
     let mut managed: FxHashMap<(String, String), String> = FxHashMap::default();
     let Ok(text) = std::fs::read_to_string(pom_path) else {
+        diagnostics.malformed(label.to_string());
         return managed;
     };
     let Ok(doc) = roxmltree::Document::parse(&text) else {
+        diagnostics.malformed(label.to_string());
         return managed;
     };
     let props = pom_properties_with_parent(&doc, cache_root, depth);
@@ -2751,7 +2840,14 @@ fn pom_managed_versions(
     if depth < 4 {
         if let Some((group, artifact, version)) = pom_parent(&doc, &props) {
             if let Some(parent_pom) = find_cached_pom(cache_root, &group, &artifact, &version) {
-                managed = pom_managed_versions(&parent_pom, cache_root, depth + 1);
+                let parent_label = format!("{group}:{artifact}:{version}");
+                managed = pom_managed_versions(
+                    &parent_pom,
+                    cache_root,
+                    depth + 1,
+                    &parent_label,
+                    diagnostics,
+                );
             }
         }
     }
@@ -2786,7 +2882,10 @@ fn pom_managed_versions(
             let Some(bom) = find_cached_pom(cache_root, &g, &a, &v) else {
                 continue;
             };
-            for (key, val) in pom_managed_versions(&bom, cache_root, depth + 1) {
+            let bom_label = format!("{g}:{a}:{v}");
+            for (key, val) in
+                pom_managed_versions(&bom, cache_root, depth + 1, &bom_label, diagnostics)
+            {
                 managed.entry(key).or_insert(val);
             }
         }
@@ -2795,11 +2894,13 @@ fn pom_managed_versions(
 }
 
 /// Whether a cached POM describes a BOM/constraint platform rather than a library.
-fn pom_is_bom(pom_path: &Path) -> bool {
+fn pom_is_bom(pom_path: &Path, label: &str, diagnostics: &mut ArtifactDiagnostics) -> bool {
     let Ok(text) = std::fs::read_to_string(pom_path) else {
+        diagnostics.malformed(label.to_string());
         return false;
     };
     let Ok(doc) = roxmltree::Document::parse(&text) else {
+        diagnostics.malformed(label.to_string());
         return false;
     };
     let packaging = doc
@@ -2854,6 +2955,7 @@ fn bom_managed_versions(
     coordinates: &[(String, String, Option<String>)],
     platforms: &FxHashSet<PlatformCoordinate>,
     cache_root: &Path,
+    diagnostics: &mut ArtifactDiagnostics,
 ) -> FxHashMap<(String, String), String> {
     let mut out: FxHashMap<(String, String), String> = FxHashMap::default();
     let is_enforced = |group: &str, artifact: &str, version: &str| {
@@ -2870,20 +2972,27 @@ fn bom_managed_versions(
     candidates.sort();
     candidates.dedup();
     for (enforced, group, artifact, version) in candidates {
+        let label = format!("{group}:{artifact}:{version}");
         // POM dependencyManagement wins over module-metadata constraints within one BOM.
         let mut managed: FxHashMap<(String, String), String> = FxHashMap::default();
         if let Some(pom) = find_cached_pom(cache_root, &group, &artifact, &version) {
-            if pom_is_bom(&pom) {
-                for (key, val) in pom_managed_versions(&pom, cache_root, 0) {
+            if pom_is_bom(&pom, &label, diagnostics) {
+                for (key, val) in
+                    pom_managed_versions(&pom, cache_root, 0, &label, diagnostics)
+                {
                     managed.entry(key).or_insert(val);
                 }
             }
         }
         // Gradle Module Metadata publishes constraints on its platform/API variants even when
         // the component has no POM (or a POM that is not recognisable as a BOM).
-        for (key, val) in
-            gradle_module_meta::managed_constraints(cache_root, &group, &artifact, &version)
-        {
+        for (key, val) in gradle_module_meta::managed_constraints(
+            cache_root,
+            &group,
+            &artifact,
+            &version,
+            diagnostics,
+        ) {
             managed.entry(key).or_insert(val);
         }
         for (key, val) in managed {
@@ -2909,18 +3018,24 @@ fn bom_managed_versions(
 fn pom_transitive_deps(
     version_dir: &Path,
     cache_root: &Path,
+    label: &str,
+    diagnostics: &mut ArtifactDiagnostics,
 ) -> Vec<((String, String), Option<String>, bool)> {
     let Some(pom_path) = find_pom_in_version_dir(version_dir) else {
         return Vec::new();
     };
     let Ok(text) = std::fs::read_to_string(&pom_path) else {
+        diagnostics.malformed(label.to_string());
+        diagnostics.skipped_transitive(label.to_string());
         return Vec::new();
     };
     let Ok(doc) = roxmltree::Document::parse(&text) else {
+        diagnostics.malformed(label.to_string());
+        diagnostics.skipped_transitive(label.to_string());
         return Vec::new();
     };
     let props = pom_properties_with_parent(&doc, cache_root, 0);
-    let managed = pom_managed_versions(&pom_path, cache_root, 0);
+    let managed = pom_managed_versions(&pom_path, cache_root, 0, label, diagnostics);
     let in_dep_mgmt = |n: &roxmltree::Node| {
         n.ancestors()
             .any(|a| a.tag_name().name() == "dependencyManagement")
@@ -4348,6 +4463,7 @@ mod tests {
             "root",
             Some("1.0"),
             gradle_module_meta::Platform::Android,
+            &mut ArtifactDiagnostics::default(),
         ) {
             gradle_module_meta::ModuleLookup::Resolved(module) => {
                 assert_eq!(module.coordinates.module, "root-android");
@@ -4361,6 +4477,7 @@ mod tests {
             "root",
             Some("1.0"),
             gradle_module_meta::Platform::Jvm,
+            &mut ArtifactDiagnostics::default(),
         ) {
             gradle_module_meta::ModuleLookup::Resolved(module) => {
                 assert_eq!(module.coordinates.module, "root");
@@ -4932,6 +5049,73 @@ mod tests {
             !coords.iter().any(|c| c.starts_with("com.ex:optout")),
             "optional leaked"
         );
+    }
+
+    /// #559: a cached artifact with an unparseable POM still resolves, but the transitive graph
+    /// it drops must be reported instead of silently disappearing.
+    #[test]
+    fn malformed_pom_is_reported_instead_of_silently_dropping_transitives() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        write_zip(
+            &root.join("com.ex/lib/1.0/h1/lib-1.0.jar"),
+            &[("com/ex/Lib.class", b"\xCA\xFE\xBA\xBE")],
+        );
+        write_pom(
+            &root.join("com.ex/lib/1.0/h2/lib-1.0.pom"),
+            "<project><dependencies><dependency><groupId>com.ex</groupId>",
+        );
+        write_zip(
+            &root.join("com.ex/child/1.0/h3/child-1.0.jar"),
+            &[("com/ex/Child.class", b"\xCA\xFE\xBA\xBE")],
+        );
+        let coords = vec![(
+            "com.ex".to_string(),
+            "lib".to_string(),
+            Some("1.0".to_string()),
+        )];
+        let (_libs, report) = resolve_cached_libraries_with_roots_reporting(
+            &coords,
+            &FxHashSet::default(),
+            root,
+            None,
+            true,
+        );
+        assert_eq!(report.resolved, 1, "the JAR itself still resolves: {report:?}");
+        assert_eq!(report.malformed, vec!["com.ex:lib:1.0".to_string()]);
+        assert_eq!(report.skipped_transitive, vec!["com.ex:lib:1.0".to_string()]);
+    }
+
+    /// #559: malformed Gradle Module Metadata is reported too, even though suffix probing keeps
+    /// the artifact usable.
+    #[test]
+    fn malformed_module_metadata_is_reported() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        write_module(
+            &root.join("com.ex/lib/1.0/h1/lib-1.0.module"),
+            "{\"formatVersion\":\"1.1\",",
+        );
+        write_zip(
+            &root.join("com.ex/lib/1.0/h2/lib-1.0.jar"),
+            &[("com/ex/Lib.class", b"\xCA\xFE\xBA\xBE")],
+        );
+        let coords = vec![(
+            "com.ex".to_string(),
+            "lib".to_string(),
+            Some("1.0".to_string()),
+        )];
+        let (libs, report) = resolve_cached_libraries_with_roots_reporting(
+            &coords,
+            &FxHashSet::default(),
+            root,
+            None,
+            true,
+        );
+        assert_eq!(report.resolved, 1, "suffix probing keeps the JAR: {report:?}");
+        assert!(!libs.is_empty());
+        assert_eq!(report.malformed, vec!["com.ex:lib:1.0".to_string()]);
+        assert_eq!(report.skipped_transitive, vec!["com.ex:lib:1.0".to_string()]);
     }
 
     /// #427: a Maven range must bound the cached versions instead of silently picking newest.
