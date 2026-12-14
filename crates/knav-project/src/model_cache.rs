@@ -154,6 +154,8 @@ fn maven_inputs() -> Vec<PathBuf> {
 pub fn stamp(root: &Path) -> u64 {
     let mut hasher = Sha256::new();
     hasher.update(PROJECT_MODEL_CACHE_VERSION.to_le_bytes());
+    // A new knav release invalidates entries even if a layout bump was forgotten.
+    hasher.update(env!("CARGO_PKG_VERSION").as_bytes());
     for var in STAMP_ENV {
         hasher.update(var.as_bytes());
         match std::env::var_os(var) {
