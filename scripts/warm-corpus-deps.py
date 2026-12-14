@@ -3,10 +3,13 @@
 
 `knav` resolves Kotlin/Android dependencies straight from
 `$GRADLE_USER_HOME/caches/modules-2/files-2.1` (see `knav-project::sdk`). This script asks
-`knav stats --json` which declared/transitive coordinates are missing, downloads their POMs,
-`.module` metadata and primary artifacts from Google Maven and Maven Central into a cache of
-your choice, and repeats until the closure stops growing. No Gradle daemon, no build scripts,
-and no untrusted project code is executed.
+`knav stats --json` which declared coordinates are missing, then walks the real Maven
+dependency graph itself: declared `platform(...)` BOMs pin versionless dependencies, POM
+`<dependencyManagement>`/`<dependencies>` and Gradle `.module` metadata supply the
+transitive closure, and KMP `available-at` redirects point at the actual `-jvm.jar` /
+`-android.aar` artifacts. Everything is downloaded from Google Maven, Maven Central and the
+Gradle Plugin Portal into a cache of your choice. No Gradle daemon, no build scripts, and no
+untrusted project code is executed.
 
 Usage:
   ./scripts/warm-corpus-deps.py                       # every cloned corpus repo
@@ -18,8 +21,7 @@ The cache defaults to `.bench/maven-cache`; point `GRADLE_USER_HOME` at the same
 when benchmarking (`GRADLE_USER_HOME=.bench/maven-cache ./scripts/bench-corpus.sh coil`).
 Pass `--gradle-home ~/.gradle` to fill the real Gradle cache instead.
 
-Artifacts are written in Gradle's `group/artifact/version/<sha1>/file` layout and verified
-against the published `.sha1` when one is available.
+Artifacts are written in Gradle's `group/artifact/version/<sha1>/file` layout.
 """
 
 from __future__ import annotations
@@ -34,6 +36,8 @@ import sys
 import threading
 import urllib.error
 import urllib.request
+import xml.etree.ElementTree as ET
+from collections import deque
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 
@@ -60,9 +64,10 @@ ALL_REPOS = [
 
 GOOGLE_MAVEN = "https://dl.google.com/dl/android/maven2"
 MAVEN_CENTRAL = "https://repo.maven.apache.org/maven2"
+GRADLE_PLUGIN_PORTAL = "https://plugins.gradle.org/m2"
 
 # Groups that are (almost always) served by Google Maven. Trying the likely repository first
-# halves the 404 traffic; both repositories are always attempted as a fallback.
+# halves the 404 traffic; every repository is still attempted as a fallback.
 GOOGLE_GROUP_PREFIXES = (
     "androidx.",
     "com.android.",
@@ -81,7 +86,7 @@ SKIP_SUFFIXES = (
     "-api.jar",
 )
 
-USER_AGENT = "knav-warm-corpus-deps/1.0"
+USER_AGENT = "knav-warm-corpus-deps/1.1"
 
 _print_lock = threading.Lock()
 
@@ -101,8 +106,8 @@ def repo_dir(name: str) -> Path:
 
 def repository_order(group: str) -> list[str]:
     if group.startswith(GOOGLE_GROUP_PREFIXES):
-        return [GOOGLE_MAVEN, MAVEN_CENTRAL]
-    return [MAVEN_CENTRAL, GOOGLE_MAVEN]
+        return [GOOGLE_MAVEN, MAVEN_CENTRAL, GRADLE_PLUGIN_PORTAL]
+    return [MAVEN_CENTRAL, GOOGLE_MAVEN, GRADLE_PLUGIN_PORTAL]
 
 
 def url_for(base: str, group: str, artifact: str, version: str, filename: str) -> str:
@@ -141,15 +146,70 @@ def store(cache: Path, group: str, artifact: str, version: str, filename: str, d
     return True
 
 
-def module_entries(module_json: bytes) -> tuple[list[str], list[tuple[str, str, str]]]:
-    """Artifact files and `available-at` redirects declared by Gradle Module Metadata."""
+def cached_versions(cache: Path, group: str, artifact: str) -> list[str]:
+    root = cache / group / artifact
+    if not root.is_dir():
+        return []
+    return sorted((p.name for p in root.iterdir() if p.is_dir()), key=version_key, reverse=True)
+
+
+def version_key(version: str) -> tuple:
+    """Natural sort key so 1.10.0 ranks above 1.9.0."""
+    return tuple(
+        (0, int(part)) if part.isdigit() else (1, part)
+        for part in re.split(r"([0-9]+)", version)
+        if part
+    )
+
+
+def parse_coordinate(label: str) -> tuple[str, str, str] | None:
+    parts = label.split(":")
+    if len(parts) != 3 or not all(parts):
+        return None
+    return parts[0], parts[1], parts[2]
+
+
+# ---------------------------------------------------------------------------------------------
+# Metadata parsing
+# ---------------------------------------------------------------------------------------------
+
+def dependency_version(dep: dict) -> str | None:
+    version = dep.get("version")
+    if isinstance(version, str):
+        return version
+    if isinstance(version, dict):
+        for key in ("requires", "strictly", "prefers"):
+            value = version.get(key)
+            if value:
+                return value
+    return None
+
+
+def variant_is_relevant(attributes: dict) -> bool:
+    platform = attributes.get("org.jetbrains.kotlin.platform.type")
+    environment = attributes.get("org.gradle.jvm.environment")
+    usage = attributes.get("org.gradle.usage", "")
+    if platform and platform not in ("jvm", "androidJvm"):
+        return False
+    if environment and environment not in ("standard-jvm", "android"):
+        return False
+    if "sources" in usage:
+        return False
+    return True
+
+
+def module_info(module_json: bytes) -> tuple[list[str], list[tuple[str, str, str]], list]:
+    """Files, `available-at` redirects and dependencies declared by relevant variants."""
     try:
         module = json.loads(module_json)
     except (ValueError, UnicodeDecodeError):
-        return [], []
+        return [], [], []
     names: list[str] = []
     redirects: list[tuple[str, str, str]] = []
+    dependencies: list[tuple[str, str, str | None]] = []
     for variant in module.get("variants", []):
+        if not variant_is_relevant(variant.get("attributes", {})):
+            continue
         available = variant.get("available-at")
         if available:
             coordinate = (
@@ -166,140 +226,307 @@ def module_entries(module_json: bytes) -> tuple[list[str], list[tuple[str, str, 
             if name.endswith(ARTIFACT_SUFFIXES) and not name.endswith(SKIP_SUFFIXES):
                 if name not in names:
                     names.append(name)
-    return names, redirects
+        for dep in variant.get("dependencies", []):
+            if dep.get("group") and dep.get("module"):
+                dependencies.append((dep["group"], dep["module"], dependency_version(dep)))
+    return names, redirects, dependencies
 
 
-def version_key(version: str) -> tuple:
-    """Natural sort key so 1.10.0 ranks above 1.9.0."""
-    return tuple(
-        (0, int(part)) if part.isdigit() else (1, part)
-        for part in re.split(r"([0-9]+)", version)
-        if part
-    )
+def local_name(element: ET.Element) -> str:
+    return element.tag.rsplit("}", 1)[-1]
 
 
-def cached_versions(cache: Path, group: str, artifact: str) -> list[str]:
-    root = cache / group / artifact
-    if not root.is_dir():
-        return []
-    return sorted((p.name for p in root.iterdir() if p.is_dir()), key=version_key, reverse=True)
-
-
-def resolve_version(cache: Path, group: str, artifact: str) -> str | None:
-    """Best cached version for a versionless coordinate (normally pinned by a BOM)."""
-    versions = cached_versions(cache, group, artifact)
-    if versions:
-        return versions[0]
-    # Fall back to a sibling artifact's version from the same group (kotlin-test <- kotlin-stdlib).
-    group_root = cache / group
-    if group_root.is_dir():
-        fallback: list[str] = []
-        for artifact_dir in group_root.iterdir():
-            if artifact_dir.is_dir():
-                fallback.extend(p.name for p in artifact_dir.iterdir() if p.is_dir())
-        if fallback:
-            return max(fallback, key=version_key)
+def child_text(element: ET.Element, name: str) -> str | None:
+    for child in element:
+        if local_name(child) == name:
+            return (child.text or "").strip()
     return None
 
 
-def parse_coordinate(label: str, cache: Path) -> tuple[str, str, str] | None:
-    parts = label.split(":")
-    if len(parts) == 2 and all(parts):
-        version = resolve_version(cache, parts[0], parts[1])
-        if version is None:
-            log(f"  [skip] {label}: no cached version to infer a BOM-managed version from")
-            return None
-        log(f"  [inferred] {label}:{version}")
-        return parts[0], parts[1], version
-    if len(parts) != 3 or not all(parts):
-        return None
-    return parts[0], parts[1], parts[2]
+def find_children(element: ET.Element, name: str) -> list[ET.Element]:
+    return [c for c in element if local_name(c) == name]
 
 
-def fetch_module(
-    cache: Path,
-    group: str,
-    artifact: str,
-    version: str,
-    pom_only: bool,
-    visited: set[tuple[str, str, str]],
-    depth: int = 0,
-) -> tuple[int, int]:
-    """Fetch one module's metadata/artifacts, following `available-at` KMP redirects."""
-    key = (group, artifact, version)
-    if key in visited or depth > 2:
-        return 0, 0
-    visited.add(key)
-    downloaded = 0
-    present = 0
+def parse_pom(text: str) -> dict:
+    """Minimal POM reader: coordinates, parent, properties and dependency lists."""
+    root = ET.fromstring(text)
+    out = {
+        "group": child_text(root, "groupId"),
+        "artifact": child_text(root, "artifactId"),
+        "version": child_text(root, "version"),
+        "packaging": child_text(root, "packaging"),
+        "parent": None,
+        "properties": {},
+        "managed": [],
+        "dependencies": [],
+    }
+    for parent in find_children(root, "parent"):
+        out["parent"] = (
+            child_text(parent, "groupId"),
+            child_text(parent, "artifactId"),
+            child_text(parent, "version"),
+        )
+    for props in find_children(root, "properties"):
+        for prop in props:
+            out["properties"][local_name(prop)] = (prop.text or "").strip()
+    if out["group"]:
+        out["properties"].setdefault("project.groupId", out["group"])
+    if out["artifact"]:
+        out["properties"].setdefault("project.artifactId", out["artifact"])
+    if out["version"]:
+        out["properties"].setdefault("project.version", out["version"])
 
-    pom_name = f"{artifact}-{version}.pom"
-    pom = fetch_first(group, artifact, version, pom_name)
-    if pom is not None:
-        if store(cache, group, artifact, version, pom_name, pom):
-            downloaded += 1
-        else:
-            present += 1
+    def read_dependency(node: ET.Element) -> tuple:
+        return (
+            child_text(node, "groupId") or "",
+            child_text(node, "artifactId") or "",
+            child_text(node, "version"),
+            child_text(node, "scope"),
+            child_text(node, "type"),
+        )
 
-    module_name = f"{artifact}-{version}.module"
-    module = fetch_first(group, artifact, version, module_name)
-    if module is not None:
-        if store(cache, group, artifact, version, module_name, module):
-            downloaded += 1
-        else:
-            present += 1
+    for mgmt in find_children(root, "dependencyManagement"):
+        for deps in find_children(mgmt, "dependencies"):
+            for dep in find_children(deps, "dependency"):
+                out["managed"].append(read_dependency(dep))
+    for deps in find_children(root, "dependencies"):
+        for dep in find_children(deps, "dependency"):
+            out["dependencies"].append(read_dependency(dep))
+    return out
 
-    if not pom_only:
-        names, redirects = module_entries(module) if module is not None else ([], [])
-        if not names:
-            names = [f"{artifact}-{version}{suffix}" for suffix in ARTIFACT_SUFFIXES]
+
+_PROPERTY = re.compile(r"\$\{([^}]+)\}")
+
+
+def substitute(value: str | None, properties: dict[str, str], depth: int = 0) -> str | None:
+    if value is None or depth > 8:
+        return value
+    changed = False
+
+    def replace(match: re.Match) -> str:
+        nonlocal changed
+        key = match.group(1)
+        if key in properties:
+            changed = True
+            return properties[key]
+        return match.group(0)
+
+    out = _PROPERTY.sub(replace, value)
+    return substitute(out, properties, depth + 1) if changed else out
+
+
+# ---------------------------------------------------------------------------------------------
+# Graph walking
+# ---------------------------------------------------------------------------------------------
+
+class Warmer:
+    def __init__(self, cache: Path, pom_only: bool, jobs: int):
+        self.cache = cache
+        self.pom_only = pom_only
+        self.jobs = jobs
+        self.lock = threading.Lock()
+        self.visited: set[tuple[str, str, str]] = set()
+        self.managed: dict[tuple[str, str], str] = {}
+        self.seen_boms: set[tuple[str, str, str]] = set()
+        self.discovered: set[tuple[str, str, str | None]] = set()
+        self.downloaded = 0
+        self.present = 0
+
+    # -- artifact storage ------------------------------------------------------------------
+    def fetch_module_files(
+        self, group: str, artifact: str, version: str
+    ) -> tuple[bytes | None, bytes | None]:
+        pom_name = f"{artifact}-{version}.pom"
+        module_name = f"{artifact}-{version}.module"
+        pom = fetch_first(group, artifact, version, pom_name)
+        if pom is not None:
+            if store(self.cache, group, artifact, version, pom_name, pom):
+                self.downloaded += 1
+            else:
+                self.present += 1
+        module = fetch_first(group, artifact, version, module_name)
+        if module is not None:
+            if store(self.cache, group, artifact, version, module_name, module):
+                self.downloaded += 1
+            else:
+                self.present += 1
+        return pom, module
+
+    def fetch_artifacts(self, group: str, artifact: str, version: str, names: list[str]) -> None:
         for name in names:
             data = fetch_first(group, artifact, version, name)
             if data is None:
                 continue
-            if store(cache, group, artifact, version, name, data):
-                downloaded += 1
+            if store(self.cache, group, artifact, version, name, data):
+                self.downloaded += 1
             else:
-                present += 1
-        for target_group, target_artifact, target_version in redirects:
-            child_downloaded, child_present = fetch_module(
-                cache,
-                target_group,
-                target_artifact,
-                target_version,
-                pom_only,
-                visited,
-                depth + 1,
-            )
-            downloaded += child_downloaded
-            present += child_present
-    return downloaded, present
+                self.present += 1
+
+    # -- BOM management -------------------------------------------------------------------
+    def pom_properties(self, pom: dict, depth: int = 0) -> dict[str, str]:
+        properties = dict(pom["properties"])
+        parent = pom.get("parent")
+        if parent and all(parent) and depth < 2:
+            group, artifact, version = parent
+            pom_bytes, _ = self.fetch_module_files(group, artifact, version)
+            if pom_bytes is not None:
+                try:
+                    parent_pom = parse_pom(pom_bytes.decode("utf-8", "replace"))
+                except ET.ParseError:
+                    return properties
+                parent_props = self.pom_properties(parent_pom, depth + 1)
+                parent_props.update(properties)
+                properties = parent_props
+        for key, value in list(properties.items()):
+            properties[key] = substitute(value, properties) or value
+        return properties
+
+    def load_bom(self, group: str, artifact: str, version: str, depth: int = 0) -> None:
+        key = (group, artifact, version)
+        with self.lock:
+            if key in self.seen_boms or depth > 3:
+                return
+            self.seen_boms.add(key)
+        pom_bytes, _ = self.fetch_module_files(group, artifact, version)
+        if pom_bytes is None:
+            return
+        try:
+            pom = parse_pom(pom_bytes.decode("utf-8", "replace"))
+        except ET.ParseError:
+            return
+        properties = self.pom_properties(pom)
+        for dep_group, dep_artifact, dep_version, scope, dep_type in pom["managed"]:
+            dep_version = substitute(dep_version, properties)
+            if not dep_group or not dep_artifact or not dep_version:
+                continue
+            if scope == "import" and dep_type in (None, "pom"):
+                self.load_bom(dep_group, dep_artifact, dep_version, depth + 1)
+            else:
+                with self.lock:
+                    self.managed.setdefault((dep_group, dep_artifact), dep_version)
+
+    def managed_version(self, group: str, artifact: str) -> str | None:
+        with self.lock:
+            managed = self.managed.get((group, artifact))
+        if managed:
+            return managed
+        # Last resort for a cache that already holds a sibling: never invent a version from an
+        # unrelated group, but a same-module cached version is better than dropping the edge.
+        versions = cached_versions(self.cache, group, artifact)
+        return versions[0] if versions else None
+
+    # -- module processing ----------------------------------------------------------------
+    def process(
+        self, group: str, artifact: str, version: str, depth: int = 0
+    ) -> list[tuple[str, str, str | None]]:
+        key = (group, artifact, version)
+        with self.lock:
+            if key in self.visited or depth > 6:
+                return []
+            self.visited.add(key)
+
+        pom_bytes, module_bytes = self.fetch_module_files(group, artifact, version)
+        names: list[str] = []
+        redirects: list[tuple[str, str, str]] = []
+        dependencies: list[tuple[str, str, str | None]] = []
+        if module_bytes is not None:
+            module_names, redirects, module_deps = module_info(module_bytes)
+            names.extend(module_names)
+            dependencies.extend(module_deps)
+
+        properties: dict[str, str] = {}
+        if pom_bytes is not None:
+            try:
+                pom = parse_pom(pom_bytes.decode("utf-8", "replace"))
+            except ET.ParseError:
+                pom = None
+            if pom is not None:
+                properties = self.pom_properties(pom)
+                local_managed = dict(self.managed)
+                for dep_group, dep_artifact, dep_version, scope, dep_type in pom["managed"]:
+                    dep_version = substitute(dep_version, properties)
+                    if not dep_group or not dep_artifact or not dep_version:
+                        continue
+                    if scope == "import" and dep_type in (None, "pom"):
+                        self.load_bom(dep_group, dep_artifact, dep_version)
+                    else:
+                        local_managed.setdefault((dep_group, dep_artifact), dep_version)
+                for dep_group, dep_artifact, dep_version, scope, _ in pom["dependencies"]:
+                    if scope in ("test", "provided", "system"):
+                        continue
+                    dep_version = substitute(dep_version, properties) or local_managed.get(
+                        (dep_group, dep_artifact)
+                    )
+                    if dep_group and dep_artifact:
+                        dependencies.append((dep_group, dep_artifact, dep_version))
+        if not names:
+            names = [f"{artifact}-{version}{suffix}" for suffix in ARTIFACT_SUFFIXES]
+        if not self.pom_only:
+            self.fetch_artifacts(group, artifact, version, names)
+        for target in redirects:
+            dependencies.extend(self.process(*target, depth + 1))
+        return dependencies
 
 
-def warm_coordinate(
-    cache: Path,
-    coordinate: str,
-    pom_only: bool,
-    fetched: set[str],
-    lock: threading.Lock,
-) -> tuple[int, int]:
-    """Fetch one coordinate. Returns (files downloaded, files already present)."""
-    parsed = parse_coordinate(coordinate, cache)
-    if parsed is None:
-        return 0, 0
-    group, artifact, version = parsed
-    key = f"{group}:{artifact}:{version}"
-    with lock:
-        if key in fetched:
-            return 0, 0
-        fetched.add(key)
+def enqueue(
+    warmer: Warmer,
+    queue: deque,
+    seen: set,
+    group: str,
+    artifact: str,
+    version: str | None,
+) -> None:
+    if not version:
+        version = warmer.managed_version(group, artifact)
+    key = (group, artifact, version)
+    if key in seen:
+        return
+    seen.add(key)
+    queue.append(key)
 
-    downloaded, present = fetch_module(
-        cache, group, artifact, version, pom_only, set()
+
+def warm_repo(knav: Path, name: str, gradle_home: Path, cache: Path, pom_only: bool, jobs: int) -> bool:
+    root = repo_dir(name)
+    if not (root / ".git").is_dir():
+        log(f"[skip] {name}: {root} is not a cloned repository")
+        return True
+
+    log(f"\n=== {name} ({root}) ===")
+    report = knav_stats(knav, root, gradle_home).get("artifact_resolution", {})
+    warmer = Warmer(cache, pom_only, jobs)
+
+    for platform in report.get("platform_coordinates", []):
+        parsed = parse_coordinate(platform)
+        if parsed:
+            warmer.load_bom(*parsed)
+            warmer.process(*parsed)
+
+    queue: deque = deque()
+    seen: set = set()
+    for label in list(report.get("unresolved", [])) + list(report.get("platforms_unresolved", [])):
+        parts = label.split(":")
+        if len(parts) == 3 and all(parts):
+            enqueue(warmer, queue, seen, *parts)
+        elif len(parts) == 2 and all(parts):
+            enqueue(warmer, queue, seen, parts[0], parts[1], None)
+
+    while queue:
+        batch = list(queue)
+        queue.clear()
+        with ThreadPoolExecutor(max_workers=max(1, jobs)) as pool:
+            futures = [pool.submit(warmer.process, g, a, v) for g, a, v in batch]
+            for future in as_completed(futures):
+                for dep_group, dep_artifact, dep_version in future.result():
+                    enqueue(warmer, queue, seen, dep_group, dep_artifact, dep_version)
+        log(f"  graph: {len(warmer.visited)} modules visited, {len(queue)} queued")
+
+    after = knav_stats(knav, root, gradle_home).get("artifact_resolution", {})
+    log(
+        f"  files: +{warmer.downloaded} downloaded, {warmer.present} already cached | "
+        f"artifacts {after.get('resolved', 0)}/{after.get('declared', 0)} resolved, "
+        f"{len(after.get('unresolved', []))} missing"
     )
-    status = "ok" if downloaded or present else "missing"
-    log(f"  [{status}] {coordinate} (+{downloaded} new, {present} cached)")
-    return downloaded, present
+    return True
 
 
 def knav_stats(knav: Path, root: Path, gradle_home: Path) -> dict:
@@ -317,64 +544,6 @@ def knav_stats(knav: Path, root: Path, gradle_home: Path) -> dict:
     return json.loads(proc.stdout)
 
 
-def warm_repo(
-    knav: Path,
-    name: str,
-    gradle_home: Path,
-    cache: Path,
-    pom_only: bool,
-    jobs: int,
-    max_rounds: int,
-) -> bool:
-    root = repo_dir(name)
-    if not (root / ".git").is_dir():
-        log(f"[skip] {name}: {root} is not a cloned repository")
-        return True
-
-    log(f"\n=== {name} ({root}) ===")
-    fetched: set[str] = set()
-    lock = threading.Lock()
-    for round_index in range(1, max_rounds + 1):
-        report = knav_stats(knav, root, gradle_home).get("artifact_resolution", {})
-        missing = list(report.get("unresolved", []))
-        missing += list(report.get("platforms_unresolved", []))
-        # Keep order stable and drop duplicates.
-        missing = list(dict.fromkeys(missing))
-        declared = report.get("declared", 0)
-        resolved = report.get("resolved", 0)
-        log(
-            f"round {round_index}: declared={declared} resolved={resolved} "
-            f"missing={len(missing)}"
-        )
-        if not missing:
-            return True
-
-        with ThreadPoolExecutor(max_workers=max(1, jobs)) as pool:
-            futures = [
-                pool.submit(warm_coordinate, cache, coordinate, pom_only, fetched, lock)
-                for coordinate in missing
-            ]
-            new_files = 0
-            for future in as_completed(futures):
-                downloaded, _ = future.result()
-                new_files += downloaded
-        if new_files == 0:
-            # Everything this round was already cached: only keep going when the cache
-            # still resolves more than the pre-round snapshot (KMP redirects can land
-            # artifacts that a previous stats run could not see yet).
-            after = knav_stats(knav, root, gradle_home).get("artifact_resolution", {})
-            if after.get("resolved", 0) <= resolved:
-                log(f"  closure stalled with {len(missing)} coordinates left (404 or no version)")
-                return False
-
-    report = knav_stats(knav, root, gradle_home).get("artifact_resolution", {})
-    log(
-        f"stopped after {max_rounds} rounds: declared={report.get('declared', 0)} "
-        f"resolved={report.get('resolved', 0)} unresolved={len(report.get('unresolved', []))}"
-    )
-    return False
-
-
 def main() -> int:
     parser = argparse.ArgumentParser(
         description="Warm a Gradle modules cache for the corpus without running Gradle."
@@ -389,7 +558,6 @@ def main() -> int:
     parser.add_argument("--knav", type=Path, default=DEFAULT_KNAV, help="knav binary")
     parser.add_argument("--pom-only", action="store_true", help="fetch POM/.module metadata only")
     parser.add_argument("--jobs", type=int, default=8, help="parallel downloads (default: 8)")
-    parser.add_argument("--max-rounds", type=int, default=8, help="closure rounds per repo")
     args = parser.parse_args()
 
     if not args.knav.is_file():
@@ -404,9 +572,7 @@ def main() -> int:
     log(f"cache: {cache}")
     ok = True
     for name in repos:
-        ok = warm_repo(
-            args.knav, name, args.gradle_home, cache, args.pom_only, args.jobs, args.max_rounds
-        ) and ok
+        ok = warm_repo(args.knav, name, args.gradle_home, cache, args.pom_only, args.jobs) and ok
     return 0 if ok else 1
 
 

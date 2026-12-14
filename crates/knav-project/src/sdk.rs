@@ -605,6 +605,10 @@ pub struct ArtifactResolution {
     pub platforms_resolved: usize,
     #[serde(default)]
     pub platforms_unresolved: Vec<String>,
+    /// Every declared `platform(...)` / `enforcedPlatform(...)` coordinate, sorted. The
+    /// benchmark dependency warmer needs the BOM POMs to pin versionless transitives.
+    #[serde(default)]
+    pub platform_coordinates: Vec<String>,
     /// Coordinates whose cached POM or `.module` metadata exists but could not be read or
     /// parsed. The artifact itself may still resolve, but its transitive graph (or managed
     /// versions) is dropped, so this is reported instead of silently disappearing (#559).
@@ -722,6 +726,11 @@ fn build_artifact_resolution(
         }
     }
     declared.retain(|coord| !platform_coords.contains(coord));
+    report.platform_coordinates = platform_coords
+        .iter()
+        .map(|(g, a, v)| declared_label(g, a, v.as_deref()))
+        .collect();
+    report.platform_coordinates.sort();
 
     let mut gradle = cache_root.map(|path| ArtifactRootReport {
         name: "gradle_modules".to_string(),
@@ -5506,6 +5515,10 @@ mod tests {
         assert_eq!(report.unresolved, vec!["org.example:absent:1.0".to_string()]);
         assert_eq!(report.platforms_declared, 1);
         assert_eq!(report.platforms_resolved, 1);
+        assert_eq!(
+            report.platform_coordinates,
+            vec!["androidx.compose:compose-bom:2024.09.00".to_string()]
+        );
         let gradle = report
             .roots
             .iter()

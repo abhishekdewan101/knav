@@ -107,6 +107,9 @@ enum Commands {
         root: PathBuf,
         #[arg(long)]
         static_only: bool,
+        /// Print every selected global library (coordinate and path).
+        #[arg(long)]
+        libraries: bool,
     },
     /// Measure cold or warm workspace indexing speed and memory
     Index {
@@ -220,7 +223,11 @@ fn main() -> Result<()> {
                 static_project_only: static_only,
             })?;
         }
-        Commands::Inspect { root, static_only } => {
+        Commands::Inspect {
+            root,
+            static_only,
+            libraries,
+        } => {
             let t0 = Instant::now();
             let model = if static_only {
                 WorkspaceModel::discover_static_only(&root)?
@@ -240,6 +247,17 @@ fn main() -> Result<()> {
                     .unwrap_or_else(|| "none".to_string())
             );
             println!("Global libraries: {}", model.global_libraries.len());
+            if libraries {
+                let mut libs: Vec<_> = model.global_libraries.iter().collect();
+                libs.sort_by(|a, b| a.jar_path.cmp(&b.jar_path));
+                for lib in libs {
+                    println!(
+                        "  {} {}",
+                        lib.coordinates.as_deref().unwrap_or("-"),
+                        lib.jar_path.display()
+                    );
+                }
+            }
             for m in model.modules.iter().take(25) {
                 println!(
                     "  {} (android={}, ns={:?}, deps={})",
