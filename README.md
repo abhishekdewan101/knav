@@ -63,18 +63,18 @@ To stay under half a second for warm startup and sub-millisecond median queries:
 
 ![knav capability and progress dashboard](docs/assets/knav-progress.svg)
 
-**NowInAndroid KNAV Score: 86.56 -> 88.06** (+1.50) over 26 recorded points across 76 loop iterations (start 2026-12-10, latest 2026-12-13). Synth250 holds at **100.00**.
+**NowInAndroid KNAV Score: 86.56 -> 88.06** (+1.50) over 27 recorded points across 77 loop iterations (start 2026-12-10, latest 2026-12-13). Synth250 holds at **100.00**.
 
 ### LSP Capability Scorecard (What Works & What's Improving)
 
 | Key LSP Functionality | What It Means in Your Editor | Today | Goal | Progress |
 | --- | --- | ---: | ---: | --- |
 | **Jump to Definition (`Strict`)** | *Cmd-Click a class, function, Compose tag, or XML `R.string` and land on the exact right symbol without guessing* *(Types 89.7%, Calls 87.7%, Members 77.5%, Named Args 92.0%)* | **86.7%** | 95.0% | `█████████░` 86.7% |
-| **Live Typing Autocomplete (Top-1 / Top-5)** | *While typing half a word, the exact symbol you want appears at #1 (or in the Top 5) with no lookahead cheating* | **57.2%** / 70.2% | 80% / 95% | `██████░░░░` 57.2% (Top-1) |
+| **Live Typing Autocomplete (Top-1 / Top-5)** | *While typing half a word, the exact symbol you want appears at #1 (or in the Top 5) with no lookahead cheating* | **63.8%** / 75.8% | 80% / 95% | `██████░░░░` 63.8% (Top-1) |
 | **Dot-Menu Suggestions (`expr.`)** | *Pressing `.` after an object shows the right methods/properties immediately* | **23.3%** | 75.0% | `██░░░░░░░░` 23.3% |
 | **Find All Uses & Safe Rename** | *Renaming a symbol or finding all callers across Kotlin, Java, and Android XML catches every real reference without breaking code* *(3,894 / 3,974 `I1`–`I5` checks across 13 repos)* | **98.0%** | 100.0% | `██████████` 98.0% |
 | **Multi-App Android Compatibility** | *Out-of-the-box accuracy across 12 real open-source Android, Compose, Java-interop, and KMP repositories* | **85.1%** *(Strict 82.7%)* | 92.0% | `█████████░` 85.1% |
-| **Instant Speed & Memory** | *Zero-JVM warm startup, Go-to-Def p95, live edit p95, and RAM usage on NowInAndroid* | **182 ms** · **305 MB** *(Def p95 1.4 ms, Edit p95 3.2 ms)* | <500 ms · <400 MB | `██████████` Within budget |
+| **Instant Speed & Memory** | *Zero-JVM warm startup, Go-to-Def p95, live edit p95, and RAM usage on NowInAndroid* | **192 ms** · **299 MB** *(Def p95 1.4 ms, Edit p95 3.1 ms)* | <500 ms · <400 MB | `██████████` Within budget |
 
 <details>
 <summary>Recorded iteration milestones</summary>
@@ -107,6 +107,7 @@ To stay under half a second for warm startup and sub-millisecond median queries:
 | 73 | 2026-12-13 | **88.06** | +0.01 | **86.79** | **84.99** | 57.8% | waves 10-11: autocomplete ranking and recall (NIA top1 43.3 -> 57.8, expr. 11.9 -> 14.2), package/type-position completion |
 | 75 | 2026-12-13 | **88.06** | +0.00 | **86.72** | **85.11** | 57.2% | waves 16-17: measurement-tooling integrity (stable anchors, honest latency gates) and resolver fixes (SAM, context receivers, Strict-only fallback, empty lambda params) |
 | 76 | 2026-12-13 | **88.06** | +0.00 | **86.72** | **85.11** | 57.2% | wave 18: SafeArgs tree-delete/binding-signature/cross-module args (+perf fix), Compose listing stamps, dialog/changelog |
+| 77 | 2026-12-13 | **88.06** | +0.00 | **86.72** | **85.11** | 63.8% | Wave 20: completion top1 57.2 -> 63.8 (NIA) and 66.0 -> 77.8 (synth), 12-app avg 51.98 -> 56.48; I2 Strict shape fixes |
 
 </details>
 <!-- progress:end -->
@@ -122,11 +123,11 @@ Measured on Apple Silicon across twelve real-world Android / Kotlin / Compose / 
 
 | Target Workspace | Ecosystem | Modules | Files | Binary Classes | KNAV Score | Completion Top-1 / Top-5 | Warm Startup | RSS | Go-to-Def p95 |
 | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| **Synth250** (synthetic) | 250-Module Compose + Java Monorepo | 251 | 2,246 | 13,967 | **100.00** | **66.0%** / 69.2% | **214 ms** | 178 MB | 0.09 ms |
+| **Synth250** (synthetic) | 250-Module Compose + Java Monorepo | 251 | 2,246 | 13,967 | **100.00** | **77.8%** / 82.2% | **212 ms** | 178 MB | 0.10 ms |
 | **[Coil](https://github.com/coil-kt/coil)** | KMP + Compose + Android | 29 | 497 | 32,797 | **95.76** | **59.5%** / 75.8% | **266 ms** | 347 MB | 1.37 ms |
 | **[Thunderbird](https://github.com/thunderbird/thunderbird-android)** | Multi-module mail app | 158 | 4,027 | 22,520 | **89.29** | **54.5%** / 68.8% | **749 ms** | 604 MB | 1.46 ms |
 | **[DuckDuckGo](https://github.com/duckduckgo/Android)** | Large production Android app | 203 | 7,002 | 31,435 | **88.75** | **57.0%** / 70.5% | **1238 ms** | 1301 MB | 2.16 ms |
-| **[NowInAndroid](https://github.com/android/nowinandroid)** | Official Compose + Hilt App | 37 | 351 | 27,855 | **88.06** | **57.2%** / 70.2% | **182 ms** | 305 MB | 1.35 ms |
+| **[NowInAndroid](https://github.com/android/nowinandroid)** | Official Compose + Hilt App | 37 | 351 | 27,855 | **88.06** | **63.8%** / 75.8% | **192 ms** | 299 MB | 1.38 ms |
 | **[CatchUp](https://github.com/ZacSweers/CatchUp)** | Android (Circuit + Metro + Compose) | 35 | 251 | 23,036 | **86.85** | **53.0%** / 64.5% | **200 ms** | 223 MB | 2.00 ms |
 | **[Metro](https://github.com/ZacSweers/metro)** | Kotlin DI + Compiler Plugin + KMP | 30 | 769 | 37,243 | **86.13** | **46.2%** / 58.8% | **335 ms** | 449 MB | 1.96 ms |
 | **[Circuit](https://github.com/slackhq/circuit)** | Compose + KMP Presenter/UI | 46 | 614 | 51,481 | **85.60** | **52.2%** / 70.0% | **272 ms** | 550 MB | 1.69 ms |
@@ -150,14 +151,14 @@ Sorted by gap to target.
 | Metro | **86.13** | 91.01 | +4.88 | members 80.0 | 46.2% | 90.0% |
 | Arrow | **85.20** | 89.47 | +4.27 | members 76.0 | 36.2% | 78.2% |
 | CatchUp | **86.85** | 90.87 | +4.02 | members 83.9 | 53.0% | 94.5% |
-| NowInAndroid | **88.06** | 92.00 | +3.94 | members 81.5 | 57.2% | 94.0% |
+| NowInAndroid | **88.06** | 92.00 | +3.94 | members 81.5 | 63.8% | 94.0% |
 | DuckDuckGo | **88.75** | 92.62 | +3.87 | calls 75.8 | 57.0% | 97.8% |
 | OkHttp | **84.79** | 88.38 | +3.59 | calls 68.9 | 65.8% | 98.5% |
 | Thunderbird | **89.29** | 92.52 | +3.23 | calls 78.8 | 54.5% | 94.5% |
 | Circuit | **85.60** | 88.58 | +2.98 | members 76.7 | 52.2% | 94.8% |
 | NewPipe | **82.40** | 85.09 | +2.69 | members 78.4 | 50.2% | 97.8% |
 | SQLDelight | **73.46** | 74.10 | +0.64 | members 68.3 | 44.5% | 85.5% |
-| Synth250 | **100.00** | 100.00 | +0.00 | types 100.0 | 66.0% | 100.0% |
+| Synth250 | **100.00** | 100.00 | +0.00 | types 100.0 | 77.8% | 100.0% |
 | Coil | **95.76** | 95.00 | -0.76 | members 91.3 | 59.5% | 98.5% |
 <!-- performance:end -->
 
