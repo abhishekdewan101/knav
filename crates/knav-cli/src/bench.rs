@@ -2418,8 +2418,18 @@ pub fn run_benchmark(
                         .position(|c| c.label == q.name)
                         .map(|p| p + 1)
                         .unwrap_or(0);
-                    sample_zero_prefix_misses
-                        .push(format!("{:?}:{} (prefix=., rank={rank})", q.kind, q.name));
+                    let top: Vec<&str> = res
+                        .items
+                        .iter()
+                        .take(5)
+                        .map(|c| c.label.as_str())
+                        .collect();
+                    sample_zero_prefix_misses.push(format!(
+                        "{:?}:{} (prefix=., rank={rank}, top=[{}])",
+                        q.kind,
+                        q.name,
+                        top.join(",")
+                    ));
                 }
             }
         }
@@ -5046,17 +5056,19 @@ fn kb_to_mb(kb: f64) -> Option<f64> {
     positive_to_mb(kb, 1024.0)
 }
 
+#[cfg(any(unix, test))]
 fn bytes_to_mb(bytes: f64) -> Option<f64> {
     positive_to_mb(bytes, 1024.0 * 1024.0)
 }
 
 /// `ru_maxrss` unit: bytes on macOS/BSD, kibibytes on Linux. A wrong unit is a silent
 /// 1024x memory report, so it is a named constant with a unit test, not an inline guess.
-#[cfg(target_os = "macos")]
+#[cfg(all(unix, target_os = "macos"))]
 const MAXRSS_IS_BYTES: bool = true;
-#[cfg(not(target_os = "macos"))]
+#[cfg(all(unix, not(target_os = "macos")))]
 const MAXRSS_IS_BYTES: bool = false;
 
+#[cfg(any(unix, test))]
 fn maxrss_to_mb(maxrss: f64, is_bytes: bool) -> Option<f64> {
     if is_bytes {
         bytes_to_mb(maxrss)
@@ -5069,6 +5081,7 @@ fn maxrss_to_mb(maxrss: f64, is_bytes: bool) -> Option<f64> {
 ///
 /// Unlike [`current_rss_mb`] this never shrinks, so sampling it before the cold index is
 /// dropped preserves the cold-index peak (#493).
+#[cfg(unix)]
 pub fn peak_rss_mb() -> Option<f64> {
     use std::mem::MaybeUninit;
     let mut usage = MaybeUninit::<libc::rusage>::uninit();
@@ -5080,6 +5093,11 @@ pub fn peak_rss_mb() -> Option<f64> {
     }
     let usage = unsafe { usage.assume_init() };
     maxrss_to_mb(usage.ru_maxrss as f64, MAXRSS_IS_BYTES)
+}
+
+#[cfg(not(unix))]
+pub fn peak_rss_mb() -> Option<f64> {
+    None
 }
 
 /// Signed RSS growth between the warm and post-churn samples. `None` when either point is

@@ -1,8 +1,8 @@
-# knav for VS Code
+# knav for Cursor / Open VSX / VS Code
 
-First-class VS Code client for [knav](https://github.com/abhishekdewan101/knav), a zero-JVM
+First-class editor extension (published on [Open VSX](https://open-vsx.org/extension/knav/knav-vscode) for Cursor, Windsurf, VSCodium, and compatible editors, with `.vsix` packages on GitHub Releases for official VS Code) for [knav](https://github.com/abhishekdewan101/knav), a zero-JVM
 Kotlin / Java / Android language server written in Rust. The extension spawns
-`knav serve` over stdio and wires it into VS Code with
+`knav serve` over stdio and wires it into the editor with
 [`vscode-languageclient`](https://github.com/microsoft/vscode-languageserver-node).
 
 ## Features
@@ -21,37 +21,31 @@ and safe `prepareRename` / `rename`.
   mapped to TextMate scopes in `contributes.semanticTokenScopes`, so themes and
   `editor.semanticTokenColorCustomizations` can style them.
 
-## Requirements
+## Requirements & Setup
 
 - VS Code 1.91 or newer.
-- The `knav` binary, either on `PATH` or configured through `knav.serverPath`.
-  Build it from the repository root with `cargo build --release`; the binary is
-  `target/release/knav`.
+- The `knav` language server binary.
 
-## Run / install
+If `knav` is not already installed when you open a Kotlin or Java workspace, the extension guides you through setup automatically:
 
-From this directory (`editors/vscode-extension`):
+1. **Download prebuilt binary (Recommended — no Rust required):** Click **Download knav** in the prompt (or run **knav: Install or Download Language Server** from the Command Palette) to fetch the matching SHA-256-verified binary from GitHub Releases into VS Code storage.
+2. **Install from crates.io via Cargo:** Run `cargo install knav` (the extension can run this for you in an integrated terminal, or point you to [rustup.rs](https://rustup.rs) if Cargo is not installed yet).
+3. **Use an existing binary:** Click **Locate Binary...** or set `knav.serverPath` to your local `knav` executable.
 
-```bash
-npm install
-npm run compile
-# F5 in VS Code (Run Extension) or:
-npx vsce package --out knav-vscode.vsix
-code --install-extension knav-vscode.vsix
-```
+The extension automatically looks for `knav` on `PATH`, in its managed download cache, and in common install directories (`~/.cargo/bin`, `~/.local/bin`, `/opt/homebrew/bin`, `/usr/local/bin`).
 
-Open a Kotlin/Java workspace (one with `settings.gradle(.kts)`, `.knav`, or any
-`.kt` file) and the extension activates automatically.
-
-## Settings
+## Commands & Settings
 
 | Setting | Default | Description |
 | --- | --- | --- |
-| `knav.serverPath` | `"knav"` | Absolute path to the executable, or a command name resolved on `PATH`. |
+| `knav.serverPath` | `"knav"` | Absolute path to the executable, or a command name resolved on `PATH` (default `knav` also checks managed downloads and `~/.cargo/bin`). |
 | `knav.extraArgs` | `[]` | Extra arguments appended after `serve`. |
 | `knav.trace.server` | `"off"` | LSP tracing: `off`, `messages`, or `verbose` (shown in the knav output channel). |
 
-Commands: **knav: Restart Language Server** and **knav: Show Server Output**.
+Commands:
+- **knav: Install or Download Language Server**
+- **knav: Restart Language Server**
+- **knav: Show Server Output**
 
 ## Multi-root workspaces
 

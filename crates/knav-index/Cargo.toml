@@ -1,8 +1,13 @@
 [package]
 name = "knav-index"
+description = "Incremental multi-module workspace index and disk cache for the knav language server"
 version.workspace = true
 edition.workspace = true
+rust-version.workspace = true
 license.workspace = true
+repository.workspace = true
+keywords.workspace = true
+categories.workspace = true
 
 [dependencies]
 anyhow.workspace = true

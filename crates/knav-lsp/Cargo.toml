@@ -1,8 +1,13 @@
 [package]
 name = "knav-lsp"
+description = "LSP 3.17 protocol engine for the knav Kotlin, Java, Jetpack Compose, and Android language server"
 version.workspace = true
 edition.workspace = true
+rust-version.workspace = true
 license.workspace = true
+repository.workspace = true
+keywords.workspace = true
+categories.workspace = true
 
 [dependencies]
 anyhow.workspace = true

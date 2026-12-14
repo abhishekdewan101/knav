@@ -7,7 +7,13 @@ import {
   Trace,
   TransportKind,
 } from 'vscode-languageclient/node';
-import { buildServerArgs, folderDocumentSelectorPattern, resolveServerPath } from './server';
+import { openSetupWizard, promptMissingBinary } from './installer';
+import {
+  buildServerArgs,
+  folderDocumentSelectorPattern,
+  managedServerBinaryPath,
+  resolveServerPath,
+} from './server';
 
 interface FolderClient {
   key: string;
@@ -25,12 +31,15 @@ export interface KnavApi {
 
 const WATCH_GLOB = '**/*.{kt,kts,java,xml,gradle,toml,json}';
 
+let extensionContext: vscode.ExtensionContext | undefined;
 let outputChannel: vscode.LogOutputChannel | undefined;
 let statusBarItem: vscode.StatusBarItem | undefined;
 const clients = new Map<string, FolderClient>();
 let missingBinaryReported = false;
+let binaryMissing = false;
 
 export async function activate(context: vscode.ExtensionContext): Promise<KnavApi> {
+  extensionContext = context;
   outputChannel = vscode.window.createOutputChannel('knav Language Server', { log: true });
   statusBarItem = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Right, 100);
   statusBarItem.command = 'knav.showServerOutput';
@@ -44,6 +53,12 @@ export async function activate(context: vscode.ExtensionContext): Promise<KnavAp
       await restartAll();
     }),
     vscode.commands.registerCommand('knav.showServerOutput', () => outputChannel?.show(true)),
+    vscode.commands.registerCommand('knav.installServer', async () => {
+      const configured = vscode.workspace
+        .getConfiguration('knav')
+        .get<string>('serverPath', 'knav');
+      await openSetupWizard(context, outputChannel, configured, restartAll);
+    }),
     vscode.workspace.onDidChangeConfiguration((event) => void onConfigurationChanged(event)),
     vscode.workspace.onDidChangeWorkspaceFolders(() => void syncClients()),
   );
@@ -110,6 +125,7 @@ async function syncClients(): Promise<void> {
 async function restartAll(): Promise<void> {
   await stopAll();
   missingBinaryReported = false;
+  binaryMissing = false;
   await syncClients();
 }
 
@@ -141,12 +157,17 @@ async function startClient(
 ): Promise<LanguageClient | undefined> {
   const config = vscode.workspace.getConfiguration('knav', folder?.uri);
   const configured = config.get<string>('serverPath', 'knav');
-  const command = resolveServerPath(configured);
+  const managedPath = extensionContext
+    ? managedServerBinaryPath(extensionContext.globalStorageUri.fsPath)
+    : undefined;
+  const command = resolveServerPath(configured, { managedBinaryPath: managedPath });
   if (!command) {
+    binaryMissing = true;
     reportMissingBinary(configured);
     return undefined;
   }
   missingBinaryReported = false;
+  binaryMissing = false;
 
   const args = buildServerArgs(config.get<unknown[]>('extraArgs', []));
   const cwd = folder?.uri.fsPath;
@@ -196,9 +217,15 @@ async function startClient(
     outputChannel?.appendLine(`[knav] failed to start: ${String(err)}`);
     watcher.dispose();
     void vscode.window
-      .showErrorMessage(`knav language server failed to start: ${String(err)}`, 'Show Output')
+      .showErrorMessage(
+        `knav language server failed to start: ${String(err)}`,
+        'Setup / Reinstall',
+        'Show Output',
+      )
       .then((choice) => {
-        if (choice === 'Show Output') {
+        if (choice === 'Setup / Reinstall') {
+          void vscode.commands.executeCommand('knav.installServer');
+        } else if (choice === 'Show Output') {
           outputChannel?.show(true);
         }
       });
@@ -239,15 +266,12 @@ function reportMissingBinary(configured: string): void {
     return;
   }
   missingBinaryReported = true;
-  const message = `knav server binary not found: "${configured}". Set "knav.serverPath" to the knav executable or install knav on PATH.`;
-  outputChannel?.appendLine(`[knav] ${message}`);
-  void vscode.window.showErrorMessage(message, 'Open Settings', 'Show Output').then((choice) => {
-    if (choice === 'Open Settings') {
-      void vscode.commands.executeCommand('workbench.action.openSettings', 'knav.serverPath');
-    } else if (choice === 'Show Output') {
-      outputChannel?.show(true);
-    }
-  });
+  outputChannel?.appendLine(
+    `[knav] server binary not found ("${configured}"); prompting setup wizard.`,
+  );
+  if (extensionContext) {
+    void promptMissingBinary(extensionContext, outputChannel, configured, restartAll);
+  }
 }
 
 function runningClients(): LanguageClient[] {
@@ -267,10 +291,17 @@ function updateStatusBar(): void {
     statusBarItem.tooltip = `knav language server running (${running}/${total} workspace folder${
       total === 1 ? '' : 's'
     })`;
+    statusBarItem.command = 'knav.showServerOutput';
     statusBarItem.backgroundColor = undefined;
+  } else if (binaryMissing) {
+    statusBarItem.text = '$(cloud-download) knav: Setup';
+    statusBarItem.tooltip = 'knav binary not found. Click to download or install knav.';
+    statusBarItem.command = 'knav.installServer';
+    statusBarItem.backgroundColor = new vscode.ThemeColor('statusBarItem.warningBackground');
   } else {
     statusBarItem.text = '$(error) knav';
     statusBarItem.tooltip = 'knav language server is not running. Click to show the server output.';
+    statusBarItem.command = 'knav.showServerOutput';
     statusBarItem.backgroundColor = new vscode.ThemeColor('statusBarItem.warningBackground');
   }
 }

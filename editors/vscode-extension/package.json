@@ -5,6 +5,20 @@
   "version": "0.1.0",
   "publisher": "knav",
   "license": "MIT",
+  "icon": "media/icon.png",
+  "galleryBanner": {
+    "color": "#1E1E2E",
+    "theme": "dark"
+  },
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/abhishekdewan101/knav.git",
+    "directory": "editors/vscode-extension"
+  },
+  "homepage": "https://github.com/abhishekdewan101/knav#readme",
+  "bugs": {
+    "url": "https://github.com/abhishekdewan101/knav/issues"
+  },
   "engines": {
     "vscode": "^1.91.0"
   },
@@ -29,7 +43,8 @@
     "workspaceContains:settings.gradle",
     "workspaceContains:.knav",
     "onCommand:knav.restartServer",
-    "onCommand:knav.showServerOutput"
+    "onCommand:knav.showServerOutput",
+    "onCommand:knav.installServer"
   ],
   "capabilities": {
     "untrustedWorkspaces": {
@@ -215,7 +230,7 @@
           "type": "string",
           "default": "knav",
           "scope": "resource",
-          "description": "Path to the knav executable, or a command name resolved on PATH (for example `knav`)."
+          "description": "Path to the knav executable, or a command name resolved on PATH (default `knav`, which also checks managed downloads and ~/.cargo/bin)."
         },
         "knav.extraArgs": {
           "type": "array",
@@ -247,6 +262,10 @@
       {
         "command": "knav.showServerOutput",
         "title": "knav: Show Server Output"
+      },
+      {
+        "command": "knav.installServer",
+        "title": "knav: Install or Download Language Server"
       }
     ]
   },

@@ -1,0 +1,210 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Existing git tag to publish (defaults to current ref)'
+        required: false
+        type: string
+      publish_crates:
+        description: 'Publish crates to crates.io'
+        required: false
+        default: true
+        type: boolean
+      publish_extension:
+        description: 'Publish extension to Open VSX (Cursor, Windsurf, VSCodium, etc.)'
+        required: false
+        default: true
+        type: boolean
+
+permissions:
+  contents: write
+
+jobs:
+  build-binaries:
+    name: Build ${{ matrix.target }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-14
+            target: aarch64-apple-darwin
+            archive: knav-aarch64-apple-darwin.tar.gz
+            bin: knav
+          - os: macos-14
+            target: x86_64-apple-darwin
+            archive: knav-x86_64-apple-darwin.tar.gz
+            bin: knav
+          - os: ubuntu-24.04
+            target: x86_64-unknown-linux-gnu
+            archive: knav-x86_64-unknown-linux-gnu.tar.gz
+            bin: knav
+          - os: ubuntu-24.04-arm
+            target: aarch64-unknown-linux-gnu
+            archive: knav-aarch64-unknown-linux-gnu.tar.gz
+            bin: knav
+          - os: windows-latest
+            target: x86_64-pc-windows-msvc
+            archive: knav-x86_64-pc-windows-msvc.zip
+            bin: knav.exe
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+
+      - name: Cache Cargo dependencies
+        uses: Swatinem/rust-cache@v2
+        with:
+          key: release-${{ matrix.target }}
+
+      - name: Build knav release binary
+        run: cargo build --release --locked --package knav --target ${{ matrix.target }}
+
+      - name: Package Unix archive
+        if: runner.os != 'Windows'
+        shell: bash
+        run: |
+          mkdir -p dist/stage
+          cp "target/${{ matrix.target }}/release/${{ matrix.bin }}" dist/stage/
+          cp LICENSE README.md dist/stage/
+          tar -C dist/stage -czf "dist/${{ matrix.archive }}" "${{ matrix.bin }}" LICENSE README.md
+
+      - name: Package Windows archive
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path dist\stage | Out-Null
+          Copy-Item "target\${{ matrix.target }}\release\${{ matrix.bin }}" dist\stage\
+          Copy-Item LICENSE, README.md dist\stage\
+          Compress-Archive -Path dist\stage\* -DestinationPath "dist\${{ matrix.archive }}" -Force
+
+      - name: Upload binary archive
+        uses: actions/upload-artifact@v4
+        with:
+          name: binary-${{ matrix.target }}
+          path: dist/${{ matrix.archive }}
+
+  build-vsix:
+    name: Build VS Code extension
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: editors/vscode-extension
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+          cache-dependency-path: editors/vscode-extension/package-lock.json
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Type-check and run unit tests
+        run: |
+          npm run check
+          npm run test:unit
+
+      - name: Package VSIX
+        run: npx vsce package --out knav-vscode.vsix
+
+      - name: Upload VSIX
+        uses: actions/upload-artifact@v4
+        with:
+          name: vscode-vsix
+          path: editors/vscode-extension/knav-vscode.vsix
+
+  github-release:
+    name: Publish GitHub Release
+    needs: [build-binaries, build-vsix]
+    runs-on: ubuntu-latest
+    if: startsWith(github.ref, 'refs/tags/v') || (github.event_name == 'workflow_dispatch' && inputs.tag != '')
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Download all release artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: release-assets
+          merge-multiple: true
+
+      - name: Generate SHA256SUMS.txt
+        working-directory: release-assets
+        run: |
+          sha256sum knav-*.tar.gz knav-*.zip knav-vscode.vsix > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+
+      - name: Create or update GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
+        run: |
+          if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
+            gh release upload "$RELEASE_TAG" release-assets/* --clobber
+          else
+            gh release create "$RELEASE_TAG" release-assets/* \
+              --title "knav $RELEASE_TAG" \
+              --generate-notes
+          fi
+
+  publish-crates:
+    name: Publish to crates.io
+    needs: [github-release]
+    runs-on: ubuntu-latest
+    if: |
+      (startsWith(github.ref, 'refs/tags/v') || inputs.publish_crates == true)
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Publish workspace crates in DAG order
+        env:
+          CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
+        run: |
+          if [ -z "${CARGO_REGISTRY_TOKEN:-}" ]; then
+            echo "::notice::CARGO_REGISTRY_TOKEN secret is not set; skipping crates.io publish."
+            exit 0
+          fi
+          ./scripts/publish-crates.sh
+
+  publish-openvsx:
+    name: Publish extension to Open VSX
+    needs: [github-release, build-vsix]
+    runs-on: ubuntu-latest
+    if: |
+      (startsWith(github.ref, 'refs/tags/v') || inputs.publish_extension == true)
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Download VSIX
+        uses: actions/download-artifact@v4
+        with:
+          name: vscode-vsix
+          path: dist
+
+      - name: Publish to Open VSX
+        env:
+          OVSX_PAT: ${{ secrets.OVSX_PAT }}
+        run: |
+          if [ -z "${OVSX_PAT:-}" ]; then
+            echo "::notice::OVSX_PAT secret is not set; skipping Open VSX publish."
+            exit 0
+          fi
+          npx --yes ovsx create-namespace knav -p "$OVSX_PAT" || true
+          npx --yes ovsx publish dist/knav-vscode.vsix -p "$OVSX_PAT"

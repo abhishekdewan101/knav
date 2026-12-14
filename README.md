@@ -181,7 +181,7 @@ cargo install knav
 
 Download the latest archive for macOS (Apple Silicon / Intel), Linux (`x86_64` / `arm64`), or Windows (`x86_64`) from [GitHub Releases](https://github.com/abhishekdewan101/knav/releases) and place `knav` on your `PATH`.
 
-> **Using VS Code?** You don't need to install `knav` manually — install the VS Code extension and click **Download knav** when prompted on first launch.
+> **Using Cursor, Windsurf, VSCodium, or VS Code?** You don't need to install `knav` manually — install the extension from [Open VSX](https://open-vsx.org/extension/knav/knav-vscode) (or the `.vsix` on GitHub Releases) and click **Download knav** when prompted on first launch.
 
 ### From source
 
@@ -225,9 +225,11 @@ More detail in [`editors/zed/README.md`](editors/zed/README.md).
 
 Source [`editors/neovim/knav.lua`](editors/neovim/knav.lua) (or drop it in `~/.config/nvim/lua/plugins/`). It registers `knav serve` for `kotlin` and `java`, roots on `settings.gradle(.kts)`, `.knav` or `.git`, and installs review-friendly keymaps.
 
-### VS Code
+### Cursor / Open VSX / VS Code
 
-Install **knav - Kotlin / Java / Android Language Server** from the VS Code Marketplace (or Open VSX). If `knav` is not already installed on your machine, the extension prompts you to download a prebuilt binary from GitHub Releases in one click, install via `cargo install knav`, or point at an existing executable.
+Search for **knav** in the Extensions sidebar in **Cursor**, **Windsurf**, **VSCodium**, or any [Open VSX](https://open-vsx.org/extension/knav/knav-vscode)-compatible editor. For official Microsoft VS Code, download `knav-vscode.vsix` from [GitHub Releases](https://github.com/abhishekdewan101/knav/releases) and run `code --install-extension knav-vscode.vsix`.
+
+If `knav` is not already installed on your machine, the extension prompts you to download a prebuilt binary from GitHub Releases in one click, install via `cargo install knav`, or point at an existing executable.
 
 To build and install the extension locally from [`editors/vscode-extension`](editors/vscode-extension):
 

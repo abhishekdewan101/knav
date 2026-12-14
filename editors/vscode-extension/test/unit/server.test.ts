@@ -2,7 +2,11 @@ import * as assert from 'node:assert/strict';
 import { test } from 'node:test';
 import {
   buildServerArgs,
+  commonSearchDirs,
   folderDocumentSelectorPattern,
+  isDefaultServerSetting,
+  managedServerBinaryPath,
+  resolveCargoPath,
   resolveServerPath,
 } from '../../src/server';
 
@@ -94,4 +98,84 @@ test('folderDocumentSelectorPattern normalises Windows separators', () => {
     folderDocumentSelectorPattern('C:\\work\\app\\'),
     'C:/work/app/**/*',
   );
+});
+
+test('resolveServerPath expands leading tilde paths', () => {
+  const resolved = resolveServerPath('~/bin/knav', {
+    platform: 'darwin',
+    homeDir: '/Users/alice',
+    fileExists: (candidate) => candidate === '/Users/alice/bin/knav',
+  });
+  assert.equal(resolved, '/Users/alice/bin/knav');
+});
+
+test('resolveServerPath checks managed binary before common dirs when not on PATH', () => {
+  const managed = managedServerBinaryPath('/Users/alice/vscode/knav', 'darwin');
+  const resolved = resolveServerPath('knav', {
+    platform: 'darwin',
+    envPath: '/usr/bin:/bin',
+    homeDir: '/Users/alice',
+    managedBinaryPath: managed,
+    fileExists: (candidate) =>
+      candidate === managed || candidate === '/Users/alice/.cargo/bin/knav',
+  });
+  assert.equal(resolved, managed);
+});
+
+test('resolveServerPath finds knav in ~/.cargo/bin when PATH is minimal', () => {
+  const resolved = resolveServerPath('knav', {
+    platform: 'darwin',
+    envPath: '/usr/bin:/bin',
+    homeDir: '/Users/alice',
+    fileExists: (candidate) => candidate === '/Users/alice/.cargo/bin/knav',
+  });
+  assert.equal(resolved, '/Users/alice/.cargo/bin/knav');
+});
+
+test('resolveServerPath does not use managed binary for a custom command name', () => {
+  const managed = managedServerBinaryPath('/Users/alice/vscode/knav', 'darwin');
+  const resolved = resolveServerPath('knav-custom', {
+    platform: 'darwin',
+    envPath: '/usr/bin:/bin',
+    homeDir: '/Users/alice',
+    managedBinaryPath: managed,
+    fileExists: (candidate) => candidate === managed,
+  });
+  assert.equal(resolved, undefined);
+});
+
+test('commonSearchDirs includes platform-specific user install directories', () => {
+  assert.deepEqual(commonSearchDirs('darwin', '/Users/alice'), [
+    '/Users/alice/.cargo/bin',
+    '/Users/alice/.local/bin',
+    '/opt/homebrew/bin',
+    '/usr/local/bin',
+  ]);
+  assert.deepEqual(commonSearchDirs('linux', '/home/alice'), [
+    '/home/alice/.cargo/bin',
+    '/home/alice/.local/bin',
+    '/usr/local/bin',
+  ]);
+  assert.deepEqual(
+    commonSearchDirs('win32', 'C:\\Users\\alice', 'C:\\Users\\alice\\AppData\\Local'),
+    ['C:\\Users\\alice\\.cargo\\bin', 'C:\\Users\\alice\\AppData\\Local\\knav\\bin'],
+  );
+});
+
+test('resolveCargoPath finds cargo in ~/.cargo/bin when missing from PATH', () => {
+  const resolved = resolveCargoPath({
+    platform: 'linux',
+    envPath: '/usr/bin:/bin',
+    homeDir: '/home/alice',
+    fileExists: (candidate) => candidate === '/home/alice/.cargo/bin/cargo',
+  });
+  assert.equal(resolved, '/home/alice/.cargo/bin/cargo');
+});
+
+test('isDefaultServerSetting detects blank and default knav values', () => {
+  assert.equal(isDefaultServerSetting(undefined), true);
+  assert.equal(isDefaultServerSetting(''), true);
+  assert.equal(isDefaultServerSetting('  knav  '), true);
+  assert.equal(isDefaultServerSetting('/usr/local/bin/knav'), false);
+  assert.equal(isDefaultServerSetting('knav-dev'), false);
 });
