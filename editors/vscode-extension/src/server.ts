@@ -121,13 +121,15 @@ function searchInDirs(
   fileExists: (candidate: string) => boolean,
 ): string | undefined {
   const seen = new Set<string>();
+  // Never append PATHEXT to a name that already has an extension (`knav.exe`).
+  const effectiveExtensions = pathApi.extname(command) ? [''] : extensions;
   for (const dir of dirs) {
     const trimmed = dir.trim();
     if (!trimmed || seen.has(trimmed)) {
       continue;
     }
     seen.add(trimmed);
-    for (const ext of extensions) {
+    for (const ext of effectiveExtensions) {
       const candidate = pathApi.join(trimmed, `${command}${ext}`);
       if (fileExists(candidate)) {
         return candidate;

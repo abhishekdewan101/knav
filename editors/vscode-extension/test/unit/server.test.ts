@@ -58,6 +58,21 @@ test('resolveServerPath returns undefined when the command is not on PATH', () =
   assert.equal(resolved, undefined);
 });
 
+test('resolveServerPath does not append PATHEXT to a name with an extension', () => {
+  const seen: string[] = [];
+  const resolved = resolveServerPath('knav.exe', {
+    platform: 'win32',
+    envPath: 'C:\\tools',
+    pathExt: '.EXE;.CMD',
+    fileExists: (candidate) => {
+      seen.push(candidate);
+      return candidate === 'C:\\tools\\knav.exe';
+    },
+  });
+  assert.equal(resolved, 'C:\\tools\\knav.exe');
+  assert.deepEqual(seen, ['C:\\tools\\knav.exe']);
+});
+
 test('resolveServerPath uses PATHEXT on Windows', () => {
   const resolved = resolveServerPath('knav', {
     platform: 'win32',
