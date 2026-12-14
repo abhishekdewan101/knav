@@ -278,7 +278,7 @@
     "compile": "tsc -p .",
     "watch": "tsc -w -p .",
     "check": "tsc -p . --noEmit",
-    "test:unit": "npm run compile && node --test out/test/unit/",
+    "test:unit": "npm run compile && node --test \"out/test/unit/*.test.js\"",
     "test:integration": "npm run compile && node out/test/runTest.js",
     "package": "npm run compile && vsce package --out knav-vscode.vsix"
   },
