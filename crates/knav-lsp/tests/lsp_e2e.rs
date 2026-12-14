@@ -1841,6 +1841,72 @@ fn deleted_parent_tree_refreshes_android_synthesis() {
     );
 }
 
+/// #549: a deleted `res/navigation` tree must drop the SafeArgs classes synthesized from it.
+/// The graph declares no `@+id`/`@` attributes, so its destinations live only in
+/// `android_res.navigation`.
+#[test]
+fn deleted_navigation_tree_drops_synthesized_safeargs() {
+    let (tmp, mut engine) = setup_e2e_workspace();
+    let root = std::fs::canonicalize(tmp.path()).unwrap();
+    let feed = root.join("feature/feed");
+    let nav = feed.join("src/main/res/navigation");
+    std::fs::create_dir_all(&nav).unwrap();
+    let graph = nav.join("nav_graph.xml");
+    std::fs::write(
+        &graph,
+        r#"<navigation xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:app="http://schemas.android.com/apk/res-auto">
+  <fragment android:name="com.app.feed.HomeFragment">
+    <argument android:name="itemId" app:argType="string" />
+  </fragment>
+</navigation>"#,
+    )
+    .unwrap();
+    engine.handle_watched_files(DidChangeWatchedFilesParams {
+        changes: vec![FileEvent {
+            uri: path_to_uri(&graph).unwrap(),
+            typ: FileChangeType::CREATED,
+        }],
+    });
+
+    let screen_path = feed.join("src/main/kotlin/com/app/feed/FeedScreen.kt");
+    let text = format!(
+        "{}\nval args: com.app.feed.HomeFragmentArgs? = null\n",
+        std::fs::read_to_string(&screen_path).unwrap()
+    );
+    engine.handle_did_open(DidOpenTextDocumentParams {
+        text_document: TextDocumentItem {
+            uri: path_to_uri(&screen_path).unwrap(),
+            language_id: "kotlin".to_string(),
+            version: 1,
+            text: text.clone(),
+        },
+    });
+    let (line, col) = text
+        .lines()
+        .enumerate()
+        .find_map(|(i, l)| l.find("HomeFragmentArgs").map(|c| (i as u32, c as u32)))
+        .expect("the SafeArgs reference line");
+    let fid = engine.index.file_id_for_path(&screen_path).unwrap();
+    assert!(
+        resolve_at(&engine.index, fid, line, col).is_some(),
+        "the synthesized HomeFragmentArgs must resolve before the tree is deleted"
+    );
+
+    std::fs::remove_dir_all(&nav).unwrap();
+    engine.handle_watched_files(DidChangeWatchedFilesParams {
+        changes: vec![FileEvent {
+            uri: path_to_uri(&nav).unwrap(),
+            typ: FileChangeType::DELETED,
+        }],
+    });
+
+    assert!(
+        resolve_at(&engine.index, fid, line, col).is_none(),
+        "the synthesized HomeFragmentArgs must stop resolving once its navigation tree is deleted"
+    );
+}
+
 /// #527: `textDocument/rename` must observe a `$/cancelRequest` that arrives while the
 /// handler runs and answer -32800 instead of converting every planned edit. The processed
 /// counter proves the edit-conversion loop aborted early.

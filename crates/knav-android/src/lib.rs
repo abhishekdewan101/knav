@@ -537,18 +537,47 @@ impl AndroidResourceIndex {
             targets.insert(path.clone());
             targets.insert(canon_best_effort(path));
         }
+        self.remove_files_matching(|file| targets.contains(file));
+    }
+
+    /// Remove every entry/reference/navigation coming from a file under any of `prefixes`,
+    /// except files for which `keep` returns true (open buffers are authoritative).
+    ///
+    /// All per-file structures are filtered through one predicate so adding a new one cannot
+    /// silently leave stale data behind on a directory delete (#549). Returns whether
+    /// anything was removed.
+    pub fn remove_files_under<F>(&mut self, prefixes: &[PathBuf], keep: F) -> bool
+    where
+        F: Fn(&Path) -> bool,
+    {
+        if prefixes.is_empty() {
+            return false;
+        }
+        let mut normalized: Vec<PathBuf> = Vec::with_capacity(prefixes.len() * 2);
+        for prefix in prefixes {
+            normalized.push(prefix.clone());
+            normalized.push(canon_best_effort(prefix));
+        }
+        self.remove_files_matching(|file| {
+            normalized.iter().any(|prefix| file.starts_with(prefix)) && !keep(file)
+        })
+    }
+
+    /// Filter every per-file structure with one predicate and rebuild the lookup maps once.
+    fn remove_files_matching(&mut self, remove: impl Fn(&Path) -> bool) -> bool {
         let before = self.entries.len();
         let before_refs = self.references.len();
         let before_nav = self.navigation.len();
-        self.entries.retain(|e| !targets.contains(&e.file));
-        self.references.retain(|r| !targets.contains(&r.file));
-        self.navigation.retain(|n| !targets.contains(&n.file));
-        if self.entries.len() != before
+        self.entries.retain(|e| !remove(&e.file));
+        self.references.retain(|r| !remove(&r.file));
+        self.navigation.retain(|n| !remove(&n.file));
+        let removed = self.entries.len() != before
             || self.references.len() != before_refs
-            || self.navigation.len() != before_nav
-        {
+            || self.navigation.len() != before_nav;
+        if removed {
             self.rebuild_maps();
         }
+        removed
     }
 
     /// Incrementally re-index a single Android resource file (`values/*.xml`, `layout/*.xml`, `drawable/*`, etc.).
@@ -2836,6 +2865,39 @@ mod tests {
         );
         assert!(idx.is_empty());
         assert!(idx.references.is_empty());
+    }
+
+    /// #549: navigation is a per-file structure that can exist without any entry/reference
+    /// for the same file, so a prefix removal must filter it too. The keep predicate (open
+    /// buffers) is honoured, and the call reports whether anything was removed.
+    #[test]
+    fn prefix_remove_drops_navigation_only_files() {
+        let tmp = tempdir().unwrap();
+        let nav_dir = tmp.path().join("res/navigation");
+        std::fs::create_dir_all(&nav_dir).unwrap();
+        let graph = nav_dir.join("nav.xml");
+        std::fs::write(&graph, "<navigation/>").unwrap();
+
+        let mut idx = AndroidResourceIndex::default();
+        idx.navigation.push(NavigationDestination {
+            module_id: 0,
+            namespace: Some("com.example".to_string()),
+            file: graph.clone(),
+            id: None,
+            class_name: Some("com.example.HomeFragment".to_string()),
+            is_dialog: false,
+            actions: Vec::new(),
+            arguments: Vec::new(),
+        });
+
+        assert!(
+            !idx.remove_files_under(&[nav_dir.clone()], |_| true),
+            "a kept (open-buffer) navigation file must survive and report no removal"
+        );
+        assert_eq!(idx.navigation.len(), 1);
+
+        assert!(idx.remove_files_under(&[nav_dir], |_| false));
+        assert!(idx.navigation.is_empty());
     }
 
     /// #460: a module whose resources come from an AAR owns a namespace but has no indexed

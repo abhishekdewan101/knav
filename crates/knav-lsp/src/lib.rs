@@ -1171,32 +1171,25 @@ impl LspEngine {
         }
     }
 
-    /// Remove every Android resource entry/reference coming from a file under `prefix`.
-    /// `AndroidResourceIndex::remove_file` is exact-path only, so a deleted directory needs
-    /// the owning files removed one by one (#422). Open buffers are left alone. Returns
-    /// whether anything was removed, so the caller can refresh synthesis (#526).
+    /// Remove every Android resource entry/reference/navigation coming from a file under
+    /// `prefix`. `AndroidResourceIndex::remove_file` is exact-path only, so a deleted
+    /// directory needs the owning files removed one by one (#422). The prefix predicate in
+    /// `remove_files_under` covers every per-file structure at once, so a navigation graph
+    /// with destinations but no entries/references cannot be left behind (#549). Open
+    /// buffers are left alone. Returns whether anything was removed, so the caller can
+    /// refresh synthesis (#526).
     fn remove_android_res_tree(&mut self, prefix: &Path) -> bool {
-        let canon = knav_index::canonicalize_best_effort(prefix);
-        let mut files: Vec<PathBuf> = self
-            .index
-            .android_res
-            .entries
-            .iter()
-            .map(|e| e.file.clone())
-            .chain(self.index.android_res.references.iter().map(|r| r.file.clone()))
-            .filter(|f| {
-                (f.starts_with(&canon) || f.starts_with(prefix))
-                    && !self.index.has_path_text_overlay(f)
-            })
-            .collect();
-        files.sort();
-        files.dedup();
-        if files.is_empty() {
-            return false;
-        }
-        // One filter + one map rebuild for the whole tree, not one per file (#462).
-        self.index.android_res.remove_files(&files);
-        true
+        // Snapshot the overlays first: the removal borrows `android_res` mutably, while an
+        // open XML buffer is authoritative over disk until `didClose` (#218).
+        let overlays: FxHashSet<PathBuf> =
+            self.index.path_text_overlays.keys().cloned().collect();
+        self.index.android_res.remove_files_under(
+            &[prefix.to_path_buf()],
+            |file| {
+                overlays.contains(file)
+                    || overlays.contains(&knav_index::canonicalize_best_effort(file))
+            },
+        )
     }
 
     /// Sync one watched file, mirroring startup discovery (only `.kt`/`.java` under a
