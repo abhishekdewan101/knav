@@ -33,6 +33,21 @@ Read this first, then `AGENTS.md`, `docs/SWARM_WORK_QUEUE.md`, `docs/AUTONOMOUS_
   - `fix/v66-interop-inference` (1 commit: Java var hints and method type args, #486 - its content may be superseded by the merged Wave 3 work)
 - Known gaps documented rather than hidden: I2 sits at ~97.9% because most remaining sites own a symbol in an unavailable artifact or are compiler-synthesized (reaching 99.5% would need a Strict-forbidden global fallback); the 72% completion target was bounded by the top5 ceiling.
 
+## Known P2 backlog (7-lens audit waves 2-3)
+
+All P0/P1 findings from the first two audit waves are fixed and pushed. The remaining
+verified P2s are tracked here until they are fixed:
+
+- `expr.` extension reservation only raises the raw cap; the final page truncation can still
+  drop the in-scope extension it was meant to protect.
+- A partially decoded `workspace_files.bin` entry can leave its already-interned symbols at
+  refcount 0 (bounded leak on a corrupt cache only).
+- Tombstoned files are never compacted, so `files` grows across reloads (memory only).
+- Bench rename/signature-help p95 is computed from cycled duplicate queries.
+- Invariant suppression is keyed on the correctness sample while I4/I5 use the flat sample.
+- VS Code Windows command lookup can append `PATHEXT` twice; installer checksum
+  verification is skipped when the manifest lacks the archive.
+
 ## Scheduled close-out (2026-12-13)
 
 - **11:30 PM PST today**: subq-savant model access is cut off at midnight. At 11:30 PM: stop
