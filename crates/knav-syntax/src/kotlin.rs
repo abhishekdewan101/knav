@@ -4865,10 +4865,10 @@ impl<'a> KtCtx<'a> {
             }
             let mut sc = ch.walk();
             for sub in ch.children(&mut sc) {
+                // A lambda argument has a function type, not its body's type: leave
+                // `by mutableStateOf { ... }` to the ordinary State<T> unwrap.
                 if matches!(sub.kind(), "lambda_literal" | "annotated_lambda") {
-                    return self
-                        .lambda_last_expression(sub)
-                        .and_then(|last| self.extract_init_hint(last));
+                    return None;
                 }
                 if sub.kind() == "value_arguments" {
                     let mut ac = sub.walk();
@@ -4882,9 +4882,7 @@ impl<'a> KtCtx<'a> {
                                 continue;
                             }
                             if matches!(v.kind(), "lambda_literal" | "annotated_lambda") {
-                                return self
-                                    .lambda_last_expression(v)
-                                    .and_then(|last| self.extract_init_hint(last));
+                                return None;
                             }
                             return self.extract_init_hint(v);
                         }
@@ -5696,6 +5694,27 @@ fun e() {
                 p.locals
             );
         }
+    }
+
+    /// A lambda argument is a function type, so it must keep the ordinary State unwrap.
+    #[test]
+    fn mutable_state_lambda_argument_keeps_the_state_unwrap() {
+        let src = r#"package p
+fun probe() {
+    val s by mutableStateOf { 1 }
+}
+"#;
+        let p = parse_kotlin(src);
+        let hint = p
+            .locals
+            .iter()
+            .find(|l| l.name == "s")
+            .and_then(|l| l.init_hint.as_ref())
+            .expect("init hint for `s`");
+        assert!(
+            matches!(hint, InitExprHint::Delegated { .. }),
+            "lambda argument must not be treated as an already-unwrapped value: {hint:?}"
+        );
     }
 
     /// `val s by mutableStateOf(Settings())` keeps the argument type as the value type.

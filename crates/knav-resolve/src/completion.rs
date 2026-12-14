@@ -566,7 +566,10 @@ impl CandidateCollector {
                 if clean_label == full {
                     match_rank = 0;
                 }
-            } else if match_rank == 0
+            }
+            // The demotion applies independently of `full_query`: mid-identifier
+            // (`run|Test`) the shorter exact `run` must not outrank the complete name.
+            if match_rank == 0
                 && self.query.len() <= 3
                 && clean_label.len() == self.query.len()
                 // Only an unqualified global/in-scope symbol is a likely generic API name.
@@ -8911,6 +8914,17 @@ mod ranking_tests {
             constant_line_recency(&unused, &other, &false, &false),
             std::cmp::Ordering::Equal
         );
+    }
+
+    #[test]
+    fn short_exact_demotes_while_typing_the_middle_of_an_identifier() {
+        // `run|Test`: the complete identifier is `runTest`, so the shorter exact `run` must
+        // not win on its local tier.
+        let mut c = CandidateCollector::new(100, "run".to_string(), Some("runTest".to_string()));
+        c.push(cand("run", 0, false, false));
+        c.push(cand("runTest", 2, false, false));
+        let labels: Vec<String> = c.finish().items.into_iter().map(|i| i.label).collect();
+        assert_eq!(labels[0], "runTest", "{labels:?}");
     }
 
     #[test]
