@@ -6204,6 +6204,9 @@ fn infer_init_hint_type(
     }
     match hint {
         InitExprHint::KnownType(t) => Some(TypeExpr::parse(t)),
+        InitExprHint::DelegatedValue { inner } => {
+            infer_init_hint_type(idx, file_id, inner, at_byte, enclosing, mode, depth + 1)
+        }
         InitExprHint::Delegated { inner } => {
             let inner_ty =
                 infer_init_hint_type(idx, file_id, inner, at_byte, enclosing, mode, depth + 1)?;
@@ -15675,6 +15678,31 @@ fun probe(f: Flow<Boolean>) {
             .unwrap();
         assert_eq!(infer_local(&idx, fid, "s").format(), "Boolean");
     }
+    #[test]
+    fn mutable_state_delegate_keeps_container_types() {
+        let src = r#"package p
+
+class Settings
+class State<T>(val value: T)
+operator fun <T> State<T>.getValue(thisRef: Any?, property: Any?): T = value
+fun <T> mutableStateOf(value: T): State<T> = State(value)
+fun settingsList(): List<Settings> = emptyList()
+
+fun probe() {
+    val s by mutableStateOf(settingsList())
+}
+"#;
+        let (tmp, idx) = build_single_file(&[("app/src/main/kotlin/p/A.kt", src)]);
+        let fid = idx
+            .file_id_for_path(&tmp.path().join("app/src/main/kotlin/p/A.kt"))
+            .unwrap();
+        let ty = infer_local(&idx, fid, "s").format();
+        assert_eq!(
+            ty, "kotlin.collections.List<p.Settings>",
+            "state must keep the container type: {ty}"
+        );
+    }
+
     fn infer_local(idx: &WorkspaceIndex, fid: FileId, name: &str) -> TypeExpr {
         let lb = idx
             .file(fid)

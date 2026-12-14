@@ -896,7 +896,9 @@ fn visit_init_hint_symbols(hint: &InitExprHint, f: &mut impl FnMut(Symbol)) {
                 f(*name);
             }
         }
-        InitExprHint::Delegated { inner } | InitExprHint::DestructuredComponent { inner, .. } => {
+        InitExprHint::Delegated { inner }
+        | InitExprHint::DelegatedValue { inner }
+        | InitExprHint::DestructuredComponent { inner, .. } => {
             visit_init_hint_symbols(inner, f);
         }
         _ => {}
@@ -1278,6 +1280,11 @@ pub enum InitExprHint {
     LambdaReceiver { type_text: String },
     /// Delegated property `val x by expr` (unwraps State/Lazy/ReadOnlyProperty value type)
     Delegated {
+        inner: Box<InitExprHint>,
+    },
+    /// Delegated property whose value type is already the inner hint's type
+    /// (`val s by mutableStateOf(List<Int>())` -> `List<Int>`, never its element type).
+    DelegatedValue {
         inner: Box<InitExprHint>,
     },
     /// For-loop element over an iterable expression chain

@@ -4400,6 +4400,35 @@ impl<'a> KtCtx<'a> {
                                     return Some(body_hint);
                                 }
                             }
+                            // `val s by mutableStateOf(Settings())`: the value type is the
+                            // argument type itself. `DelegatedValue` deliberately skips the
+                            // element-type unwrap, so `mutableStateOf(List<Foo>())` stays
+                            // `List<Foo>` instead of becoming `Foo`.
+                            if matches!(
+                                segs.last().map(|s| s.as_str()),
+                                Some(
+                                    "mutableStateOf"
+                                        | "mutableIntStateOf"
+                                        | "mutableLongStateOf"
+                                        | "mutableFloatStateOf"
+                                        | "mutableDoubleStateOf"
+                                )
+                            ) {
+                                if let Some(mut arg_hint) = self.first_arg_init_hint(ch) {
+                                    if let InitExprHint::Chain { segments, .. } = &mut arg_hint {
+                                        if let Some(last) = segments.last_mut() {
+                                            *last = last
+                                                .split('(')
+                                                .next()
+                                                .unwrap_or(last.as_str())
+                                                .to_string();
+                                        }
+                                    }
+                                    return Some(InitExprHint::DelegatedValue {
+                                        inner: Box::new(arg_hint),
+                                    });
+                                }
+                            }
                         }
                     }
                     if let Some(inner) = self.extract_init_hint(ch) {
@@ -4866,6 +4895,8 @@ impl<'a> KtCtx<'a> {
         None
     }
 
+    /// The init hint of the first positional argument (or trailing lambda body), so
+    /// `mutableStateOf(Settings())` can unwrap to the argument's own type.
     fn first_arg_simple_type(&self, call_node: Node) -> Option<String> {
         let mut c = call_node.walk();
         for ch in call_node.children(&mut c) {
@@ -5665,6 +5696,32 @@ fun e() {
                 p.locals
             );
         }
+    }
+
+    /// `val s by mutableStateOf(Settings())` keeps the argument type as the value type.
+    #[test]
+    fn direct_mutable_state_delegates_to_the_argument_type() {
+        let src = r#"package p
+class Settings
+val s by mutableStateOf(Settings())
+"#;
+        let p = parse_kotlin(src);
+        let hint = p
+            .decls
+            .iter()
+            .find(|d| d.name == "s")
+            .and_then(|d| d.init_hint.as_ref())
+            .expect("init hint for `s`");
+        assert_eq!(
+            hint,
+            &InitExprHint::DelegatedValue {
+                inner: Box::new(InitExprHint::Chain {
+                    segments: vec!["Settings".to_string()],
+                    last_is_call: true,
+                    type_args: Vec::new(),
+                }),
+            }
+        );
     }
 
     /// #442.1/#442.2: `rememberSaveable`, primitive `mutable*StateOf` factories and the
