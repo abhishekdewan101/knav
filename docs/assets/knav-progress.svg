@@ -17,30 +17,30 @@
 <rect x="209.0" y="70.0" width="172.0" height="122.0" rx="8" fill="#f6f8fa" stroke="#d0d7de" stroke-width="1"/>
 <text x="221.0" y="90.0" font-family="-apple-system, BlinkMacSystemFont, Segoe UI, Helvetica, Arial, sans-serif" font-size="11.5" font-weight="700" fill="#1f2328">12-App Android Avg</text>
 <text x="221.0" y="104.0" font-family="-apple-system, BlinkMacSystemFont, Segoe UI, Helvetica, Arial, sans-serif" font-size="10" fill="#59636e">Real Ecosystem (Goal 92%)</text>
-<text x="221.0" y="134.0" font-family="-apple-system, BlinkMacSystemFont, Segoe UI, Helvetica, Arial, sans-serif" font-size="22.0" font-weight="700" fill="#0969DA">85.0%</text>
+<text x="221.0" y="134.0" font-family="-apple-system, BlinkMacSystemFont, Segoe UI, Helvetica, Arial, sans-serif" font-size="22.0" font-weight="700" fill="#0969DA">85.1%</text>
 <rect x="221.0" y="148.0" width="148.0" height="7" rx="3.5" fill="#eaeef2"/>
-<rect x="221.0" y="148.0" width="136.7" height="7" rx="3.5" fill="#0969DA"/>
+<rect x="221.0" y="148.0" width="136.9" height="7" rx="3.5" fill="#0969DA"/>
 <text x="221.0" y="176.0" font-family="-apple-system, BlinkMacSystemFont, Segoe UI, Helvetica, Arial, sans-serif" font-size="10.5" fill="#59636e">12 OSS Android/KMP apps</text>
 <rect x="394.0" y="70.0" width="172.0" height="122.0" rx="8" fill="#f6f8fa" stroke="#d0d7de" stroke-width="1"/>
 <text x="406.0" y="90.0" font-family="-apple-system, BlinkMacSystemFont, Segoe UI, Helvetica, Arial, sans-serif" font-size="11.5" font-weight="700" fill="#1f2328">Live Autocomplete</text>
 <text x="406.0" y="104.0" font-family="-apple-system, BlinkMacSystemFont, Segoe UI, Helvetica, Arial, sans-serif" font-size="10" fill="#59636e">Top-1 / Top-5 (80% / 95%)</text>
-<text x="406.0" y="134.0" font-family="-apple-system, BlinkMacSystemFont, Segoe UI, Helvetica, Arial, sans-serif" font-size="16.5" font-weight="700" fill="#D97706">57.8% / 68.5%</text>
+<text x="406.0" y="134.0" font-family="-apple-system, BlinkMacSystemFont, Segoe UI, Helvetica, Arial, sans-serif" font-size="16.5" font-weight="700" fill="#D97706">57.2% / 70.2%</text>
 <rect x="406.0" y="145.0" width="148.0" height="4.5" rx="2.2" fill="#eaeef2"/>
-<rect x="406.0" y="145.0" width="106.8" height="4.5" rx="2.2" fill="#D97706"/>
+<rect x="406.0" y="145.0" width="105.9" height="4.5" rx="2.2" fill="#D97706"/>
 <rect x="406.0" y="152.0" width="148.0" height="4.5" rx="2.2" fill="#eaeef2"/>
-<rect x="406.0" y="152.0" width="106.7" height="4.5" rx="2.2" fill="#0969DA"/>
+<rect x="406.0" y="152.0" width="109.4" height="4.5" rx="2.2" fill="#0969DA"/>
 <text x="406.0" y="176.0" font-family="-apple-system, BlinkMacSystemFont, Segoe UI, Helvetica, Arial, sans-serif" font-size="10.5" fill="#59636e">Mid-typing suggestions</text>
 <rect x="579.0" y="70.0" width="172.0" height="122.0" rx="8" fill="#f6f8fa" stroke="#d0d7de" stroke-width="1"/>
 <text x="591.0" y="90.0" font-family="-apple-system, BlinkMacSystemFont, Segoe UI, Helvetica, Arial, sans-serif" font-size="11.5" font-weight="700" fill="#1f2328">Safe Rename &amp; Uses</text>
 <text x="591.0" y="104.0" font-family="-apple-system, BlinkMacSystemFont, Segoe UI, Helvetica, Arial, sans-serif" font-size="10" fill="#59636e">I1–I5 Checks (Goal 100%)</text>
-<text x="591.0" y="134.0" font-family="-apple-system, BlinkMacSystemFont, Segoe UI, Helvetica, Arial, sans-serif" font-size="22.0" font-weight="700" fill="#1A7F37">97.5%</text>
+<text x="591.0" y="134.0" font-family="-apple-system, BlinkMacSystemFont, Segoe UI, Helvetica, Arial, sans-serif" font-size="22.0" font-weight="700" fill="#1A7F37">98.0%</text>
 <rect x="591.0" y="148.0" width="148.0" height="7" rx="3.5" fill="#eaeef2"/>
-<rect x="591.0" y="148.0" width="144.3" height="7" rx="3.5" fill="#1A7F37"/>
+<rect x="591.0" y="148.0" width="145.0" height="7" rx="3.5" fill="#1A7F37"/>
 <text x="591.0" y="176.0" font-family="-apple-system, BlinkMacSystemFont, Segoe UI, Helvetica, Arial, sans-serif" font-size="10.5" fill="#59636e">Zero broken code</text>
 <rect x="764.0" y="70.0" width="172.0" height="122.0" rx="8" fill="#f6f8fa" stroke="#d0d7de" stroke-width="1"/>
 <text x="776.0" y="90.0" font-family="-apple-system, BlinkMacSystemFont, Segoe UI, Helvetica, Arial, sans-serif" font-size="11.5" font-weight="700" fill="#1f2328">Speed &amp; Memory</text>
 <text x="776.0" y="104.0" font-family="-apple-system, BlinkMacSystemFont, Segoe UI, Helvetica, Arial, sans-serif" font-size="10" fill="#59636e">NowInAndroid (Goal &lt;500 ms)</text>
-<text x="776.0" y="134.0" font-family="-apple-system, BlinkMacSystemFont, Segoe UI, Helvetica, Arial, sans-serif" font-size="15.0" font-weight="700" fill="#7F52FF">203 ms · 284 MB</text>
+<text x="776.0" y="134.0" font-family="-apple-system, BlinkMacSystemFont, Segoe UI, Helvetica, Arial, sans-serif" font-size="15.0" font-weight="700" fill="#7F52FF">185 ms · 269 MB</text>
 <rect x="776.0" y="148.0" width="148.0" height="7" rx="3.5" fill="#eaeef2"/>
 <rect x="776.0" y="148.0" width="148.0" height="7" rx="3.5" fill="#7F52FF"/>
 <text x="776.0" y="176.0" font-family="-apple-system, BlinkMacSystemFont, Segoe UI, Helvetica, Arial, sans-serif" font-size="10.5" fill="#59636e">Zero-JVM warm start</text>
