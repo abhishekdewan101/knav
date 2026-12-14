@@ -63,7 +63,7 @@ To stay under half a second for warm startup and sub-millisecond median queries:
 
 ![knav capability and progress dashboard](docs/assets/knav-progress.svg)
 
-**NowInAndroid KNAV Score: 86.56 -> 88.06** (+1.50) over 25 recorded points across 75 loop iterations (start 2026-12-10, latest 2026-12-13). Synth250 holds at **100.00**.
+**NowInAndroid KNAV Score: 86.56 -> 88.06** (+1.50) over 26 recorded points across 76 loop iterations (start 2026-12-10, latest 2026-12-13). Synth250 holds at **100.00**.
 
 ### LSP Capability Scorecard (What Works & What's Improving)
 
@@ -106,6 +106,7 @@ To stay under half a second for warm startup and sub-millisecond median queries:
 | 72 | 2026-12-13 | **88.05** | +0.05 | **86.75** | **84.99** | 43.0% | waves 7-8: Strict ratchet, v3 gates, explicit JarScope fast-path, binary context receivers, I1/I2 fixes |
 | 73 | 2026-12-13 | **88.06** | +0.01 | **86.79** | **84.99** | 57.8% | waves 10-11: autocomplete ranking and recall (NIA top1 43.3 -> 57.8, expr. 11.9 -> 14.2), package/type-position completion |
 | 75 | 2026-12-13 | **88.06** | +0.00 | **86.72** | **85.11** | 57.2% | waves 16-17: measurement-tooling integrity (stable anchors, honest latency gates) and resolver fixes (SAM, context receivers, Strict-only fallback, empty lambda params) |
+| 76 | 2026-12-13 | **88.06** | +0.00 | **86.72** | **85.11** | 57.2% | wave 18: SafeArgs tree-delete/binding-signature/cross-module args (+perf fix), Compose listing stamps, dialog/changelog |
 
 </details>
 <!-- progress:end -->
