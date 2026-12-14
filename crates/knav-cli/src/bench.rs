@@ -3860,6 +3860,12 @@ pub fn check_regression_gate(report: &BenchmarkReport, gate: &RegressionThreshol
         ),
     ] {
         let Some(limit) = limit else { continue };
+        if summary.count == 0 {
+            // A configured ceiling with no observations must fail closed: a missing
+            // query class is not evidence that its latency is fine.
+            failures.push(format!("{name} has no samples but max is {limit:.2}"));
+            continue;
+        }
         let (percentile, value) = summary.gated_percentile();
         if value > limit {
             failures.push(format!(
@@ -6837,6 +6843,20 @@ mod tests {
         let err = check_regression_gate(&r, &gate).unwrap_err().to_string();
         assert!(err.contains("semantic_tokens p95 0.09 > max 0.05"), "{err}");
         assert!(!err.contains("n=200"), "{err}");
+    }
+
+    #[test]
+    fn latency_gate_fails_closed_without_samples() {
+        let gate = RegressionThresholds {
+            max_rename_p95_ms: Some(10.0),
+            ..Default::default()
+        };
+        let mut r = report_with(70.0, 50.0, 9);
+        r.rename = LatencySummary::default();
+        let err = check_regression_gate(&r, &gate).unwrap_err().to_string();
+        assert!(err.contains("rename has no samples"), "{err}");
+        // No configured ceiling: an absent query class is fine.
+        assert!(check_regression_gate(&r, &RegressionThresholds::default()).is_ok());
     }
 
     #[test]

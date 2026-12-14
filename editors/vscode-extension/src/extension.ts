@@ -98,7 +98,20 @@ function workspaceTargets(): Array<{ key: string; folder: vscode.WorkspaceFolder
  * workspace root per process (`workspaceFolders[0]`), so multi-root workspaces
  * get one independent server per folder, each scoped to its own files.
  */
-async function syncClients(): Promise<void> {
+/**
+ * Serialize client reconciliation. Two concurrent calls (a restart racing a
+ * configuration change) both saw an empty map and each started a server for the
+ * same folder, orphaning one of them.
+ */
+let syncQueue: Promise<void> = Promise.resolve();
+
+function syncClients(): Promise<void> {
+  const next = syncQueue.then(() => doSyncClients());
+  syncQueue = next.catch(() => {});
+  return next;
+}
+
+async function doSyncClients(): Promise<void> {
   const desired = workspaceTargets();
   const desiredKeys = new Set(desired.map((target) => target.key));
 

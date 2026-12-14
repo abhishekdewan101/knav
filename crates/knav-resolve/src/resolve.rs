@@ -6248,7 +6248,16 @@ fn infer_init_hint_type(
             )?;
             // Element type through the `iterator()` / `next()` operator conventions for custom
             // iterables (`for (item in myVec)`), falling back to standard container unwrapping (#111).
-            let elem_ty = iter_ty.unwrap_element_type().or_else(|| {
+            // A map iterates `Map.Entry<K, V>`, not its value type.
+            let map_entry_ty = if matches!(iter_ty.simple_base(), "Map" | "MutableMap") {
+                match (iter_ty.args.first(), iter_ty.args.get(1)) {
+                    (Some(k), Some(v)) => Some(TypeExpr::parse(&format!("Map.Entry<{k}, {v}>"))),
+                    _ => None,
+                }
+            } else {
+                None
+            };
+            let elem_ty = map_entry_ty.or_else(|| iter_ty.unwrap_element_type()).or_else(|| {
                 let mut chain = iterable_chain.clone();
                 chain.push("iterator".to_string());
                 chain.push("next".to_string());

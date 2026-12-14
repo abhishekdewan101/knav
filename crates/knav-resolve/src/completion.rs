@@ -2317,11 +2317,14 @@ fn constant_line_recency(
     a_in_line: &bool,
     b_in_line: &bool,
 ) -> std::cmp::Ordering {
-    if a.kind == CompletionKind::Constant && b.kind == CompletionKind::Constant {
-        a_in_line.cmp(b_in_line)
-    } else {
-        std::cmp::Ordering::Equal
-    }
+    // A single scalar key keeps the comparator a total preorder: comparing only
+    // constant/constant pairs returned Equal for every mixed pair, which is not transitive
+    // and made `sort_by` panic. A constant already used on the line sorts last; everything
+    // else shares key 0.
+    let key = |c: &CompletionCandidate, in_line: &bool| -> u8 {
+        u8::from(c.kind == CompletionKind::Constant && *in_line)
+    };
+    key(a, a_in_line).cmp(&key(b, b_in_line))
 }
 
 fn match_score(candidate: &str, query: &str, query_lower: &str) -> Option<u8> {
@@ -8888,6 +8891,29 @@ mod ranking_tests {
     }
 
     #[test]
+    fn constant_line_recency_is_a_total_order() {
+        let mut used = cand("USED", 0, false, false);
+        used.kind = CompletionKind::Constant;
+        let mut unused = cand("UNUSED", 0, false, false);
+        unused.kind = CompletionKind::Constant;
+        let other = cand("other", 0, false, false);
+        // Mixed kind pairs must stay consistent with constant/constant pairs.
+        assert_eq!(
+            constant_line_recency(&used, &unused, &true, &false),
+            std::cmp::Ordering::Greater
+        );
+        assert_eq!(
+            constant_line_recency(&used, &other, &true, &false),
+            std::cmp::Ordering::Greater,
+            "a used constant must also sort after a non-constant"
+        );
+        assert_eq!(
+            constant_line_recency(&unused, &other, &false, &false),
+            std::cmp::Ordering::Equal
+        );
+    }
+
+    #[test]
     fn short_exact_local_keeps_the_exact_bucket_over_a_popular_longer_name() {
         // Regression: the 1-3 char demotion must not apply to an in-scope local. With both
         // names in the same tier, popularity used to push the longer `identity` above `id`.
@@ -10818,6 +10844,28 @@ mod scope_regression_tests {
             "package p\n\nclass TextAlign\nclass TextDirection\n\nfun f() {\n    val x: TextDirection = Tex|\n}\n",
         );
         assert_eq!(items[0].label, "TextDirection");
+    }
+
+    #[test]
+    fn for_loop_over_a_map_binds_an_entry() {
+        let labels = complete_labels(
+            "package p\n\nfun f(m: Map<String, Int>) {\n    for (entry in m) {\n        entry.va|\n    }\n}\n",
+        );
+        assert!(
+            labels.iter().any(|l| l == "value"),
+            "for (entry in map) must bind Map.Entry: {labels:?}"
+        );
+    }
+
+    #[test]
+    fn for_loop_map_destructuring_completes_the_value_type() {
+        let labels = complete_labels(
+            "package p\n\nclass Item(val iconTextId: Int)\nfun f(m: Map<String, Item>) {\n    for ((key, item) in m) {\n        item.ico|\n    }\n}\n",
+        );
+        assert!(
+            labels.iter().any(|l| l == "iconTextId"),
+            "for-loop map destructuring lost its type: {labels:?}"
+        );
     }
 
     #[test]
