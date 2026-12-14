@@ -1026,6 +1026,7 @@ fn resolve_cached_libraries_with_roots_reporting(
         &mut seen_jars,
         &mut resolved_via,
         has_android_module,
+        &bom,
         &mut diagnostics,
     );
     out.sort_by(|a, b| a.jar_path.cmp(&b.jar_path));
@@ -2415,6 +2416,7 @@ fn resolve_cached_libraries_in(
         seen_jars,
         resolved_via,
         has_android_module,
+        &FxHashMap::default(),
         &mut ArtifactDiagnostics::default(),
     )
 }
@@ -2426,6 +2428,7 @@ fn resolve_cached_libraries_multi_in(
     seen_jars: &mut FxHashSet<PathBuf>,
     resolved_via: &mut FxHashMap<((String, String), Option<String>), (ArtifactRootKind, String)>,
     has_android_module: bool,
+    platform_managed: &FxHashMap<(String, String), String>,
     diagnostics: &mut ArtifactDiagnostics,
 ) -> Vec<LibraryEntry> {
     let mut out = Vec::new();
@@ -2617,6 +2620,7 @@ fn resolve_cached_libraries_multi_in(
                         &vdir,
                         cache_root,
                         &format!("{group}:{label_art}:{ver}"),
+                        platform_managed,
                         diagnostics,
                     );
                     let mut deps: Vec<((String, String), Option<String>, bool)> = Vec::new();
@@ -2643,6 +2647,21 @@ fn resolve_cached_libraries_multi_in(
                     for (dep, dep_version, _) in deps.iter_mut() {
                         if dep_version.is_none() {
                             *dep_version = module_constraints.get(dep).cloned();
+                        }
+                        // A platform BOM is a Gradle constraint, not just a default: it
+                        // raises a transitive's explicitly requested version when the
+                        // platform pins something newer.
+                        if let Some(pinned) = platform_managed.get(dep) {
+                            let wins = match dep_version.as_deref() {
+                                None => true,
+                                Some(requested) => {
+                                    compare_versions(pinned, requested)
+                                        == std::cmp::Ordering::Greater
+                                }
+                            };
+                            if wins {
+                                *dep_version = Some(pinned.clone());
+                            }
                         }
                     }
                     // Document order is stable, but sort so a malformed/duplicated POM cannot
@@ -3053,6 +3072,7 @@ fn pom_transitive_deps(
     version_dir: &Path,
     cache_root: &Path,
     label: &str,
+    platform_managed: &FxHashMap<(String, String), String>,
     diagnostics: &mut ArtifactDiagnostics,
 ) -> Vec<((String, String), Option<String>, bool)> {
     let Some(pom_path) = find_pom_in_version_dir(version_dir) else {
@@ -3104,6 +3124,7 @@ fn pom_transitive_deps(
         };
         let ver = pom_child_text(n, "version")
             .or_else(|| managed.get(&(g.clone(), a.clone())).cloned())
+            .or_else(|| platform_managed.get(&(g.clone(), a.clone())).cloned())
             .map(|v| resolve_pom_props(&v, &props));
         out.push(((g, a), ver, is_runtime));
     }
@@ -5646,6 +5667,49 @@ mod tests {
 
     /// A versionless coordinate pinned by a `platform(...)` BOM resolves under the pinned
     /// version, so the report must count it as resolved instead of leaving it unresolved.
+    #[test]
+    fn platform_bom_raises_a_transitive_version() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        write_pom(
+            &root.join("com.ex/example-bom/1.0/h1/example-bom-1.0.pom"),
+            r#"<project><groupId>com.ex</groupId><artifactId>example-bom</artifactId><version>1.0</version><packaging>pom</packaging>
+  <dependencyManagement><dependencies>
+    <dependency><groupId>com.ex</groupId><artifactId>lib</artifactId><version>2.0</version></dependency>
+  </dependencies></dependencyManagement></project>"#,
+        );
+        write_pom(
+            &root.join("com.ex/a/1.0/h1/a-1.0.pom"),
+            r#"<project><groupId>com.ex</groupId><artifactId>a</artifactId><version>1.0</version>
+  <dependencies>
+    <dependency><groupId>com.ex</groupId><artifactId>lib</artifactId><version>1.0</version></dependency>
+  </dependencies></project>"#,
+        );
+        for (artifact, version) in [("a", "1.0"), ("lib", "1.0"), ("lib", "2.0")] {
+            write_bytecode_jar(
+                &root.join(format!("com.ex/{artifact}/{version}/h2/{artifact}-{version}.jar")),
+                &format!("com/ex/{artifact}/T.class"),
+            );
+        }
+        let coords = vec![
+            ("com.ex".to_string(), "example-bom".to_string(), Some("1.0".to_string())),
+            ("com.ex".to_string(), "a".to_string(), Some("1.0".to_string())),
+        ];
+        let platforms: FxHashSet<PlatformCoordinate> = [(
+            "com.ex".to_string(),
+            "example-bom".to_string(),
+            Some("1.0".to_string()),
+            false,
+        )]
+        .into_iter()
+        .collect();
+        let (libs, _) =
+            resolve_cached_libraries_with_roots_reporting(&coords, &platforms, root, None, true);
+        let got: Vec<&str> = libs.iter().filter_map(|l| l.coordinates.as_deref()).collect();
+        assert!(got.contains(&"com.ex:lib:2.0"), "BOM constraint lost: {got:?}");
+        assert!(!got.contains(&"com.ex:lib:1.0"), "stale transitive version: {got:?}");
+    }
+
     #[test]
     fn newer_platform_bom_wins_for_the_same_coordinate() {
         let tmp = tempfile::tempdir().unwrap();

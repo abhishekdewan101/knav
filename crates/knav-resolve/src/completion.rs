@@ -576,8 +576,12 @@ impl CandidateCollector {
                 // A local (`it`, `id`) or a member reached through an explicit receiver
                 // (`16.dp`, `14.sp`) is exactly what the user typed and must stay in the
                 // exact bucket: demoting it lets a longer sibling win on tier or popularity.
-                && !self.is_member_context
-                && !item.is_local
+                // In a member context the exact short name is kept (16.dp), unless the
+                // cursor is mid-identifier: then the complete name is the target.
+                && (!self.is_member_context || self.full_query.is_some())
+                // A local is exempt only when the query is the whole identifier:
+                // mid-identifier the complete name is the target.
+                && (!item.is_local || self.full_query.is_some())
             {
                 // A 1-3 character exact identifier is usually a generic API name (`run`,
                 // `to`, `exp`, `Im`), not the token the user is reaching for. Treat it as an
@@ -8914,6 +8918,27 @@ mod ranking_tests {
             constant_line_recency(&unused, &other, &false, &false),
             std::cmp::Ordering::Equal
         );
+    }
+
+    #[test]
+    fn short_exact_local_demotes_mid_identifier() {
+        let mut c = CandidateCollector::new(100, "run".to_string(), Some("runTest".to_string()));
+        let mut local = cand("run", 0, false, false);
+        local.is_local = true;
+        c.push(local);
+        c.push(cand("runTest", 1, false, false));
+        let labels: Vec<String> = c.finish().items.into_iter().map(|i| i.label).collect();
+        assert_eq!(labels[0], "runTest", "{labels:?}");
+    }
+
+    #[test]
+    fn short_exact_demotes_mid_identifier_even_in_a_member_context() {
+        let mut c = CandidateCollector::new(100, "run".to_string(), Some("runTest".to_string()));
+        c.set_member_context(true);
+        c.push(cand("run", 1, false, false));
+        c.push(cand("runTest", 3, false, false));
+        let labels: Vec<String> = c.finish().items.into_iter().map(|i| i.label).collect();
+        assert_eq!(labels[0], "runTest", "{labels:?}");
     }
 
     #[test]
