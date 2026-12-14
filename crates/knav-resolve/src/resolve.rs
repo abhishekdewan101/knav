@@ -10798,11 +10798,14 @@ fn resolve_sam_method(
             if !d.modifiers.is_fun_interface {
                 return None;
             }
+            // Only abstract members define the SAM: a `fun interface` may also declare
+            // concrete helpers (`fun helper() = 1`) that a lambda does not implement (#545).
             let methods: Vec<DeclId> = idx
                 .members_of(did)
                 .iter()
                 .copied()
                 .filter(|&m| idx.decl(m).kind == DeclKind::Function)
+                .filter(|&m| workspace_fn_is_abstract(idx, m))
                 .collect();
             if methods.len() != 1 {
                 return None;
@@ -10840,12 +10843,13 @@ fn resolve_sam_method(
                 return None;
             }
             let (bcls, bm) = methods[0];
-            let mapping: Vec<(String, String)> = bcls
-                .type_params
-                .iter()
-                .zip(ty.args.iter())
-                .map(|(t, a)| (t.to_string(), a.clone()))
-                .collect();
+            // `bcls` is where the SAM method was DECLARED, which may be a superinterface with
+            // its own type parameters (`BinaryOperator<T> : BiFunction<T, T, T>`). Map them
+            // from the queried type through the supertype chain instead of zipping the
+            // queried type's arguments against the declaring class's parameters (#545).
+            let mapping = binary_sam_type_mapping(
+                idx, file_id, enclosing, mode, ty, &cls, &bcls.fqn,
+            );
             let params: Vec<String> = bm
                 .param_types()
                 .iter()
@@ -10858,6 +10862,127 @@ fn resolve_sam_method(
         }
         _ => None,
     }
+}
+
+/// Whether a workspace function member is abstract: explicitly `abstract`, or an interface
+/// member declared without a body. The syntax summary carries no body flag, so the
+/// declaration text is inspected for a top-level `{`/`=` after the parameter list.
+fn workspace_fn_is_abstract(idx: &WorkspaceIndex, did: DeclId) -> bool {
+    let d = idx.decl(did);
+    if d.modifiers.is_abstract {
+        return true;
+    }
+    let parent_is_interface = d.parent_idx.is_some_and(|p| {
+        idx.decl(DeclId {
+            file: did.file,
+            idx: p,
+        })
+        .kind
+            == DeclKind::Interface
+    });
+    if !parent_is_interface {
+        return false;
+    }
+    !fn_decl_text_has_body(idx, did)
+}
+
+fn fn_decl_text_has_body(idx: &WorkspaceIndex, did: DeclId) -> bool {
+    let d = idx.decl(did);
+    let Some(text) = idx.file_text(did.file) else {
+        return true;
+    };
+    let start = d.full_span.start_byte as usize;
+    let end = (d.full_span.end_byte as usize).min(text.len());
+    if start >= end {
+        return true;
+    }
+    let mut paren_depth = 0i32;
+    for ch in text[start..end].chars() {
+        match ch {
+            '(' => paren_depth += 1,
+            ')' => paren_depth = (paren_depth - 1).max(0),
+            // A default parameter value (`x: Int = 1`) sits inside the parentheses; only a
+            // block/expression body follows them at depth zero.
+            '=' | '{' if paren_depth == 0 => return true,
+            _ => {}
+        }
+    }
+    false
+}
+
+/// Concrete type-parameter bindings of a binary SAM's declaring interface, mapped from the
+/// queried type through the supertype chain (#545). Binary supertypes are stored erased, so a
+/// hop carries a binding only when the parameter names agree; a single-argument functional
+/// interface (`UnaryOperator<T>`, `BinaryOperator<T>`) additionally fixes every remaining
+/// inherited parameter to that argument instead of leaking a bare `U`/`R`.
+fn binary_sam_type_mapping(
+    idx: &WorkspaceIndex,
+    file_id: FileId,
+    enclosing: Option<u32>,
+    mode: ResolveMode,
+    ty: &TypeExpr,
+    root: &knav_binary::BinaryClass,
+    target_fqn: &str,
+) -> Vec<(String, String)> {
+    let mut root_mapping: Vec<(String, String)> = Vec::new();
+    for (tp, arg) in root.type_params.iter().zip(ty.args.iter()) {
+        set_type_param_mapping(&mut root_mapping, tp, arg.clone());
+    }
+    if root.fqn == target_fqn {
+        return root_mapping;
+    }
+    // The one concrete argument a single-parameter functional interface can carry.
+    let mut concrete: Vec<String> = ty
+        .args
+        .iter()
+        .filter(|a| !is_simple_type_param(&TypeExpr::parse(a).base))
+        .cloned()
+        .collect();
+    concrete.sort();
+    concrete.dedup();
+
+    let mut text_cache = SupertypeTextCache::default();
+    let mut visited: rustc_hash::FxHashSet<String> = rustc_hash::FxHashSet::default();
+    let mut queue = std::collections::VecDeque::from([(root.fqn.clone(), root_mapping.clone())]);
+    while let Some((fqn, parent_mapping)) = queue.pop_front() {
+        if !visited.insert(fqn.clone()) {
+            continue;
+        }
+        let Some(cls) = idx.binary.lookup_fqn(&fqn) else {
+            continue;
+        };
+        let mut children: Vec<String> = Vec::new();
+        if let Some(sup) = &cls.super_fqn {
+            children.push(sup.clone());
+        }
+        children.extend(cls.interfaces.iter().cloned());
+        for child in children {
+            let mut next = binary_child_mapping(
+                idx,
+                Some(file_id),
+                enclosing,
+                mode,
+                Some(ty),
+                &parent_mapping,
+                &child,
+                &mut text_cache,
+            );
+            if concrete.len() == 1 {
+                if let Some(child_cls) = idx.binary.lookup_fqn(&child) {
+                    for tp in &child_cls.type_params {
+                        if !next.iter().any(|(k, _)| k == tp) {
+                            set_type_param_mapping(&mut next, tp, concrete[0].clone());
+                        }
+                    }
+                }
+            }
+            if child == target_fqn {
+                return next;
+            }
+            queue.push_back((child, next));
+        }
+    }
+    root_mapping
 }
 
 /// Collect abstract instance methods of a binary class/interface and its supertypes.
@@ -15889,6 +16014,92 @@ fun use() {
         assert_eq!(
             cached, uncached,
             "memoization changed an entry point result (semantic tokens, inlay hints, completion, references, hover)"
+        );
+    }
+
+    /// #545: an inherited SAM method must map the declaring interface's type parameters from
+    /// the queried type through the supertype chain (`BinaryOperator<T> : BiFunction<T, T, T>`),
+    /// not zip them against the queried type's arguments.
+    #[test]
+    fn inherited_binary_sam_type_parameters_are_substituted() {
+        let rel = "app/src/main/kotlin/p/A.kt";
+        let src = "package p\n\nfun setOperator(op: java.util.function.BinaryOperator<String>) {}\n";
+        let (tmp, mut idx) = build_single_file(&[(rel, src)]);
+        let fid = idx.file_id_for_path(&tmp.path().join(rel)).unwrap();
+        let mut bifunction = mk_binary_class(
+            "java.util.function.BiFunction",
+            BinaryClassKind::Interface,
+            vec![mk_binary_member(
+                "apply",
+                true,
+                None,
+                &[("t", "T"), ("u", "U")],
+                &[false, false],
+                "R",
+            )],
+        );
+        bifunction.type_params = vec!["T".to_string(), "U".to_string(), "R".to_string()];
+        let mut binary_operator = mk_binary_class(
+            "java.util.function.BinaryOperator",
+            BinaryClassKind::Interface,
+            Vec::new(),
+        );
+        binary_operator.type_params = vec!["T".to_string()];
+        binary_operator.interfaces = vec!["java.util.function.BiFunction".to_string()];
+        add_binary_classes(&mut idx, vec![bifunction, binary_operator]);
+
+        let sam = resolve_sam_method(
+            &idx,
+            fid,
+            None,
+            ResolveMode::Lenient,
+            &TypeExpr::parse("java.util.function.BinaryOperator<String>"),
+        )
+        .expect("BinaryOperator<String> is a SAM");
+        assert_eq!(
+            sam.function_param_type(0).map(|t| t.format()),
+            Some("String".to_string()),
+            "first lambda parameter must be String"
+        );
+        assert_eq!(
+            sam.function_param_type(1).map(|t| t.format()),
+            Some("String".to_string()),
+            "second lambda parameter must be String, not the bare `U`"
+        );
+        assert_eq!(
+            sam.function_return_type().map(|t| t.format()),
+            Some("String".to_string()),
+            "the lambda return type must be String, not the bare `R`"
+        );
+    }
+
+    /// #545: a `fun interface` with a concrete helper method still has exactly one abstract
+    /// member, so it remains a SAM.
+    #[test]
+    fn workspace_fun_interface_with_concrete_helper_is_still_a_sam() {
+        let rel = "app/src/main/kotlin/p/A.kt";
+        let src = r#"package p
+
+fun interface OnClick {
+    fun onClick(v: View)
+    fun helper() = 1
+}
+
+class View
+"#;
+        let (tmp, idx) = build_single_file(&[(rel, src)]);
+        let fid = idx.file_id_for_path(&tmp.path().join(rel)).unwrap();
+        let sam = resolve_sam_method(
+            &idx,
+            fid,
+            None,
+            ResolveMode::Lenient,
+            &TypeExpr::parse("OnClick"),
+        )
+        .expect("a fun interface with a concrete helper is still a SAM");
+        assert_eq!(
+            sam.function_param_type(0).map(|t| t.format()),
+            Some("View".to_string())
         );
     }
 
