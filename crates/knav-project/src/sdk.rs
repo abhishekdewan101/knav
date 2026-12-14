@@ -8,6 +8,13 @@ use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
 use walkdir::WalkDir;
 
+/// A `platform(...)` / `enforcedPlatform(...)` coordinate.
+///
+/// The final flag is `true` for `enforcedPlatform`: both kinds are platforms for reporting, but
+/// an enforced platform's constraints override a plain platform's for the same managed
+/// coordinate (#557).
+pub type PlatformCoordinate = (String, String, Option<String>, bool);
+
 /// Locate Android SDK `android.jar` and optional `sources/android-XX` directory.
 pub fn discover_android_sdk(
     workspace_root: &Path,
@@ -635,11 +642,16 @@ fn declared_label(group: &str, artifact: &str, version: Option<&str>) -> String 
 /// coordinates the Gradle cache missed - exactly the lookup order used by resolution.
 fn build_artifact_resolution(
     coordinates: &[(String, String, Option<String>)],
-    platforms: &FxHashSet<(String, String, Option<String>)>,
+    platforms: &FxHashSet<PlatformCoordinate>,
     cache_root: Option<&Path>,
     maven_root: Option<&Path>,
     resolved_via: &FxHashMap<((String, String), Option<String>), (ArtifactRootKind, String)>,
 ) -> ArtifactResolution {
+    // Both platform kinds count as platforms for the report: ignore the enforced flag here.
+    let platform_coords: FxHashSet<(String, String, Option<String>)> = platforms
+        .iter()
+        .map(|(g, a, v, _)| (g.clone(), a.clone(), v.clone()))
+        .collect();
     let mut declared: Vec<(String, String, Option<String>)> = Vec::new();
     let mut seen = FxHashSet::default();
     for (g, a, v) in coordinates {
@@ -652,7 +664,7 @@ fn build_artifact_resolution(
     // A platform is satisfied when its POM is cached (that is what supplies the managed
     // versions). It never counts as a library, with or without a POM (#554).
     for coord in &declared {
-        if !platforms.contains(coord) {
+        if !platform_coords.contains(coord) {
             continue;
         }
         let (g, a, v) = coord;
@@ -671,7 +683,7 @@ fn build_artifact_resolution(
                 .push(declared_label(g, a, v.as_deref()));
         }
     }
-    declared.retain(|coord| !platforms.contains(coord));
+    declared.retain(|coord| !platform_coords.contains(coord));
 
     let mut gradle = cache_root.map(|path| ArtifactRootReport {
         name: "gradle_modules".to_string(),
@@ -763,7 +775,7 @@ fn build_artifact_resolution(
 
 fn all_unresolved(
     coordinates: &[(String, String, Option<String>)],
-    platforms: &FxHashSet<(String, String, Option<String>)>,
+    platforms: &FxHashSet<PlatformCoordinate>,
     roots: &ArtifactRoots,
 ) -> ArtifactResolution {
     let mut report = build_artifact_resolution(
@@ -843,7 +855,7 @@ fn resolve_cached_libraries_with_roots(
 /// The library selection is identical to [`resolve_cached_libraries_with_roots`].
 fn resolve_cached_libraries_with_roots_reporting(
     coordinates: &[(String, String, Option<String>)],
-    platforms: &FxHashSet<(String, String, Option<String>)>,
+    platforms: &FxHashSet<PlatformCoordinate>,
     cache_root: &Path,
     maven_root: Option<&Path>,
     has_android_module: bool,
@@ -938,7 +950,7 @@ fn resolve_cached_libraries_with_roots_reporting(
     // `platform(...)` / `enforcedPlatform(...)` BOMs pin versionless dependencies. Their POMs
     // have no JAR/AAR, so resolve them directly here before the artifact walk would otherwise
     // fall back to the newest cached version.
-    let bom = bom_managed_versions(coordinates, cache_root);
+    let bom = bom_managed_versions(coordinates, platforms, cache_root);
     if !bom.is_empty() {
         for ((g, a), versions) in merged.iter_mut() {
             for (v, _) in versions.iter_mut() {
@@ -1388,7 +1400,7 @@ pub fn resolve_cached_libraries_scoped_with_platforms(
     root: &Path,
     coordinates: &[(String, String, Option<String>)],
     scopes: &ScopedImportRoots,
-    platforms: &FxHashSet<(String, String, Option<String>)>,
+    platforms: &FxHashSet<PlatformCoordinate>,
 ) -> Vec<LibraryEntry> {
     resolve_cached_libraries_scoped_for_with_platforms(root, coordinates, scopes, true, platforms)
 }
@@ -1415,7 +1427,7 @@ pub fn resolve_cached_libraries_scoped_for_with_platforms(
     coordinates: &[(String, String, Option<String>)],
     scopes: &ScopedImportRoots,
     has_android_module: bool,
-    platforms: &FxHashSet<(String, String, Option<String>)>,
+    platforms: &FxHashSet<PlatformCoordinate>,
 ) -> Vec<LibraryEntry> {
     let roots = ArtifactRoots::discover(Some(root));
     let Some(cache_root) = roots.gradle_modules.as_deref() else {
@@ -1471,7 +1483,7 @@ fn resolve_cached_libraries_scoped_with_roots(
 fn resolve_cached_libraries_scoped_reporting(
     root: &Path,
     coordinates: &[(String, String, Option<String>)],
-    platforms: &FxHashSet<(String, String, Option<String>)>,
+    platforms: &FxHashSet<PlatformCoordinate>,
     cache_root: &Path,
     maven_root: Option<&Path>,
     scopes: &ScopedImportRoots,
@@ -2836,22 +2848,37 @@ fn version_dir_has_binary(version_dir: &Path) -> bool {
 }
 
 /// Managed versions from every declared BOM coordinate, in a deterministic order.
+///
+/// Plain `platform(...)` constraints are applied first and `enforcedPlatform(...)` ones last,
+/// overriding them: Gradle gives an enforced platform strict precedence, so its managed version
+/// wins for a coordinate both kinds pin (#557). Sorting within each kind keeps the result
+/// independent of declaration order.
 fn bom_managed_versions(
     coordinates: &[(String, String, Option<String>)],
+    platforms: &FxHashSet<PlatformCoordinate>,
     cache_root: &Path,
 ) -> FxHashMap<(String, String), String> {
     let mut out: FxHashMap<(String, String), String> = FxHashMap::default();
-    let mut candidates: Vec<(String, String, String)> = coordinates
+    let is_enforced = |group: &str, artifact: &str, version: &str| {
+        platforms.iter().any(|(g, a, v, enforced)| {
+            *enforced && g == group && a == artifact && v.as_deref() == Some(version)
+        })
+    };
+    // `false` sorts before `true`, so every plain platform is merged before any enforced one.
+    let mut candidates: Vec<(bool, String, String, String)> = coordinates
         .iter()
         .filter_map(|(g, a, v)| v.as_ref().map(|v| (g.clone(), a.clone(), v.clone())))
+        .map(|(g, a, v)| (is_enforced(&g, &a, &v), g, a, v))
         .collect();
     candidates.sort();
     candidates.dedup();
-    for (group, artifact, version) in candidates {
+    for (enforced, group, artifact, version) in candidates {
+        // POM dependencyManagement wins over module-metadata constraints within one BOM.
+        let mut managed: FxHashMap<(String, String), String> = FxHashMap::default();
         if let Some(pom) = find_cached_pom(cache_root, &group, &artifact, &version) {
             if pom_is_bom(&pom) {
                 for (key, val) in pom_managed_versions(&pom, cache_root, 0) {
-                    out.entry(key).or_insert(val);
+                    managed.entry(key).or_insert(val);
                 }
             }
         }
@@ -2860,7 +2887,15 @@ fn bom_managed_versions(
         for (key, val) in
             gradle_module_meta::managed_constraints(cache_root, &group, &artifact, &version)
         {
-            out.entry(key).or_insert(val);
+            managed.entry(key).or_insert(val);
+        }
+        for (key, val) in managed {
+            if enforced {
+                // Enforced platforms override every earlier (plain or enforced) constraint.
+                out.insert(key, val);
+            } else {
+                out.entry(key).or_insert(val);
+            }
         }
     }
     out
@@ -4972,6 +5007,85 @@ mod tests {
         );
     }
 
+    /// #557: an `enforcedPlatform(...)` BOM overrides a plain `platform(...)` BOM for the same
+    /// managed coordinate, regardless of the coordinate sort order. `a:weaker-bom` sorts before
+    /// `z:strong-bom`, so plain-first ordering alone would leave `x:y` at 1.0.
+    #[test]
+    fn enforced_platform_overrides_platform_bom() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let bom = |group: &str, artifact: &str, version: &str, managed: &str| {
+            format!(
+                r#"<project>
+  <groupId>{group}</groupId><artifactId>{artifact}</artifactId>
+  <version>{version}</version><packaging>pom</packaging>
+  <dependencyManagement><dependencies>
+    <dependency><groupId>x</groupId><artifactId>y</artifactId><version>{managed}</version></dependency>
+  </dependencies></dependencyManagement>
+</project>"#
+            )
+        };
+        write_pom(
+            &root.join("a/weaker-bom/1.0/h1/weaker-bom-1.0.pom"),
+            &bom("a", "weaker-bom", "1.0", "1.0"),
+        );
+        write_pom(
+            &root.join("z/strong-bom/1.0/h1/strong-bom-1.0.pom"),
+            &bom("z", "strong-bom", "1.0", "2.0"),
+        );
+        for version in ["1.0", "2.0"] {
+            write_bytecode_jar(
+                &root.join(format!("x/y/{version}/h/y-{version}.jar")),
+                "x/y/Y.class",
+            );
+        }
+        let coords = vec![
+            (
+                "a".to_string(),
+                "weaker-bom".to_string(),
+                Some("1.0".to_string()),
+            ),
+            (
+                "z".to_string(),
+                "strong-bom".to_string(),
+                Some("1.0".to_string()),
+            ),
+            ("x".to_string(), "y".to_string(), None),
+        ];
+        // Flip which BOM is enforced: the enforced one wins even when it sorts first.
+        for (enforced, expected) in [("z", "2.0"), ("a", "1.0")] {
+            let platforms: FxHashSet<PlatformCoordinate> = [
+                (
+                    "a".to_string(),
+                    "weaker-bom".to_string(),
+                    Some("1.0".to_string()),
+                    enforced == "a",
+                ),
+                (
+                    "z".to_string(),
+                    "strong-bom".to_string(),
+                    Some("1.0".to_string()),
+                    enforced == "z",
+                ),
+            ]
+            .into_iter()
+            .collect();
+            let (libs, _report) = resolve_cached_libraries_with_roots_reporting(
+                &coords, &platforms, root, None, true,
+            );
+            let got: Vec<String> = libs.iter().filter_map(|l| l.coordinates.clone()).collect();
+            assert!(
+                got.iter().any(|c| c == &format!("x:y:{expected}")),
+                "enforced platform {enforced} did not win: {got:?}"
+            );
+            let other = if expected == "2.0" { "1.0" } else { "2.0" };
+            assert!(
+                !got.iter().any(|c| c == &format!("x:y:{other}")),
+                "plain platform overrode the enforced one: {got:?}"
+            );
+        }
+    }
+
     /// #554: a `platform(...)` BOM is a constraint platform, not a library. Its POM satisfies
     /// it, so it must not inflate the library declared/unresolved counts while a genuinely
     /// missing library is still reported.
@@ -4997,8 +5111,10 @@ mod tests {
             Some("1.0".to_string()),
         );
         let coords = vec![bom.clone(), absent.clone()];
-        let platforms: FxHashSet<(String, String, Option<String>)> =
-            [bom.clone()].into_iter().collect();
+        let platforms: FxHashSet<PlatformCoordinate> =
+            [(bom.0.clone(), bom.1.clone(), bom.2.clone(), false)]
+                .into_iter()
+                .collect();
 
         let (_libs, report) =
             resolve_cached_libraries_with_roots_reporting(&coords, &platforms, root, None, true);
@@ -5022,8 +5138,17 @@ mod tests {
             "material-icons-bom".to_string(),
             Some("1.0.0".to_string()),
         );
-        let platforms: FxHashSet<(String, String, Option<String>)> =
-            [bom, missing_bom.clone()].into_iter().collect();
+        let platforms: FxHashSet<PlatformCoordinate> = [
+            (bom.0.clone(), bom.1.clone(), bom.2.clone(), false),
+            (
+                missing_bom.0.clone(),
+                missing_bom.1.clone(),
+                missing_bom.2.clone(),
+                true,
+            ),
+        ]
+        .into_iter()
+        .collect();
         let (_libs, report) = resolve_cached_libraries_with_roots_reporting(
             &[missing_bom],
             &platforms,

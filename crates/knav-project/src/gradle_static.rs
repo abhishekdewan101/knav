@@ -1,3 +1,4 @@
+use crate::sdk::PlatformCoordinate;
 use crate::{
     BuildScript, CatalogEntryKind, LibraryEntry, ModelTier, ModuleDep, ModuleId, ModuleInfo,
     SourceSet, SourceSetKind, TextSpan, VersionCatalogEntry, VersionCatalogModel, WorkspaceModel,
@@ -62,7 +63,7 @@ pub fn discover_static(root: &Path) -> Result<WorkspaceModel> {
         ModuleInfo,
         Option<u32>,
         Vec<(String, String, Option<String>)>,
-        Vec<(String, String, Option<String>)>,
+        Vec<PlatformCoordinate>,
     )> = raw_modules
         .par_iter()
         .enumerate()
@@ -95,7 +96,7 @@ pub fn discover_static(root: &Path) -> Result<WorkspaceModel> {
     let mut all_coords: Vec<(String, String, Option<String>)> = Vec::new();
     // `platform(...)` / `enforcedPlatform(...)` coordinates are constraint platforms (BOMs),
     // not libraries: the artifact report counts them separately (#554).
-    let mut all_platforms: FxHashSet<(String, String, Option<String>)> = FxHashSet::default();
+    let mut all_platforms: FxHashSet<PlatformCoordinate> = FxHashSet::default();
     // Each module's own external coordinates, in ModuleId order. Kept so per-module
     // classpaths can be populated after the workspace-wide artifact resolution below.
     let mut module_coords: Vec<Vec<(String, String, Option<String>)>> =
@@ -1373,7 +1374,7 @@ fn parse_module(
     ModuleInfo,
     Option<u32>,
     Vec<(String, String, Option<String>)>,
-    Vec<(String, String, Option<String>)>,
+    Vec<PlatformCoordinate>,
 ) {
     let build_file = ["build.gradle.kts", "build.gradle"]
         .iter()
@@ -1386,7 +1387,7 @@ fn parse_module(
     let mut compile_sdk = None;
     let mut deps_set: FxHashMap<(ModuleId, bool), bool> = FxHashMap::default();
     let mut coords: Vec<(String, String, Option<String>)> = Vec::new();
-    let mut platforms: FxHashSet<(String, String, Option<String>)> = FxHashSet::default();
+    let mut platforms: FxHashSet<PlatformCoordinate> = FxHashSet::default();
     let mut generated = GeneratedArtifacts::default();
     let mut compose_package: Option<String> = None;
 
@@ -1523,7 +1524,7 @@ fn parse_module(
     // `libs.bom`); resolve each once.
     let mut seen_coords: FxHashSet<(String, String, Option<String>)> = FxHashSet::default();
     coords.retain(|c| seen_coords.insert(c.clone()));
-    let mut platforms: Vec<(String, String, Option<String>)> = platforms.into_iter().collect();
+    let mut platforms: Vec<PlatformCoordinate> = platforms.into_iter().collect();
     platforms.sort();
 
     generated.finish();
@@ -1884,6 +1885,22 @@ fn collect_lockfile_coords(
     }
 }
 
+/// Record a platform coordinate, keeping exactly one entry per coordinate: an
+/// `enforcedPlatform(...)` declaration upgrades a plain `platform(...)` one for the same BOM.
+fn record_platform(
+    platforms: &mut FxHashSet<PlatformCoordinate>,
+    coord: (String, String, Option<String>),
+    enforced: bool,
+) {
+    let key = (coord.0.clone(), coord.1.clone(), coord.2.clone());
+    let was_enforced = platforms
+        .iter()
+        .find(|(g, a, v, _)| (g, a, v) == (&key.0, &key.1, &key.2))
+        .is_some_and(|(_, _, _, enforced)| *enforced);
+    platforms.retain(|(g, a, v, _)| (g, a, v) != (&key.0, &key.1, &key.2));
+    platforms.insert((coord.0, coord.1, coord.2, enforced || was_enforced));
+}
+
 /// Extract project/catalog/Maven/`kotlin(...)` dependencies from one Gradle script body and
 /// attribute them to `id` (the module that owns or applies the script).
 #[allow(clippy::too_many_arguments)]
@@ -1899,7 +1916,7 @@ fn collect_dependency_coords(
     dependency_substitutions: &FxHashMap<(String, String), String>,
     deps_set: &mut FxHashMap<(ModuleId, bool), bool>,
     coords: &mut Vec<(String, String, Option<String>)>,
-    platforms: &mut FxHashSet<(String, String, Option<String>)>,
+    platforms: &mut FxHashSet<PlatformCoordinate>,
 ) {
     let test_ranges = test_source_set_ranges(text);
     let in_test_source_set = |pos: usize| test_ranges.iter().any(|&(s, e)| pos > s && pos < e);
@@ -1942,7 +1959,8 @@ fn collect_dependency_coords(
     // resolution can pre-resolve its constraints, and mark it as a platform so it is never
     // reported as an unresolved library (#554).
     for cap in regex_dep_platform().captures_iter(text) {
-        let arg = cap[1].trim();
+        let enforced = &cap[1] == "enforcedPlatform";
+        let arg = cap[2].trim();
         let coord = if let Some(alias) = arg.strip_prefix("libs.") {
             catalog.libraries.get(alias).cloned()
         } else {
@@ -1959,7 +1977,7 @@ fn collect_dependency_coords(
             })
         };
         if let Some(coord) = coord {
-            platforms.insert(coord.clone());
+            record_platform(platforms, coord.clone(), enforced);
             if !coords.contains(&coord) {
                 coords.push(coord);
             }
@@ -5432,7 +5450,7 @@ fn regex_dep_accessor() -> &'static Regex {
 
 fn regex_dep_platform() -> &'static Regex {
     static R: OnceLock<Regex> = OnceLock::new();
-    R.get_or_init(|| Regex::new(r#"\b(?:enforcedPlatform|platform)\s*\(\s*([^()]*)\)"#).unwrap())
+    R.get_or_init(|| Regex::new(r#"\b(enforcedPlatform|platform)\s*\(\s*([^()]*)\)"#).unwrap())
 }
 
 fn regex_dep_libs() -> &'static Regex {
@@ -5629,7 +5647,7 @@ mod tests {
     ) -> (
         ModuleInfo,
         Vec<(String, String, Option<String>)>,
-        Vec<(String, String, Option<String>)>,
+        Vec<PlatformCoordinate>,
     ) {
         let mut path_to_id: FxHashMap<String, ModuleId> = FxHashMap::default();
         path_to_id.insert(gradle_path.to_string(), ModuleId(0));
@@ -8660,16 +8678,19 @@ android-application = { id = "com.android.application", version.ref = "kotlin" }
         assert_eq!(count("compose-bom"), 1, "{coords:?}");
         assert_eq!(count("other-bom"), 1, "{coords:?}");
         assert!(
-            platforms.iter().any(|(g, a, v)| g == "androidx.compose"
-                && a == "compose-bom"
-                && v.as_deref() == Some("2024.09.00")),
-            "catalog platform alias must be marked as a platform: {platforms:?}"
+            platforms
+                .iter()
+                .any(|(g, a, v, enforced)| g == "androidx.compose"
+                    && a == "compose-bom"
+                    && v.as_deref() == Some("2024.09.00")
+                    && !enforced),
+            "catalog platform alias must be marked as a plain platform: {platforms:?}"
         );
         assert!(
             platforms
                 .iter()
-                .any(|(g, a, _)| g == "com.ex" && a == "other-bom"),
-            "enforcedPlatform must be marked as a platform: {platforms:?}"
+                .any(|(g, a, _, enforced)| g == "com.ex" && a == "other-bom" && *enforced),
+            "enforcedPlatform must be marked as an enforced platform: {platforms:?}"
         );
         assert_eq!(
             platforms.len(),
