@@ -9030,7 +9030,7 @@ mod ranking_tests {
         // A receiver with far more members than one page, plus an in-scope extension that a
         // user of `big.` would expect to see.
         let mut src = String::from("package com.app\n\nclass Big {\n");
-        for i in 0..130 {
+        for i in 0..350 {
             src.push_str(&format!("    fun member{i:03}() {{}}\n"));
         }
         src.push_str(

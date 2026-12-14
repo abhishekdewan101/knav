@@ -4641,7 +4641,10 @@ fn load_file_cache(cache_dir: &Path) -> Vec<CachedFileEntry> {
     let Ok((count, mut rest)) = postcard::take_from_bytes::<u32>(rest) else {
         return Vec::new();
     };
-    let mut entries: Vec<CachedFileEntry> = Vec::with_capacity(count as usize);
+    // `count` comes from the file: never trust it for a single up-front allocation.
+    // The vector grows as entries actually decode, and the file length bounds that.
+    let mut entries: Vec<CachedFileEntry> =
+        Vec::with_capacity((count as usize).min(bytes.len() / 16).max(1));
     for _ in 0..count {
         let Ok((entry, tail)) = postcard::take_from_bytes::<CachedFileEntry>(rest) else {
             for entry in entries {
