@@ -30,6 +30,7 @@ const STAMP_ENV: &[&str] = &[
     "ANDROID_USER_HOME",
     "GRADLE_USER_HOME",
     "JAVA_HOME",
+    "JDK_HOME",
     "MAVEN_REPO_LOCAL",
     "MAVEN_USER_HOME",
     "XDG_CACHE_HOME",
@@ -81,6 +82,7 @@ fn is_build_input(name: &str) -> bool {
         || name == "build.gradle"
         || name == "build.gradle.kts"
         || name == "gradle.properties"
+        || name == "local.properties"
         || name.ends_with(".versions.toml")
 }
 
@@ -119,19 +121,86 @@ fn project_inputs(root: &Path) -> Vec<PathBuf> {
     if let Some(json) = crate::json_model::find_model_json(root) {
         files.push(json);
     }
+    let extras = external_build_inputs(&files);
+    files.extend(extras);
     files.sort();
     files.dedup();
     files
 }
 
+/// Quoted path literals that follow `marker` in `text` (Gradle `includeBuild("...")`,
+/// `apply(from = "...")`). Fragments and URLs are skipped.
+fn quoted_references(text: &str, marker: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut rest = text;
+    while let Some(at) = rest.find(marker) {
+        let after = &rest[at + marker.len()..];
+        if let Some(q) = after.find(['"', '\'']) {
+            let quote = after.as_bytes()[q] as char;
+            if let Some(end) = after[q + 1..].find(quote) {
+                let value = &after[q + 1..q + 1 + end];
+                if !value.contains('$') && !value.starts_with("http") {
+                    out.push(value.to_string());
+                }
+            }
+        }
+        rest = after;
+    }
+    out
+}
+
+/// Build-logic that lives outside the workspace root: `includeBuild("../build-logic")` in a
+/// settings script and `apply(from = "../gradle/convention.gradle.kts")` in any build script.
+/// Their file contents change the model, so they must be stamped too.
+fn external_build_inputs(files: &[PathBuf]) -> Vec<PathBuf> {
+    let mut out = Vec::new();
+    for file in files {
+        let name = file.file_name().and_then(|n| n.to_str()).unwrap_or("");
+        if !(name.starts_with("settings.gradle") || name.starts_with("build.gradle")) {
+            continue;
+        }
+        let Ok(text) = std::fs::read_to_string(file) else {
+            continue;
+        };
+        let mut refs = quoted_references(&text, "includeBuild");
+        refs.extend(quoted_references(&text, "apply(from"));
+        for reference in refs {
+            let path = file
+                .parent()
+                .map(|parent| parent.join(&reference))
+                .unwrap_or_else(|| PathBuf::from(&reference));
+            if path.is_file() {
+                out.push(path);
+            } else if path.is_dir() {
+                for entry in walkdir::WalkDir::new(&path)
+                    .max_depth(10)
+                    .sort_by_file_name()
+                    .into_iter()
+                    .filter_entry(|e| {
+                        let name = e.file_name().to_string_lossy();
+                        !(e.file_type().is_dir()
+                            && matches!(
+                                name.as_ref(),
+                                "build" | ".gradle" | ".git" | ".knav" | "node_modules" | "target"
+                            ))
+                    })
+                    .flatten()
+                {
+                    if entry.file_type().is_file() {
+                        out.push(entry.path().to_path_buf());
+                    }
+                }
+            }
+        }
+    }
+    out
+}
+
 /// Maven modules cache `group/artifact` directories. A new artifact or version changes one
 /// of these directory mtimes, which invalidates the cached artifact pool.
-fn maven_inputs() -> Vec<PathBuf> {
-    let Some(modules) = crate::sdk::gradle_cache_modules_dir() else {
-        return Vec::new();
-    };
-    let mut dirs = vec![modules.clone()];
-    if let Ok(groups) = std::fs::read_dir(&modules) {
+fn repository_tree_inputs(root: &Path, dirs: &mut Vec<PathBuf>) {
+    dirs.push(root.to_path_buf());
+    if let Ok(groups) = std::fs::read_dir(root) {
         for group in groups.flatten() {
             if !group.path().is_dir() {
                 continue;
@@ -145,6 +214,17 @@ fn maven_inputs() -> Vec<PathBuf> {
                 }
             }
         }
+    }
+}
+
+fn maven_inputs() -> Vec<PathBuf> {
+    let mut dirs = Vec::new();
+    if let Some(modules) = crate::sdk::gradle_cache_modules_dir() {
+        repository_tree_inputs(&modules, &mut dirs);
+    }
+    // `mavenLocal()` is the documented fallback when the Gradle cache misses.
+    if let Some(local) = crate::sdk::maven_local_repository_dir() {
+        repository_tree_inputs(&local, &mut dirs);
     }
     dirs.sort();
     dirs
@@ -279,6 +359,36 @@ mod tests {
         std::thread::sleep(std::time::Duration::from_millis(10));
         write(&root.join("settings.gradle.kts"), "include(\":app\", \":core\")\n");
         assert_ne!(first, stamp(root), "settings change must invalidate");
+    }
+
+    #[test]
+    fn stamp_changes_when_local_properties_changes() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        write(&root.join("settings.gradle.kts"), "include(\":app\")\n");
+        write(&root.join("local.properties"), "sdk.dir=/tmp/sdk-a\n");
+        let first = stamp(root);
+        write(&root.join("local.properties"), "sdk.dir=/tmp/sdk-b\n");
+        assert_ne!(first, stamp(root), "sdk.dir change must invalidate");
+    }
+
+    #[test]
+    fn stamp_changes_when_an_included_build_changes() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        write(
+            &root.join("settings.gradle.kts"),
+            "include(\":app\")\nincludeBuild(\"../external-build-logic\")\n",
+        );
+        let external = root.parent().unwrap().join("external-build-logic");
+        write(&external.join("src/main/kotlin/Convention.kt"), "class A\n");
+        let first = stamp(root);
+        write(
+            &external.join("src/main/kotlin/Convention.kt"),
+            "class A\nclass B\n",
+        );
+        assert_ne!(first, stamp(root), "included build change must invalidate");
+        std::fs::remove_dir_all(&external).unwrap();
     }
 
     #[test]

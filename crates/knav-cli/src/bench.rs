@@ -4479,6 +4479,10 @@ pub struct PairedReplay {
     pub baseline_total: usize,
     pub paired_top1: f64,
     pub baseline_top1: f64,
+    pub paired_top5: f64,
+    pub baseline_top5: f64,
+    pub paired_any: f64,
+    pub baseline_any: f64,
     pub paired_mrr: f64,
     pub baseline_mrr: f64,
 }
@@ -4494,6 +4498,17 @@ impl PairedReplay {
 
     pub fn top1_ok(&self) -> bool {
         self.paired_top1 >= self.baseline_top1 - TOL_COMPLETION
+    }
+
+    /// Top-5 recall must not regress either: a ranking change can keep the #1 hit and
+    /// still push the intended symbol out of the page.
+    pub fn top5_ok(&self) -> bool {
+        self.paired_top5 >= self.baseline_top5 - TOL_COMPLETION
+    }
+
+    /// `any` recall guards against a candidate disappearing from the page entirely.
+    pub fn any_ok(&self) -> bool {
+        self.paired_any >= self.baseline_any - TOL_COMPLETION
     }
 
     pub fn mrr_ok(&self) -> bool {
@@ -4571,6 +4586,10 @@ pub fn paired_completion_replay(
     let mut shared = 0usize;
     let mut base_hits = 0usize;
     let mut cur_hits = 0usize;
+    let mut base_top5 = 0usize;
+    let mut cur_top5 = 0usize;
+    let mut base_any = 0usize;
+    let mut cur_any = 0usize;
     let mut base_rr = 0.0f64;
     let mut cur_rr = 0.0f64;
     for (id, base_rank) in base
@@ -4584,10 +4603,18 @@ pub fn paired_completion_replay(
         shared += 1;
         if *base_rank > 0 {
             base_hits += 1;
+            base_any += 1;
+            if *base_rank <= 5 {
+                base_top5 += 1;
+            }
             base_rr += 1.0 / *base_rank as f64;
         }
         if cur_rank > 0 {
             cur_hits += 1;
+            cur_any += 1;
+            if cur_rank <= 5 {
+                cur_top5 += 1;
+            }
             cur_rr += 1.0 / cur_rank as f64;
         }
     }
@@ -4599,6 +4626,10 @@ pub fn paired_completion_replay(
         baseline_total: base.completion_anchors.len(),
         paired_top1: pct(cur_hits, shared),
         baseline_top1: pct(base_hits, shared),
+        paired_top5: pct(cur_top5, shared),
+        baseline_top5: pct(base_top5, shared),
+        paired_any: pct(cur_any, shared),
+        baseline_any: pct(base_any, shared),
         paired_mrr: cur_rr / shared as f64,
         baseline_mrr: base_rr / shared as f64,
     })
@@ -4651,10 +4682,23 @@ pub fn check_ratchet(
         // the fingerprints move even though every pre-existing anchor is still valid. When
         // the baseline anchors survive, compare like with like instead of bailing.
         match paired_completion_replay(&baseline.report, report) {
-            Some(p) if p.shared_ratio() >= MIN_PAIRED_SHARED_RATIO && p.top1_ok() && p.mrr_ok() => {
+            Some(p)
+                if p.shared_ratio() >= MIN_PAIRED_SHARED_RATIO
+                    && p.top1_ok()
+                    && p.top5_ok()
+                    && p.any_ok()
+                    && p.mrr_ok() =>
+            {
                 paired_note = Some(format!(
-                    "paired replay: {}/{} anchors shared, paired top1 {:.2} vs baseline {:.2}\n",
-                    p.shared, p.baseline_total, p.paired_top1, p.baseline_top1
+                    "paired replay: {}/{} anchors shared, paired top1 {:.2} vs baseline {:.2}, top5 {:.2} vs {:.2}, any {:.2} vs {:.2}\n",
+                    p.shared,
+                    p.baseline_total,
+                    p.paired_top1,
+                    p.baseline_top1,
+                    p.paired_top5,
+                    p.baseline_top5,
+                    p.paired_any,
+                    p.baseline_any
                 ));
                 // The overall completion rate is not comparable across a changed sample:
                 // the paired replay owns that judgment.
@@ -4692,11 +4736,15 @@ pub fn check_ratchet(
             }
             Some(p) if p.shared_ratio() >= MIN_PAIRED_SHARED_RATIO => {
                 bail!(
-                    "ratchet: paired replay regressed: {}/{} anchors shared, paired top1 {:.2} vs baseline {:.2}, paired mrr {:.3} vs baseline {:.3}",
+                    "ratchet: paired replay regressed: {}/{} anchors shared, paired top1 {:.2} vs baseline {:.2}, top5 {:.2} vs {:.2}, any {:.2} vs {:.2}, paired mrr {:.3} vs baseline {:.3}",
                     p.shared,
                     p.baseline_total,
                     p.paired_top1,
                     p.baseline_top1,
+                    p.paired_top5,
+                    p.baseline_top5,
+                    p.paired_any,
+                    p.baseline_any,
                     p.paired_mrr,
                     p.baseline_mrr
                 );
@@ -5358,6 +5406,60 @@ mod tests {
         let mut worse = cur.clone();
         worse.completion_anchor_ranks = std::iter::repeat(0u8).take(50).collect();
         let err = check_ratchet(&worse, &baseline, &RatchetOptions::default(), None).unwrap_err();
+        assert!(err.to_string().contains("paired replay regressed"), "{err}");
+    }
+
+    /// A paired replay that keeps top1 and MRR but loses top-5 recall must still fail: the
+    /// suppression it enables otherwise hides the regression from every completion check.
+    #[test]
+    fn paired_replay_rejects_a_top5_drop_even_when_top1_and_mrr_improve() {
+        let anchors: Vec<SampleId> = (0..4).map(anchor_id).collect();
+        let mut base = report_with(70.0, 50.0, 9);
+        base.completion_anchors = anchors.clone();
+        base.completion_anchor_ranks = vec![5, 5, 5, 5];
+        base.sample_fingerprint = "old".into();
+        base.completion_fingerprint = "old-c".into();
+        base.correctness_fingerprint = "old-k".into();
+        let baseline = BaselineFile {
+            format_version: 1,
+            machine: base.machine.clone(),
+            report: base,
+        };
+        let mut cur = report_with(70.0, 50.0, 9);
+        cur.completion_anchors = anchors;
+        // top1 stays 0, MRR rises (0.8 -> 1.67), but only 3 of 4 remain in the top 5.
+        cur.completion_anchor_ranks = vec![2, 2, 2, 6];
+        cur.sample_fingerprint = "new".into();
+        cur.completion_fingerprint = "new-c".into();
+        cur.correctness_fingerprint = "new-k".into();
+        let err = check_ratchet(&cur, &baseline, &RatchetOptions::default(), None).unwrap_err();
+        assert!(err.to_string().contains("paired replay regressed"), "{err}");
+    }
+
+    /// Same guard for `any`: an anchor disappearing from the page while top1/MRR improve
+    /// must not be suppressed.
+    #[test]
+    fn paired_replay_rejects_an_any_drop_even_when_top1_and_mrr_improve() {
+        let anchors: Vec<SampleId> = (0..2).map(anchor_id).collect();
+        let mut base = report_with(70.0, 50.0, 9);
+        base.completion_anchors = anchors.clone();
+        base.completion_anchor_ranks = vec![9, 2];
+        base.sample_fingerprint = "old".into();
+        base.completion_fingerprint = "old-c".into();
+        base.correctness_fingerprint = "old-k".into();
+        let baseline = BaselineFile {
+            format_version: 1,
+            machine: base.machine.clone(),
+            report: base,
+        };
+        let mut cur = report_with(70.0, 50.0, 9);
+        cur.completion_anchors = anchors;
+        // top1 rises 0 -> 1 and MRR rises, but the first anchor is gone entirely.
+        cur.completion_anchor_ranks = vec![0, 1];
+        cur.sample_fingerprint = "new".into();
+        cur.completion_fingerprint = "new-c".into();
+        cur.correctness_fingerprint = "new-k".into();
+        let err = check_ratchet(&cur, &baseline, &RatchetOptions::default(), None).unwrap_err();
         assert!(err.to_string().contains("paired replay regressed"), "{err}");
     }
 

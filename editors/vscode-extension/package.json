@@ -48,8 +48,12 @@
   ],
   "capabilities": {
     "untrustedWorkspaces": {
-      "supported": true,
-      "description": "knav only reads the workspace and spawns the local language server binary."
+      "supported": "limited",
+      "description": "knav only reads the workspace. The server path and extra arguments are locked in untrusted workspaces so a workspace cannot execute its own binary.",
+      "restrictedConfigurations": [
+        "knav.serverPath",
+        "knav.extraArgs"
+      ]
     },
     "virtualWorkspaces": false
   },

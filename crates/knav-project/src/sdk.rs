@@ -3452,14 +3452,16 @@ fn version_satisfies_range(version: &str, spec: &str) -> bool {
     let lower_inclusive = spec.starts_with('[');
     let upper_inclusive = spec.ends_with(']');
     let inner = &spec[1..spec.len() - 1];
-    let (lower, upper) = inner.split_once(',').map_or((inner, ""), |(a, b)| (a, b));
+    let (lower, upper, has_comma) = inner
+        .split_once(',')
+        .map_or((inner, "", false), |(a, b)| (a, b, true));
     let lower = lower.trim();
     let upper = upper.trim();
     if lower.is_empty() && upper.is_empty() {
         return true;
     }
-    if upper.is_empty() {
-        // `[1.0.0]` is an exact pin, not a lower bound.
+    if upper.is_empty() && !has_comma {
+        // `[1.0.0]` is an exact pin, not a lower bound. `[1.0,)` keeps its lower bound.
         return version == lower;
     }
     if !lower.is_empty() {
@@ -5563,6 +5565,19 @@ mod tests {
 
     /// A versionless coordinate pinned by a `platform(...)` BOM resolves under the pinned
     /// version, so the report must count it as resolved instead of leaving it unresolved.
+    #[test]
+    fn open_ended_version_range_keeps_its_lower_bound() {
+        assert!(version_satisfies_range("2.0", "[1.0,)"));
+        assert!(version_satisfies_range("1.0", "[1.0,)"));
+        assert!(!version_satisfies_range("0.9", "[1.0,)"));
+        assert!(version_satisfies_range("1.5", "(1.0,)"));
+        assert!(!version_satisfies_range("1.0", "(1.0,)"));
+        assert!(version_satisfies_range("1.0", "[1.0]"));
+        assert!(!version_satisfies_range("1.1", "[1.0]"));
+        assert!(version_satisfies_range("1.9", "(,2.0]"));
+        assert!(!version_satisfies_range("2.1", "(,2.0]"));
+    }
+
     #[test]
     fn bom_pinned_versionless_library_is_reported_resolved() {
         let tmp = tempfile::tempdir().unwrap();
