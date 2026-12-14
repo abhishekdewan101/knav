@@ -25,7 +25,7 @@ Read this first, then `AGENTS.md`, `docs/SWARM_WORK_QUEUE.md`, `docs/AUTONOMOUS_
   (`sample_zero_prefix_misses`) so #511 can be tuned from data instead of guessed ordering.
 - Verified at this commit: `./scripts/run-regression.sh` **PASSED** (ground truth NIA 9/9, synth 19/19) and `./scripts/bench-corpus.sh` **12/12** (gate + ratchet).
 - Headline numbers: NIA KNAV Score **88.06**, synth **100.00**; honest completion top1 **63.25%** NIA / **77.75%** synth (12-app avg 56.31%); warm index ~110-145 ms NIA (gate 250) and ~215 ms synth (gate 400) after the stamp-validated `WorkspaceModel` cache.
-- Cache versions: `WORKSPACE_CACHE_VERSION` 53, `CACHE_FORMAT_VERSION` 41, `ANDROID_RES_CACHE_VERSION` 11. Bump the matching one whenever its crate's serialized output changes (AGENTS.md §3.6).
+- Cache versions: `WORKSPACE_CACHE_VERSION` 54, `CACHE_FORMAT_VERSION` 41, `ANDROID_RES_CACHE_VERSION` 11. Bump the matching one whenever its crate's serialized output changes (AGENTS.md §3.6).
 - Open issues: **#250** (tracking), **#493** (ground-truth expansion needs human-reviewed anchors), **#511** (dot-menu ranking still 23.3% on NIA; popularity/tier and in-file experiments both regressed, so it needs lookahead or better receiver inference). **#518** is closed by `e15430c`: the model cache takes warm startup from ~413 ms to ~182 ms with the full 179-library warmed cache (145 ms on the default cache).
 - **Unmerged leftover branches** (pre-existing, not from this session's queue - inspect before deleting):
   - `fix/v56-indexing-suffix` (1 commit: the #408 uniqueness test, superseded by the merged fix)
