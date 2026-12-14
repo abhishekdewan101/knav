@@ -4,31 +4,31 @@
   "report": {
     "root": "/Users/adewan/Documents/workspace/knav/.bench/nowinandroid",
     "modules": 37,
-    "files": 354,
-    "decls": 2369,
+    "files": 351,
+    "decls": 2341,
     "binary_classes": 27855,
     "android_resources": 115,
-    "cold_index_ms": 1690.91,
-    "warm_index_ms": 250.8,
-    "rss_mb": 299.38,
-    "cold_peak_rss_mb": 271.41,
-    "warm_rss_mb": 299.38,
-    "post_churn_rss_mb": 304.55,
-    "rss_delta_mb": 5.17,
+    "cold_index_ms": 1719.37,
+    "warm_index_ms": 109.75,
+    "rss_mb": 282.34,
+    "cold_peak_rss_mb": 266.56,
+    "warm_rss_mb": 282.34,
+    "post_churn_rss_mb": 288.8,
+    "rss_delta_mb": 6.45,
     "resolution": {
       "total_occurrences": 27400,
-      "resolved_total": 24230,
-      "resolution_pct": 88.43,
-      "workspace_hits": 9420,
+      "resolved_total": 24167,
+      "resolution_pct": 88.2,
+      "workspace_hits": 9357,
       "local_hits": 2867,
       "binary_hits": 11509,
       "android_res_hits": 434,
       "type_refs_total": 3650,
-      "type_refs_resolved": 3294,
+      "type_refs_resolved": 3279,
       "calls_total": 3262,
       "calls_resolved": 2884,
       "member_refs_total": 6039,
-      "member_refs_resolved": 4946,
+      "member_refs_resolved": 4923,
       "top_unresolved": [
         [
           "onNodeWithText",
@@ -114,8 +114,8 @@
       "buckets": {
         "types": {
           "total": 3607,
-          "resolved": 3255,
-          "pct": 90.24
+          "resolved": 3240,
+          "pct": 89.83
         },
         "calls": {
           "total": 3176,
@@ -124,8 +124,8 @@
         },
         "members": {
           "total": 6039,
-          "resolved": 4946,
-          "pct": 81.9
+          "resolved": 4923,
+          "pct": 81.52
         },
         "named_args": {
           "total": 3803,
@@ -134,19 +134,19 @@
         },
         "refs": {
           "total": 4134,
-          "resolved": 3732,
-          "pct": 90.28
+          "resolved": 3712,
+          "pct": 89.79
         },
         "imports": {
           "total": 3770,
-          "resolved": 3103,
-          "pct": 82.31
+          "resolved": 3098,
+          "pct": 82.18
         }
       },
       "score": {
         "score_version": 1,
-        "knav_score": 88.26,
-        "bottleneck": 81.9,
+        "knav_score": 88.06,
+        "bottleneck": 81.52,
         "bottleneck_bucket": "members",
         "contributing_buckets": [
           "types",
@@ -158,8 +158,8 @@
       "strict_buckets": {
         "types": {
           "total": 3607,
-          "resolved": 3249,
-          "pct": 90.07
+          "resolved": 3234,
+          "pct": 89.66
         },
         "calls": {
           "total": 3171,
@@ -168,8 +168,8 @@
         },
         "members": {
           "total": 6039,
-          "resolved": 4698,
-          "pct": 77.79
+          "resolved": 4679,
+          "pct": 77.48
         },
         "named_args": {
           "total": 3803,
@@ -178,19 +178,19 @@
         },
         "refs": {
           "total": 4134,
-          "resolved": 3731,
-          "pct": 90.25
+          "resolved": 3711,
+          "pct": 89.77
         },
         "imports": {
           "total": 3770,
-          "resolved": 3103,
-          "pct": 82.31
+          "resolved": 3098,
+          "pct": 82.18
         }
       },
-      "strict_knav_score": 86.9,
-      "strict_bottleneck": 77.79,
+      "strict_knav_score": 86.72,
+      "strict_bottleneck": 77.48,
       "strict_bottleneck_bucket": "members",
-      "lenient_only_count": 299,
+      "lenient_only_count": 295,
       "lenient_strict_target_mismatch": 14,
       "dependency_unavailable": {
         "by_bucket": {
@@ -529,10 +529,10 @@
       "mrr": 0.684,
       "latency": {
         "count": 400,
-        "p50_ms": 0.235,
-        "p95_ms": 0.432,
-        "p99_ms": 0.574,
-        "max_ms": 0.81
+        "p50_ms": 0.247,
+        "p95_ms": 0.449,
+        "p99_ms": 0.64,
+        "max_ms": 0.861
       },
       "sample_misses": [
         "MemberAccess:darkTheme (prefix=dar)",
@@ -598,87 +598,87 @@
     },
     "definition": {
       "count": 250,
-      "p50_ms": 0.067,
-      "p95_ms": 1.385,
-      "p99_ms": 2.802,
-      "max_ms": 4.542
+      "p50_ms": 0.068,
+      "p95_ms": 1.369,
+      "p99_ms": 2.839,
+      "max_ms": 4.758
     },
     "references": {
       "count": 200,
-      "p50_ms": 0.2,
-      "p95_ms": 1.113,
-      "p99_ms": 1.604,
-      "max_ms": 5.506
+      "p50_ms": 0.229,
+      "p95_ms": 1.623,
+      "p99_ms": 2.693,
+      "max_ms": 5.08
     },
     "hover": {
       "count": 250,
-      "p50_ms": 0.026,
-      "p95_ms": 0.203,
-      "p99_ms": 0.336,
-      "max_ms": 0.419
+      "p50_ms": 0.027,
+      "p95_ms": 0.211,
+      "p99_ms": 0.331,
+      "max_ms": 0.44
     },
     "workspace_symbol": {
       "count": 250,
-      "p50_ms": 0.223,
-      "p95_ms": 0.331,
-      "p99_ms": 0.414,
-      "max_ms": 0.458
+      "p50_ms": 0.219,
+      "p95_ms": 0.338,
+      "p99_ms": 0.369,
+      "max_ms": 0.379
     },
     "document_symbol": {
       "count": 100,
-      "p50_ms": 0.005,
-      "p95_ms": 0.038,
-      "p99_ms": 0.06,
-      "max_ms": 0.063
+      "p50_ms": 0.006,
+      "p95_ms": 0.041,
+      "p99_ms": 0.063,
+      "max_ms": 0.071
     },
     "incremental_edit": {
-      "count": 7,
-      "p50_ms": 1.52,
-      "p95_ms": 2.568,
-      "p99_ms": 2.568,
-      "max_ms": 2.568
+      "count": 10,
+      "p50_ms": 0.731,
+      "p95_ms": 3.146,
+      "p99_ms": 3.146,
+      "max_ms": 3.146
     },
     "incremental_decl_edit": {
-      "count": 13,
-      "p50_ms": 0.458,
-      "p95_ms": 2.54,
-      "p99_ms": 33.057,
-      "max_ms": 33.057
+      "count": 12,
+      "p50_ms": 1.271,
+      "p95_ms": 3.195,
+      "p99_ms": 33.301,
+      "max_ms": 33.301
     },
     "semantic_tokens": {
-      "count": 111,
-      "p50_ms": 0.601,
-      "p95_ms": 7.791,
-      "p99_ms": 17.566,
-      "max_ms": 18.358
+      "count": 126,
+      "p50_ms": 0.635,
+      "p95_ms": 7.827,
+      "p99_ms": 17.67,
+      "max_ms": 19.491
     },
     "inlay_hint": {
-      "count": 111,
-      "p50_ms": 0.248,
-      "p95_ms": 4.252,
-      "p99_ms": 9.836,
-      "max_ms": 10.71
+      "count": 126,
+      "p50_ms": 0.353,
+      "p95_ms": 4.482,
+      "p99_ms": 10.072,
+      "max_ms": 11.028
     },
     "code_action": {
       "count": 40,
-      "p50_ms": 1.151,
-      "p95_ms": 1.358,
-      "p99_ms": 1.432,
-      "max_ms": 1.432
+      "p50_ms": 1.346,
+      "p95_ms": 1.43,
+      "p99_ms": 1.521,
+      "max_ms": 1.521
     },
     "signature_help": {
       "count": 200,
-      "p50_ms": 0.047,
-      "p95_ms": 0.127,
-      "p99_ms": 0.158,
-      "max_ms": 0.168
+      "p50_ms": 0.049,
+      "p95_ms": 0.129,
+      "p99_ms": 0.177,
+      "max_ms": 0.238
     },
     "rename": {
       "count": 200,
-      "p50_ms": 0.516,
-      "p95_ms": 3.776,
-      "p99_ms": 12.387,
-      "max_ms": 12.576
+      "p50_ms": 0.515,
+      "p95_ms": 3.813,
+      "p99_ms": 8.211,
+      "max_ms": 20.638
     },
     "invariants": {
       "invariants": [
@@ -717,9 +717,9 @@
         },
         {
           "id": "I4_negative_control",
-          "passed": 44,
-          "total": 44,
-          "covered": 44,
+          "passed": 45,
+          "total": 45,
+          "covered": 45,
           "failures": [],
           "notes": []
         },
@@ -742,7 +742,7 @@
     "seed": 0,
     "sample_fingerprint": "166841117c64acdb",
     "completion_fingerprint": "ec4637bf7c6e16f8",
-    "correctness_fingerprint": "c7a2e0efbbb5265d",
+    "correctness_fingerprint": "5fbf06ef285ade13",
     "completion_anchors": [
       {
         "path": "feature/interests/impl/src/test/kotlin/com/google/samples/apps/nowinandroid/interests/impl/InterestsViewModelTest.kt",
@@ -4259,14 +4259,6 @@
         "ordinal": 1
       },
       {
-        "path": "core/datastore/src/main/kotlin/com/google/samples/apps/nowinandroid/core/datastore/NiaPreferencesDataSource.kt",
-        "line": 52,
-        "col": 20,
-        "kind": "SimpleRef",
-        "name": "DarkThemeConfigProto",
-        "ordinal": 3
-      },
-      {
         "path": "core/ui/src/main/kotlin/com/google/samples/apps/nowinandroid/core/ui/FollowableTopicPreviewParameterProvider.kt",
         "line": 32,
         "col": 16,
@@ -4425,6 +4417,14 @@
         "kind": "TypeRef",
         "name": "Dependency",
         "ordinal": 0
+      },
+      {
+        "path": "app/src/testDemo/kotlin/com/google/samples/apps/nowinandroid/ui/NiaAppStateTest.kt",
+        "line": 148,
+        "col": 20,
+        "kind": "Call",
+        "name": "NiaAppState",
+        "ordinal": 1
       }
     ],
     "completion_anchor_ranks": [

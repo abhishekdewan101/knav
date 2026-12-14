@@ -63,18 +63,18 @@ To stay under half a second for warm startup and sub-millisecond median queries:
 
 ![knav capability and progress dashboard](docs/assets/knav-progress.svg)
 
-**NowInAndroid KNAV Score: 86.56 -> 88.26** (+1.70) over 29 recorded points across 79 loop iterations (start 2026-12-10, latest 2026-12-14). Synth250 holds at **100.00**.
+**NowInAndroid KNAV Score: 86.56 -> 88.06** (+1.50) over 30 recorded points across 80 loop iterations (start 2026-12-10, latest 2026-12-14). Synth250 holds at **100.00**.
 
 ### LSP Capability Scorecard (What Works & What's Improving)
 
 | Key LSP Functionality | What It Means in Your Editor | Today | Goal | Progress |
 | --- | --- | ---: | ---: | --- |
-| **Jump to Definition (`Strict`)** | *Cmd-Click a class, function, Compose tag, or XML `R.string` and land on the exact right symbol without guessing* *(Types 90.1%, Calls 87.7%, Members 77.8%, Named Args 92.0%)* | **86.9%** | 95.0% | `█████████░` 86.9% |
+| **Jump to Definition (`Strict`)** | *Cmd-Click a class, function, Compose tag, or XML `R.string` and land on the exact right symbol without guessing* *(Types 89.7%, Calls 87.7%, Members 77.5%, Named Args 92.0%)* | **86.7%** | 95.0% | `█████████░` 86.7% |
 | **Live Typing Autocomplete (Top-1 / Top-5)** | *While typing half a word, the exact symbol you want appears at #1 (or in the Top 5) with no lookahead cheating* | **63.2%** / 75.8% | 80% / 95% | `██████░░░░` 63.2% (Top-1) |
 | **Dot-Menu Suggestions (`expr.`)** | *Pressing `.` after an object shows the right methods/properties immediately* | **23.3%** | 75.0% | `██░░░░░░░░` 23.3% |
-| **Find All Uses & Safe Rename** | *Renaming a symbol or finding all callers across Kotlin, Java, and Android XML catches every real reference without breaking code* *(3,893 / 3,973 `I1`–`I5` checks across 13 repos)* | **98.0%** | 100.0% | `██████████` 98.0% |
-| **Multi-App Android Compatibility** | *Out-of-the-box accuracy across 12 real open-source Android, Compose, Java-interop, and KMP repositories* | **85.1%** *(Strict 82.8%)* | 92.0% | `█████████░` 85.1% |
-| **Instant Speed & Memory** | *Zero-JVM warm startup, Go-to-Def p95, live edit p95, and RAM usage on NowInAndroid* | **251 ms** · **299 MB** *(Def p95 1.4 ms, Edit p95 2.6 ms)* | <500 ms · <400 MB | `██████████` Within budget |
+| **Find All Uses & Safe Rename** | *Renaming a symbol or finding all callers across Kotlin, Java, and Android XML catches every real reference without breaking code* *(3,894 / 3,974 `I1`–`I5` checks across 13 repos)* | **98.0%** | 100.0% | `██████████` 98.0% |
+| **Multi-App Android Compatibility** | *Out-of-the-box accuracy across 12 real open-source Android, Compose, Java-interop, and KMP repositories* | **85.1%** *(Strict 82.7%)* | 92.0% | `█████████░` 85.1% |
+| **Instant Speed & Memory** | *Zero-JVM warm startup, Go-to-Def p95, live edit p95, and RAM usage on NowInAndroid* | **110 ms** · **282 MB** *(Def p95 1.4 ms, Edit p95 3.1 ms)* | <500 ms · <400 MB | `██████████` Within budget |
 
 <details>
 <summary>Recorded iteration milestones</summary>
@@ -110,6 +110,7 @@ To stay under half a second for warm startup and sub-millisecond median queries:
 | 77 | 2026-12-13 | **88.06** | +0.00 | **86.72** | **85.11** | 63.8% | Wave 20: completion top1 57.2 -> 63.8 (NIA) and 66.0 -> 77.8 (synth), 12-app avg 51.98 -> 56.48; I2 Strict shape fixes |
 | 78 | 2026-12-14 | **88.06** | +0.00 | **86.72** | **85.11** | 63.8% | Wave 20 sync: re-anchor the remaining 10 corpus baselines (12-app Top-1 56.35%) |
 | 79 | 2026-12-14 | **88.26** | +0.20 | **86.90** | **85.13** | 63.2% | wave 22: proto-source synthesis (+0.20 NIA), full Maven closure warmer, inspect --libraries |
+| 80 | 2026-12-14 | **88.06** | -0.20 | **86.72** | **85.11** | 63.2% | wave 23: revert proto synthesis (metro Strict regression); keep stamp-validated model cache |
 
 </details>
 <!-- progress:end -->
@@ -129,7 +130,7 @@ Measured on Apple Silicon across twelve real-world Android / Kotlin / Compose / 
 | **[Coil](https://github.com/coil-kt/coil)** | KMP + Compose + Android | 29 | 497 | 32,797 | **95.76** | **64.5%** / 78.0% | **259 ms** | 344 MB | 1.57 ms |
 | **[Thunderbird](https://github.com/thunderbird/thunderbird-android)** | Multi-module mail app | 158 | 4,027 | 22,520 | **89.29** | **58.5%** / 69.8% | **707 ms** | 576 MB | 1.45 ms |
 | **[DuckDuckGo](https://github.com/duckduckgo/Android)** | Large production Android app | 203 | 7,002 | 31,435 | **88.75** | **61.0%** / 73.0% | **1207 ms** | 1253 MB | 2.11 ms |
-| **[NowInAndroid](https://github.com/android/nowinandroid)** | Official Compose + Hilt App | 37 | 354 | 27,855 | **88.26** | **63.2%** / 75.8% | **251 ms** | 299 MB | 1.39 ms |
+| **[NowInAndroid](https://github.com/android/nowinandroid)** | Official Compose + Hilt App | 37 | 351 | 27,855 | **88.06** | **63.2%** / 75.8% | **110 ms** | 282 MB | 1.37 ms |
 | **[CatchUp](https://github.com/ZacSweers/CatchUp)** | Android (Circuit + Metro + Compose) | 35 | 251 | 23,036 | **86.85** | **58.2%** / 69.2% | **185 ms** | 249 MB | 1.98 ms |
 | **[Metro](https://github.com/ZacSweers/metro)** | Kotlin DI + Compiler Plugin + KMP | 30 | 769 | 37,243 | **86.13** | **51.8%** / 64.8% | **328 ms** | 419 MB | 1.92 ms |
 | **[Circuit](https://github.com/slackhq/circuit)** | Compose + KMP Presenter/UI | 46 | 614 | 51,481 | **85.60** | **55.5%** / 72.0% | **264 ms** | 475 MB | 1.75 ms |
@@ -153,8 +154,8 @@ Sorted by gap to target.
 | Metro | **86.13** | 91.01 | +4.88 | members 80.0 | 51.8% | 90.0% |
 | Arrow | **85.20** | 89.47 | +4.27 | members 75.9 | 42.8% | 78.2% |
 | CatchUp | **86.85** | 90.87 | +4.02 | members 83.9 | 58.2% | 94.5% |
+| NowInAndroid | **88.06** | 92.00 | +3.94 | members 81.5 | 63.2% | 94.0% |
 | DuckDuckGo | **88.75** | 92.62 | +3.87 | calls 75.8 | 61.0% | 97.8% |
-| NowInAndroid | **88.26** | 92.00 | +3.74 | members 81.9 | 63.2% | 94.0% |
 | OkHttp | **84.79** | 88.38 | +3.59 | calls 68.9 | 66.0% | 98.5% |
 | Thunderbird | **89.29** | 92.52 | +3.23 | calls 78.8 | 58.5% | 94.5% |
 | Circuit | **85.60** | 88.58 | +2.98 | members 76.7 | 55.5% | 94.8% |
@@ -168,7 +169,23 @@ Sorted by gap to target.
 
 ## Installation
 
-**Prerequisites:** a [Rust toolchain](https://rustup.rs/) (1.85+). `ANDROID_HOME` and an existing `~/.gradle/caches` are picked up automatically if present.
+### From crates.io (Recommended)
+
+Requires a [Rust toolchain](https://rustup.rs/) (1.85+):
+
+```bash
+cargo install knav
+```
+
+### Prebuilt binaries
+
+Download the latest archive for macOS (Apple Silicon / Intel), Linux (`x86_64` / `arm64`), or Windows (`x86_64`) from [GitHub Releases](https://github.com/abhishekdewan101/knav/releases) and place `knav` on your `PATH`.
+
+> **Using VS Code?** You don't need to install `knav` manually — install the VS Code extension and click **Download knav** when prompted on first launch.
+
+### From source
+
+`ANDROID_HOME` and an existing `~/.gradle/caches` are picked up automatically if present.
 
 ```bash
 git clone https://github.com/abhishekdewan101/knav.git
@@ -210,7 +227,9 @@ Source [`editors/neovim/knav.lua`](editors/neovim/knav.lua) (or drop it in `~/.c
 
 ### VS Code
 
-The extension lives in [`editors/vscode-extension`](editors/vscode-extension). Build and install it locally:
+Install **knav - Kotlin / Java / Android Language Server** from the VS Code Marketplace (or Open VSX). If `knav` is not already installed on your machine, the extension prompts you to download a prebuilt binary from GitHub Releases in one click, install via `cargo install knav`, or point at an existing executable.
+
+To build and install the extension locally from [`editors/vscode-extension`](editors/vscode-extension):
 
 ```bash
 cd editors/vscode-extension
@@ -219,7 +238,7 @@ npx vsce package --out knav-vscode.vsix
 code --install-extension knav-vscode.vsix
 ```
 
-It contributes Kotlin/Java support, starts `knav serve` over stdio (one client per workspace folder, so multi-root workspaces work), maps knav's semantic-token modifiers, and exposes `knav.serverPath` / `knav.extraArgs` / `knav.trace.server` plus restart and output commands. Set `knav.serverPath` if `knav` is not on `PATH`. See [its README](editors/vscode-extension/README.md) for details.
+It contributes Kotlin/Java support, starts `knav serve` over stdio (one client per workspace folder, so multi-root workspaces work), maps knav's semantic-token modifiers, and exposes `knav.serverPath` / `knav.extraArgs` / `knav.trace.server` plus setup, restart, and output commands. See [its README](editors/vscode-extension/README.md) for details.
 
 ### Any other LSP client
 
