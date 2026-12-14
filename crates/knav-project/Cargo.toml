@@ -1,8 +1,13 @@
 [package]
 name = "knav-project"
+description = "Static Gradle, Bazel, Android SDK, and module dependency discovery for the knav language server"
 version.workspace = true
 edition.workspace = true
+rust-version.workspace = true
 license.workspace = true
+repository.workspace = true
+keywords.workspace = true
+categories.workspace = true
 
 [dependencies]
 anyhow.workspace = true
@@ -12,6 +17,7 @@ roxmltree.workspace = true
 rustc-hash.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+sha2.workspace = true
 walkdir.workspace = true
 zip.workspace = true
 

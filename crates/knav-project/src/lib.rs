@@ -1,6 +1,7 @@
 pub mod bazel_static;
 pub mod gradle_static;
 pub mod json_model;
+pub mod model_cache;
 pub mod sdk;
 
 use anyhow::Result;
@@ -380,21 +381,29 @@ impl WorkspaceModel {
     /// Tier-0 precedence is Gradle settings -> Bazel root -> Gradle walk fallback.
     pub fn discover(root: &Path) -> Result<Self> {
         let root = std::fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
+        if let Some(model) = model_cache::load(&root) {
+            return Ok(model);
+        }
         let (model, warning) = discover_with_diagnostics(&root)?;
         if let Some(warning) = warning {
             eprintln!("{warning}");
         }
+        model_cache::save(&root, &model);
         Ok(model)
     }
 
     /// Force Tier 0 zero-Gradle static discovery (useful for benchmarking and regression tests).
     pub fn discover_static_only(root: &Path) -> Result<Self> {
         let root = std::fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
+        if let Some(model) = model_cache::load(&root) {
+            return Ok(model);
+        }
         let _ = sdk::take_last_artifact_resolution();
         let mut model = gradle_static::discover_static(&root)?;
         model.artifact_resolution =
             sdk::take_last_artifact_resolution().unwrap_or_default();
         model.finalize_graphs();
+        model_cache::save(&root, &model);
         Ok(model)
     }
 
