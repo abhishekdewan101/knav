@@ -314,6 +314,32 @@ impl Default for LatencySummary {
     }
 }
 
+/// Below this many samples a p95 is effectively the second-largest observation (with
+/// n = 20 it is the 19th of 20), so one scheduler hiccup flips it and a genuine tail
+/// regression can hide behind a fast outlier. Gates and the perf ratchet compare p50 for
+/// smaller sets instead; every percentile is still reported (#541).
+pub const MIN_SAMPLES_FOR_P95: usize = 200;
+
+impl LatencySummary {
+    /// The percentile a gate should trust for this sample count, as `(label, value)`.
+    pub fn gated_percentile(&self) -> (&'static str, f64) {
+        if self.count < MIN_SAMPLES_FOR_P95 {
+            ("p50", self.p50_ms)
+        } else {
+            ("p95", self.p95_ms)
+        }
+    }
+
+    /// Why [`Self::gated_percentile`] fell back to p50, for a gate failure message.
+    pub fn sample_note(&self) -> String {
+        if self.count < MIN_SAMPLES_FOR_P95 {
+            format!(" (n={} < {MIN_SAMPLES_FOR_P95})", self.count)
+        } else {
+            String::new()
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CompletionStats {
     pub queries: usize,
@@ -1906,8 +1932,10 @@ pub fn run_benchmark(
         ref_times.push(t.elapsed().as_secs_f64() * 1000.0);
     }
 
+    // Every accuracy point is a sample: with --queries 250 that is 250 workspace-symbol
+    // queries, comfortably above the 200-sample p95 minimum (#541).
     let mut wsym_times = Vec::new();
-    for (_, _, q) in accuracy_points.iter().take(100).filter_map(|p| {
+    for (_, _, q) in accuracy_points.iter().filter_map(|p| {
         let f = &engine.index.files[p.file];
         let occ = f.summary.occurrences.get(p.occ)?;
         Some((p.file, p.occ, occ.name.to_string()))
@@ -1943,13 +1971,14 @@ pub fn run_benchmark(
     // code actions while typing, and prepareRename+rename when a rename starts. They were
     // completely untimed, so a latency regression there was invisible. Every sample goes
     // through the public `LspEngine::handle_*` entry point, never an internal helper.
+    // Every distinct file that owns a sampled declaration, not the first 20: 20 samples
+    // made the "p95" the second-largest observation (#541).
     let handler_files: Vec<usize> = {
         let mut seen = FxHashSet::default();
         decl_points
             .iter()
             .filter(|(fi, _)| seen.insert(*fi))
             .map(|(fi, _)| *fi)
-            .take(20)
             .collect()
     };
     let mut handler_targets: Vec<(Uri, u32)> = Vec::new();
@@ -2057,15 +2086,30 @@ pub fn run_benchmark(
     }
     engine.set_client_capabilities(ClientCapabilities::default());
 
+    // Rename is the most expensive handler, so 30 samples was both noisy and slow to
+    // grow: probe every eligible position once (untimed), then cycle over them until the
+    // 200-sample p95 minimum or the eligible set is exhausted (#541).
+    let rename_eligible: Vec<(Uri, Position)> = rename_queries
+        .iter()
+        .filter(|(uri, pos)| {
+            engine
+                .handle_prepare_rename(TextDocumentPositionParams {
+                    text_document: TextDocumentIdentifier { uri: uri.clone() },
+                    position: *pos,
+                })
+                .is_some()
+        })
+        .cloned()
+        .collect();
     let mut rename_times = Vec::new();
-    for (uri, pos) in rename_queries.iter().take(30) {
+    for i in 0..MIN_SAMPLES_FOR_P95 {
+        let Some((uri, pos)) = rename_eligible.get(i % rename_eligible.len().max(1)) else {
+            break;
+        };
         let tp = TextDocumentPositionParams {
             text_document: TextDocumentIdentifier { uri: uri.clone() },
             position: *pos,
         };
-        if engine.handle_prepare_rename(tp.clone()).is_none() {
-            continue;
-        }
         let t = Instant::now();
         let _ = engine.handle_prepare_rename(tp.clone());
         let _ = engine.handle_rename(RenameParams {
@@ -2111,8 +2155,28 @@ pub fn run_benchmark(
             ));
         }
     }
+    // Same 200-sample rule as rename: probe eligibility untimed, then cycle (#541).
+    let sig_eligible: Vec<(Uri, Position)> = sig_queries
+        .iter()
+        .filter(|(uri, pos)| {
+            engine
+                .handle_signature_help(SignatureHelpParams {
+                    text_document_position_params: TextDocumentPositionParams {
+                        text_document: TextDocumentIdentifier { uri: uri.clone() },
+                        position: *pos,
+                    },
+                    work_done_progress_params: Default::default(),
+                    context: None,
+                })
+                .is_some()
+        })
+        .cloned()
+        .collect();
     let mut sig_times = Vec::new();
-    for (uri, pos) in sig_queries.iter().take(30) {
+    for i in 0..MIN_SAMPLES_FOR_P95 {
+        let Some((uri, pos)) = sig_eligible.get(i % sig_eligible.len().max(1)) else {
+            break;
+        };
         let params = SignatureHelpParams {
             text_document_position_params: TextDocumentPositionParams {
                 text_document: TextDocumentIdentifier { uri: uri.clone() },
@@ -2121,9 +2185,6 @@ pub fn run_benchmark(
             work_done_progress_params: Default::default(),
             context: None,
         };
-        if engine.handle_signature_help(params.clone()).is_none() {
-            continue;
-        }
         let t = Instant::now();
         let _ = engine.handle_signature_help(params);
         sig_times.push(t.elapsed().as_secs_f64() * 1000.0);
@@ -3733,58 +3794,55 @@ pub fn check_regression_gate(report: &BenchmarkReport, gate: &RegressionThreshol
     };
     max("cold_index_ms", report.cold_index_ms, gate.max_cold_index_ms);
     max("warm_index_ms", report.warm_index_ms, gate.max_warm_index_ms);
-    max(
-        "definition p95",
-        report.definition.p95_ms,
-        gate.max_def_p95_ms,
-    );
-    max(
-        "references p95",
-        report.references.p95_ms,
-        gate.max_refs_p95_ms,
-    );
-    max("hover p95", report.hover.p95_ms, gate.max_hover_p95_ms);
-    max(
-        "incremental_edit p95",
-        report.incremental_edit.p95_ms,
-        gate.max_edit_p95_ms,
-    );
-    max(
-        "completion p95",
-        report.completion.latency.p95_ms,
-        gate.max_completion_p95_ms,
-    );
-    max(
-        "semantic_tokens p95",
-        report.semantic_tokens.p95_ms,
-        gate.max_semantic_tokens_p95_ms,
-    );
-    max(
-        "inlay_hint p95",
-        report.inlay_hint.p95_ms,
-        gate.max_inlay_hint_p95_ms,
-    );
-    max(
-        "code_action p95",
-        report.code_action.p95_ms,
-        gate.max_code_action_p95_ms,
-    );
-    max(
-        "signature_help p95",
-        report.signature_help.p95_ms,
-        gate.max_signature_help_p95_ms,
-    );
-    max("rename p95", report.rename.p95_ms, gate.max_rename_p95_ms);
-    max(
-        "workspace_symbol p95",
-        report.workspace_symbol.p95_ms,
-        gate.max_workspace_symbol_p95_ms,
-    );
-    max(
-        "document_symbol p95",
-        report.document_symbol.p95_ms,
-        gate.max_document_symbol_p95_ms,
-    );
+    // A p95 from a small sample set is a max in disguise: compare p50 below 200 samples
+    // and say so in the failure, so a flaky tail is never mistaken for a regression (#541).
+    for (name, summary, limit) in [
+        ("definition", &report.definition, gate.max_def_p95_ms),
+        ("references", &report.references, gate.max_refs_p95_ms),
+        ("hover", &report.hover, gate.max_hover_p95_ms),
+        (
+            "incremental_edit",
+            &report.incremental_edit,
+            gate.max_edit_p95_ms,
+        ),
+        (
+            "completion",
+            &report.completion.latency,
+            gate.max_completion_p95_ms,
+        ),
+        (
+            "semantic_tokens",
+            &report.semantic_tokens,
+            gate.max_semantic_tokens_p95_ms,
+        ),
+        ("inlay_hint", &report.inlay_hint, gate.max_inlay_hint_p95_ms),
+        ("code_action", &report.code_action, gate.max_code_action_p95_ms),
+        (
+            "signature_help",
+            &report.signature_help,
+            gate.max_signature_help_p95_ms,
+        ),
+        ("rename", &report.rename, gate.max_rename_p95_ms),
+        (
+            "workspace_symbol",
+            &report.workspace_symbol,
+            gate.max_workspace_symbol_p95_ms,
+        ),
+        (
+            "document_symbol",
+            &report.document_symbol,
+            gate.max_document_symbol_p95_ms,
+        ),
+    ] {
+        let Some(limit) = limit else { continue };
+        let (percentile, value) = summary.gated_percentile();
+        if value > limit {
+            failures.push(format!(
+                "{name} {percentile}{} {value:.2} > max {limit:.2}",
+                summary.sample_note()
+            ));
+        }
+    }
 
     let mut min = |name: &str, value: f64, limit: Option<f64>| {
         if let Some(l) = limit {
@@ -4364,14 +4422,18 @@ fn compare_perf_with(
             factors.p50,
             PERF_LATENCY_FLOOR_MS,
         );
-        perf_cmp(
-            &mut failures,
-            &format!("{name} p95"),
-            cur.p95_ms,
-            base.p95_ms,
-            factors.p95,
-            PERF_LATENCY_FLOOR_MS,
-        );
+        // Both sides need the documented 200-sample minimum: a noisy baseline p95 is as
+        // misleading as a noisy current one. p50 above already carries small sets (#541).
+        if cur.count >= MIN_SAMPLES_FOR_P95 && base.count >= MIN_SAMPLES_FOR_P95 {
+            perf_cmp(
+                &mut failures,
+                &format!("{name} p95"),
+                cur.p95_ms,
+                base.p95_ms,
+                factors.p95,
+                PERF_LATENCY_FLOOR_MS,
+            );
+        }
         // `max` is a single worst-case query and is dominated by cold file reads: it is
         // reported but not ratcheted (p50/p95 carry the regression signal).
     }
@@ -6594,12 +6656,82 @@ mod tests {
 
     fn latency(p50: f64, p95: f64, max: f64) -> LatencySummary {
         LatencySummary {
-            count: 100,
+            // The documented p95 minimum: tests for the small-set p50 fallback build
+            // their summary explicitly instead (#541).
+            count: MIN_SAMPLES_FOR_P95,
             p50_ms: p50,
             p95_ms: p95,
             p99_ms: p95,
             max_ms: max,
         }
+    }
+
+    #[test]
+    fn latency_gate_uses_p50_below_200_samples_and_p95_at_or_above() {
+        let gate = RegressionThresholds {
+            max_semantic_tokens_p95_ms: Some(0.05),
+            ..Default::default()
+        };
+        let mut r = report_with(70.0, 50.0, 9);
+        // 20 samples: p95 is the 19th of 20, so a fast outlier must not hide a slow p50.
+        r.semantic_tokens = LatencySummary {
+            count: 20,
+            p50_ms: 0.09,
+            p95_ms: 0.01,
+            p99_ms: 0.01,
+            max_ms: 0.01,
+        };
+        let err = check_regression_gate(&r, &gate).unwrap_err().to_string();
+        assert!(
+            err.contains("semantic_tokens p50 (n=20 < 200) 0.09 > max 0.05"),
+            "{err}"
+        );
+
+        // 200 samples: p95 is trusted again, so the same slow p50 passes behind a fast p95.
+        r.semantic_tokens.count = MIN_SAMPLES_FOR_P95;
+        assert!(check_regression_gate(&r, &gate).is_ok());
+        // ... and a slow p95 fails, without the fallback annotation.
+        r.semantic_tokens.p95_ms = 0.09;
+        let err = check_regression_gate(&r, &gate).unwrap_err().to_string();
+        assert!(err.contains("semantic_tokens p95 0.09 > max 0.05"), "{err}");
+        assert!(!err.contains("n=200"), "{err}");
+    }
+
+    #[test]
+    fn perf_ratchet_compares_p95_only_when_both_sides_have_200_samples() {
+        let small = |p50: f64, p95: f64| LatencySummary {
+            count: 20,
+            p50_ms: p50,
+            p95_ms: p95,
+            p99_ms: p95,
+            max_ms: p95,
+        };
+        let mut base = report_with(70.0, 50.0, 9);
+        base.definition = small(1.0, 2.0);
+        // A p95 blow-up on a 20-sample set is not ratcheted: it is a max in disguise.
+        let mut worse = base.clone();
+        worse.definition = small(1.0, 100.0);
+        assert!(compare_perf(&worse, &base).is_empty());
+        // p50 still carries the small set.
+        let mut slow = base.clone();
+        slow.definition = small(10.0, 2.0);
+        assert!(
+            compare_perf(&slow, &base)
+                .iter()
+                .any(|m| m.contains("definition p50")),
+            "{:?}",
+            compare_perf(&slow, &base)
+        );
+        // With 200 samples on both sides the p95 comparison is back.
+        base.definition.count = MIN_SAMPLES_FOR_P95;
+        worse.definition.count = MIN_SAMPLES_FOR_P95;
+        assert!(
+            compare_perf(&worse, &base)
+                .iter()
+                .any(|m| m.contains("definition p95")),
+            "{:?}",
+            compare_perf(&worse, &base)
+        );
     }
 
     #[test]
