@@ -1792,7 +1792,7 @@ impl Ord for PomQueueEntry {
 /// without guessing `-android`/`-jvm` suffixes, and it exposes `dependencyConstraints` that
 /// behave like a BOM's managed versions.
 mod gradle_module_meta {
-    use super::{find_artifact_files, sorted_version_dirs};
+    use super::{find_artifact_files, sorted_hash_dirs, sorted_version_dirs};
     use std::path::{Path, PathBuf};
 
     /// Upper bound on `available-at` redirects (root module -> platform module -> ...).
@@ -2010,18 +2010,6 @@ mod gradle_module_meta {
         });
         constraints.dedup();
         constraints
-    }
-
-    fn sorted_hash_dirs(version_dir: &Path) -> Vec<PathBuf> {
-        let mut dirs: Vec<PathBuf> = std::fs::read_dir(version_dir)
-            .into_iter()
-            .flatten()
-            .flatten()
-            .filter(|e| e.path().is_dir())
-            .map(|e| e.path())
-            .collect();
-        dirs.sort();
-        dirs
     }
 
     /// Find `<artifact>-<version>.module` in a Gradle hash directory, deterministically.
@@ -2697,17 +2685,26 @@ fn pom_properties(doc: &roxmltree::Document<'_>) -> FxHashMap<String, String> {
     props
 }
 
-fn find_pom_in_version_dir(version_dir: &Path) -> Option<PathBuf> {
-    let hashes = std::fs::read_dir(version_dir).ok()?;
-    // Sort the hash directories: the Gradle cache is content-addressed, so filesystem order is
-    // arbitrary and a version directory can legitimately hold more than one POM.
-    let mut hash_dirs: Vec<PathBuf> = hashes
+/// Hash directories of one cache version, sorted.
+///
+/// The Gradle cache is content-addressed, so filesystem order is arbitrary and a version
+/// directory can legitimately hold more than one publication (platform variants, classifier
+/// re-runs, partially cleaned caches). Every lookup that has to choose between them goes
+/// through this sorted list instead of raw `read_dir` order.
+fn sorted_hash_dirs(version_dir: &Path) -> Vec<PathBuf> {
+    let mut dirs: Vec<PathBuf> = std::fs::read_dir(version_dir)
+        .into_iter()
         .flatten()
-        .filter(|h| h.path().is_dir())
-        .map(|h| h.path())
+        .flatten()
+        .filter(|e| e.path().is_dir())
+        .map(|e| e.path())
         .collect();
-    hash_dirs.sort();
-    for dir in hash_dirs {
+    dirs.sort();
+    dirs
+}
+
+fn find_pom_in_version_dir(version_dir: &Path) -> Option<PathBuf> {
+    for dir in sorted_hash_dirs(version_dir) {
         if let Ok(files) = std::fs::read_dir(&dir) {
             let mut poms: Vec<PathBuf> = files
                 .flatten()
@@ -3560,12 +3557,66 @@ fn zip_central_directory_has(path: &Path, mut predicate: impl FnMut(&[u8]) -> bo
     Some(false)
 }
 
+/// One candidate file inside a cache version directory.
+#[derive(Debug)]
+struct ArtifactCandidate {
+    path: PathBuf,
+    /// File name is the coordinate's primary name (`<artifact>-<version>.aar|.jar`, or
+    /// `<artifact>-<version>-sources.jar`), i.e. it carries no classifier/variant suffix.
+    exact: bool,
+    size: u64,
+}
+
+impl ArtifactCandidate {
+    fn new(path: PathBuf, exact: bool) -> Self {
+        let size = std::fs::metadata(&path).map_or(0, |m| m.len());
+        Self { path, exact, size }
+    }
+}
+
+/// Total order for cached artifact files: exact primary name first, then the larger file,
+/// then the lexicographically smallest path.
+///
+/// The path tie-break makes the choice a total order, so two publications with the same name
+/// and size in different content-addressed hash directories resolve identically on every
+/// machine and on every run, independent of `read_dir` (creation) order.
+fn artifact_preference(a: &ArtifactCandidate, b: &ArtifactCandidate) -> std::cmp::Ordering {
+    b.exact
+        .cmp(&a.exact)
+        .then_with(|| b.size.cmp(&a.size))
+        .then_with(|| a.path.cmp(&b.path))
+}
+
+fn best_artifact(candidates: Vec<ArtifactCandidate>) -> Option<PathBuf> {
+    candidates
+        .into_iter()
+        .min_by(artifact_preference)
+        .map(|c| c.path)
+}
+
+/// Collect `-sources.jar` candidates from every hash directory of one version.
+fn sources_candidates(version_dir: &Path, primary_sources: &str) -> Vec<ArtifactCandidate> {
+    let mut out = Vec::new();
+    for dir in sorted_hash_dirs(version_dir) {
+        let Ok(files) = std::fs::read_dir(&dir) else {
+            continue;
+        };
+        for f in files.flatten() {
+            let fname = f.file_name().to_string_lossy().to_string();
+            if fname.ends_with("-sources.jar") && !fname.contains("-samples-sources.jar") {
+                out.push(ArtifactCandidate::new(f.path(), fname == primary_sources));
+            }
+        }
+    }
+    out
+}
+
 /// Resolve the binary and sources artifacts of one Maven-local version directory.
 ///
 /// Unlike the Gradle cache, Maven stores the files directly under
-/// `<group>/<artifact>/<version>/` with no hash subdirectory. The exact primary artifact is
-/// preferred, with the largest bytecode-bearing JAR/AAR as a deterministic fallback for
-/// classifier-only publications.
+/// `<group>/<artifact>/<version>/` with no hash subdirectory. Selection uses the same total
+/// order as [`find_artifact_files`]: exact primary name, then largest file, then path. AARs
+/// still win over JARs so an Android publication is never replaced by its metadata JAR.
 fn find_maven_artifact_files(
     version_dir: &Path,
     artifact: &str,
@@ -3574,11 +3625,9 @@ fn find_maven_artifact_files(
     let primary_jar = format!("{artifact}-{version}.jar");
     let primary_aar = format!("{artifact}-{version}.aar");
     let primary_sources = format!("{artifact}-{version}-sources.jar");
-    let mut exact_jar: Option<PathBuf> = None;
-    let mut exact_aar: Option<PathBuf> = None;
-    let mut largest_jar: Option<PathBuf> = None;
-    let mut largest_aar: Option<PathBuf> = None;
-    let mut sources: Option<PathBuf> = None;
+    let mut aars = Vec::new();
+    let mut jars = Vec::new();
+    let mut sources = Vec::new();
 
     for entry in std::fs::read_dir(version_dir).ok()?.flatten() {
         let path = entry.path();
@@ -3587,48 +3636,21 @@ fn find_maven_artifact_files(
         }
         let fname = entry.file_name().to_string_lossy().to_string();
         if fname.ends_with("-sources.jar") && !fname.contains("-samples-sources.jar") {
-            if fname == primary_sources || sources.is_none() {
-                sources = Some(path);
-            }
+            sources.push(ArtifactCandidate::new(path, fname == primary_sources));
             continue;
         }
         if is_auxiliary_jar(&fname, &path) || !archive_has_bytecode(&path) {
             continue;
         }
-        let is_aar = fname.ends_with(".aar");
-        let is_jar = fname.ends_with(".jar");
-        if !is_aar && !is_jar {
-            continue;
-        }
-        let exact = if is_aar {
-            fname == primary_aar
-        } else {
-            fname == primary_jar
-        };
-        let slot = match (is_aar, exact) {
-            (true, true) => &mut exact_aar,
-            (true, false) => &mut largest_aar,
-            (false, true) => &mut exact_jar,
-            (false, false) => &mut largest_jar,
-        };
-        let replace = match slot {
-            None => true,
-            Some(prev) => {
-                let new_sz = std::fs::metadata(&path).map_or(0, |m| m.len());
-                let old_sz = std::fs::metadata(prev).map_or(0, |m| m.len());
-                new_sz > old_sz
-            }
-        };
-        if replace {
-            *slot = Some(path);
+        if fname.ends_with(".aar") {
+            aars.push(ArtifactCandidate::new(path, fname == primary_aar));
+        } else if fname.ends_with(".jar") {
+            jars.push(ArtifactCandidate::new(path, fname == primary_jar));
         }
     }
 
-    exact_aar
-        .or(largest_aar)
-        .or(exact_jar)
-        .or(largest_jar)
-        .map(|bin| (bin, sources))
+    let bin = best_artifact(aars).or_else(|| best_artifact(jars))?;
+    Some((bin, best_artifact(sources)))
 }
 
 fn find_artifact_files(
@@ -3636,74 +3658,55 @@ fn find_artifact_files(
     artifact_dir: &Path,
     version: &str,
 ) -> Option<(PathBuf, Option<PathBuf>)> {
-    let mut bin_jar: Option<PathBuf> = None;
-    let mut bin_aar: Option<PathBuf> = None;
-    let mut sources: Option<PathBuf> = None;
+    let artifact = artifact_dir
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let primary_jar = format!("{artifact}-{version}.jar");
+    let primary_aar = format!("{artifact}-{version}.aar");
+    let primary_sources = format!("{artifact}-{version}-sources.jar");
+    let mut aars = Vec::new();
+    let mut jars = Vec::new();
+    let mut sources = Vec::new();
 
-    for hash_entry in std::fs::read_dir(version_dir).ok()?.flatten() {
-        if !hash_entry.path().is_dir() {
+    for hash_dir in sorted_hash_dirs(version_dir) {
+        let Ok(files) = std::fs::read_dir(&hash_dir) else {
             continue;
-        }
-        if let Ok(files) = std::fs::read_dir(hash_entry.path()) {
-            for f in files.flatten() {
-                let fname = f.file_name().to_string_lossy().to_string();
-                let path = f.path();
-                if fname.ends_with("-sources.jar") && !fname.contains("-samples-sources.jar") {
-                    sources = Some(path);
-                } else if is_auxiliary_jar(&fname, &path) {
-                    continue;
-                } else if fname.ends_with(".aar") {
-                    if archive_has_bytecode(&path) {
-                        bin_aar = Some(path);
-                    }
-                } else if fname.ends_with(".jar") {
-                    if !archive_has_bytecode(&path) {
-                        continue;
-                    }
-                    // Prefer the primary artifact JAR (e.g. `kotlin-stdlib-2.4.21.jar`) or largest JAR
-                    // deterministically instead of depending on filesystem iteration order.
-                    let replace = match &bin_jar {
-                        None => true,
-                        Some(prev) => {
-                            let new_sz = std::fs::metadata(&path).map_or(0, |m| m.len());
-                            let old_sz = std::fs::metadata(prev).map_or(0, |m| m.len());
-                            new_sz > old_sz
-                        }
-                    };
-                    if replace {
-                        bin_jar = Some(path);
-                    }
+        };
+        for f in files.flatten() {
+            let fname = f.file_name().to_string_lossy().to_string();
+            let path = f.path();
+            if fname.ends_with("-sources.jar") && !fname.contains("-samples-sources.jar") {
+                sources.push(ArtifactCandidate::new(path, fname == primary_sources));
+            } else if is_auxiliary_jar(&fname, &path) {
+                continue;
+            } else if fname.ends_with(".aar") {
+                if archive_has_bytecode(&path) {
+                    aars.push(ArtifactCandidate::new(path, fname == primary_aar));
                 }
+            } else if fname.ends_with(".jar") && archive_has_bytecode(&path) {
+                jars.push(ArtifactCandidate::new(path, fname == primary_jar));
             }
         }
     }
 
     // Prefer `.aar` when present in an Android artifact directory so metadata jars never shadow it;
     // otherwise use the regular `.jar`.
-    let bin = bin_aar.or(bin_jar);
+    let bin = best_artifact(aars).or_else(|| best_artifact(jars));
+    let mut sources = best_artifact(sources);
 
     // If this version doesn't have `-sources.jar`, check sibling cached versions by distance
     // to the selected binary version: exact first, then the nearest older version. A newer
     // sources JAR must never be paired with an older binary (#317).
     if bin.is_some() && sources.is_none() {
-        'outer: for (sibling, vpath) in sorted_version_dirs(artifact_dir, Some(version)) {
+        for (sibling, vpath) in sorted_version_dirs(artifact_dir, Some(version)) {
             if compare_versions(&sibling, version) == std::cmp::Ordering::Greater {
                 continue;
             }
-            if let Ok(hashes) = std::fs::read_dir(&vpath) {
-                for he in hashes.flatten() {
-                    if let Ok(files) = std::fs::read_dir(he.path()) {
-                        for f in files.flatten() {
-                            let fname = f.file_name().to_string_lossy().to_string();
-                            if fname.ends_with("-sources.jar")
-                                && !fname.contains("-samples-sources.jar")
-                            {
-                                sources = Some(f.path());
-                                break 'outer;
-                            }
-                        }
-                    }
-                }
+            let primary = format!("{artifact}-{sibling}-sources.jar");
+            if let Some(found) = best_artifact(sources_candidates(&vpath, &primary)) {
+                sources = Some(found);
+                break;
             }
         }
     }
@@ -3754,6 +3757,193 @@ mod tests {
             zip.write_all(data).unwrap();
         }
         zip.finish().unwrap();
+    }
+
+    /// Write an artifact whose ZIP payload size is controlled, so selection between two
+    /// cached publications can be asserted by file size.
+    fn write_sized_artifact(path: &Path, payload: usize) {
+        let data = vec![b'x'; payload];
+        let fname = path.file_name().unwrap().to_string_lossy().to_string();
+        if fname.ends_with(".aar") {
+            write_zip(
+                path,
+                &[
+                    ("AndroidManifest.xml", b"<manifest/>"),
+                    ("classes.jar", data.as_slice()),
+                ],
+            );
+        } else if fname.ends_with("-sources.jar") {
+            write_zip(path, &[("Demo.kt", data.as_slice())]);
+        } else {
+            write_zip(path, &[("com/ex/Demo.class", data.as_slice())]);
+        }
+    }
+
+    /// Relative path of the selected binary/sources pair, for order-independent assertions.
+    fn selected_artifact_paths(
+        version_dir: &Path,
+        artifact_dir: &Path,
+        version: &str,
+    ) -> (String, Option<String>) {
+        let (bin, src) = find_artifact_files(version_dir, artifact_dir, version).unwrap();
+        let rel = |p: &Path| {
+            p.strip_prefix(version_dir)
+                .unwrap()
+                .to_string_lossy()
+                .into_owned()
+        };
+        (rel(&bin), src.as_deref().map(rel))
+    }
+
+    /// #558: one cache version directory can hold several content-addressed hash directories.
+    /// Selection is exact primary name, then largest file, then path - never readdir order.
+    #[test]
+    fn gradle_artifact_selection_is_stable_across_hash_dir_creation_order() {
+        fn populate(root: &Path, reverse: bool) {
+            let vdir = root.join("com.ex/demo/1.0");
+            let writes: [(PathBuf, usize); 4] = [
+                (vdir.join("hash-a/demo-1.0.aar"), 8),
+                (vdir.join("hash-z/demo-1.0.aar"), 64),
+                (vdir.join("hash-a/demo-1.0-sources.jar"), 8),
+                (vdir.join("hash-z/demo-1.0-sources.jar"), 64),
+            ];
+            let writes: Box<dyn Iterator<Item = (PathBuf, usize)>> = if reverse {
+                Box::new(writes.into_iter().rev())
+            } else {
+                Box::new(writes.into_iter())
+            };
+            for (path, payload) in writes {
+                write_sized_artifact(&path, payload);
+            }
+        }
+
+        let first_tmp = tempfile::tempdir().unwrap();
+        populate(first_tmp.path(), false);
+        let first = selected_artifact_paths(
+            &first_tmp.path().join("com.ex/demo/1.0"),
+            &first_tmp.path().join("com.ex/demo"),
+            "1.0",
+        );
+        for _ in 0..3 {
+            assert_eq!(
+                selected_artifact_paths(
+                    &first_tmp.path().join("com.ex/demo/1.0"),
+                    &first_tmp.path().join("com.ex/demo"),
+                    "1.0",
+                ),
+                first,
+                "selection changed between identical runs"
+            );
+        }
+        assert_eq!(first.0, "hash-z/demo-1.0.aar");
+        assert_eq!(first.1.as_deref(), Some("hash-z/demo-1.0-sources.jar"));
+
+        let second_tmp = tempfile::tempdir().unwrap();
+        populate(second_tmp.path(), true);
+        let second = selected_artifact_paths(
+            &second_tmp.path().join("com.ex/demo/1.0"),
+            &second_tmp.path().join("com.ex/demo"),
+            "1.0",
+        );
+        assert_eq!(
+            second, first,
+            "selection depended on hash directory creation order"
+        );
+    }
+
+    #[test]
+    fn gradle_artifact_selection_breaks_size_ties_by_path() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let vdir = root.join("com.ex/demo/2.0");
+        // Create the lexicographically larger hash directory first: selection must ignore order.
+        write_sized_artifact(&vdir.join("hash-z/demo-2.0.aar"), 32);
+        write_sized_artifact(&vdir.join("hash-a/demo-2.0.aar"), 32);
+        write_sized_artifact(&vdir.join("hash-z/demo-2.0-sources.jar"), 32);
+        write_sized_artifact(&vdir.join("hash-a/demo-2.0-sources.jar"), 32);
+        let (bin, src) = find_artifact_files(&vdir, &root.join("com.ex/demo"), "2.0").unwrap();
+        assert!(bin.ends_with("hash-a/demo-2.0.aar"), "{bin:?}");
+        assert!(src.unwrap().ends_with("hash-a/demo-2.0-sources.jar"));
+    }
+
+    #[test]
+    fn gradle_artifact_selection_prefers_exact_primary_name_over_larger_classifier() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let vdir = root.join("com.ex/demo/3.0");
+        write_sized_artifact(&vdir.join("hash-a/demo-3.0.jar"), 8);
+        write_sized_artifact(&vdir.join("hash-z/demo-3.0-debug.jar"), 256);
+        let (bin, _) = find_artifact_files(&vdir, &root.join("com.ex/demo"), "3.0").unwrap();
+        assert!(bin.ends_with("hash-a/demo-3.0.jar"), "{bin:?}");
+    }
+
+    /// #558: the flat Maven-local layout has no hash directories, but `readdir` order still
+    /// depends on file creation order, so the same total order must apply.
+    #[test]
+    fn maven_artifact_selection_is_stable_across_file_creation_order() {
+        fn populate(root: &Path, reverse: bool) {
+            let vdir = root.join("com.ex/demo/1.0");
+            let writes: [(PathBuf, usize); 4] = [
+                (vdir.join("demo-1.0-sources.jar"), 8),
+                (vdir.join("demo-1.0-extra-sources.jar"), 64),
+                (vdir.join("demo-1.0-debug.aar"), 16),
+                (vdir.join("demo-1.0-release.aar"), 128),
+            ];
+            let writes: Box<dyn Iterator<Item = (PathBuf, usize)>> = if reverse {
+                Box::new(writes.into_iter().rev())
+            } else {
+                Box::new(writes.into_iter())
+            };
+            for (path, payload) in writes {
+                write_sized_artifact(&path, payload);
+            }
+        }
+
+        let first_tmp = tempfile::tempdir().unwrap();
+        populate(first_tmp.path(), false);
+        let first =
+            find_maven_artifact_files(&first_tmp.path().join("com.ex/demo/1.0"), "demo", "1.0")
+                .unwrap();
+        assert!(first.0.ends_with("demo-1.0-release.aar"), "{:?}", first.0);
+        assert!(first.1.as_ref().unwrap().ends_with("demo-1.0-sources.jar"));
+
+        let second_tmp = tempfile::tempdir().unwrap();
+        populate(second_tmp.path(), true);
+        let second =
+            find_maven_artifact_files(&second_tmp.path().join("com.ex/demo/1.0"), "demo", "1.0")
+                .unwrap();
+        assert_eq!(
+            first
+                .0
+                .strip_prefix(first_tmp.path())
+                .unwrap()
+                .to_string_lossy(),
+            second
+                .0
+                .strip_prefix(second_tmp.path())
+                .unwrap()
+                .to_string_lossy(),
+            "selection depended on file creation order"
+        );
+    }
+
+    #[test]
+    fn maven_artifact_selection_prefers_exact_then_path() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+
+        let vdir = root.join("com.ex/demo/2.0");
+        write_sized_artifact(&vdir.join("demo-2.0-fat.jar"), 64);
+        write_sized_artifact(&vdir.join("demo-2.0.jar"), 8);
+        let (bin, _) = find_maven_artifact_files(&vdir, "demo", "2.0").unwrap();
+        assert!(bin.ends_with("demo-2.0.jar"), "{bin:?}");
+
+        // No exact name and equal sizes: path is the final tie-break.
+        let vdir = root.join("com.ex/demo/3.0");
+        write_sized_artifact(&vdir.join("demo-3.0-zzz.jar"), 32);
+        write_sized_artifact(&vdir.join("demo-3.0-aaa.jar"), 32);
+        let (bin, _) = find_maven_artifact_files(&vdir, "demo", "3.0").unwrap();
+        assert!(bin.ends_with("demo-3.0-aaa.jar"), "{bin:?}");
     }
 
     fn write_fake_android_sdk(workspace: &Path, platform: &str, sources: &[&str]) -> PathBuf {
