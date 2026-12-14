@@ -10880,6 +10880,17 @@ mod scope_regression_tests {
     }
 
     #[test]
+    fn delegated_state_completes_the_argument_type_members() {
+        let labels = complete_labels(
+            "package p\n\nclass ThemeSettings(val darkTheme: Boolean, val androidTheme: Boolean)\nfun <T> mutableStateOf(v: T): Any = v\n\nfun f() {\n    var themeSettings by mutableStateOf(ThemeSettings(true, false))\n    themeSettings.dar|\n}\n",
+        );
+        assert!(
+            labels.iter().any(|l| l == "darkTheme"),
+            "mutableStateOf delegate lost the argument type: {labels:?}"
+        );
+    }
+
+    #[test]
     fn delegated_property_completes_the_get_value_type() {
         let labels = complete_labels(
             "package p\n\nclass Box<T>(val value: T)\nclass Settings(val darkTheme: Boolean)\noperator fun <T> Box<T>.getValue(thisRef: Any?, property: Any?): T = value\nfun mutableStateOf(v: Settings): Box<Settings> = Box(v)\n\nfun f() {\n    val s by mutableStateOf(Settings(darkTheme = true))\n    s.dar|\n}\n",
