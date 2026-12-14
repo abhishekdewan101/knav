@@ -396,15 +396,20 @@ export async function downloadPrebuiltServer(
           );
           const sums = parseSha256Sums(sumsText);
           const expected = sums.get(spec.archiveName);
-          if (expected) {
-            const actual = await computeFileSha256(archivePath);
-            if (actual !== expected) {
-              throw new Error(
-                `Checksum mismatch for ${spec.archiveName}: expected ${expected}, got ${actual}`,
-              );
-            }
-            outputChannel?.appendLine(`[knav] SHA-256 verified (${actual})`);
+          if (!expected) {
+            // A configured checksum manifest without our archive must fail closed:
+            // silently installing an unverified binary is not acceptable.
+            throw new Error(
+              `Checksum manifest ${selected.checksumsUrl} has no entry for ${spec.archiveName}; refusing to install an unverified binary.`,
+            );
           }
+          const actual = await computeFileSha256(archivePath);
+          if (actual !== expected) {
+            throw new Error(
+              `Checksum mismatch for ${spec.archiveName}: expected ${expected}, got ${actual}`,
+            );
+          }
+          outputChannel?.appendLine(`[knav] SHA-256 verified (${actual})`);
         }
 
         progress.report({ message: 'Extracting knav binary...' });

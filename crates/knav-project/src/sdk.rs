@@ -5353,6 +5353,28 @@ mod tests {
         );
     }
 
+
+    #[test]
+    fn tmp_audit_range_reported_as_substituted() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        write_bytecode_jar(&root.join("com.ex/lib/1.5/h1/lib-1.5.jar"), "com/ex/Lib.class");
+        let coords = vec![(
+            "com.ex".to_string(),
+            "lib".to_string(),
+            Some("[1.0,2.0)".to_string()),
+        )];
+        let (libs, report) = resolve_cached_libraries_with_roots_reporting(
+            &coords,
+            &FxHashSet::default(),
+            root,
+            None,
+            true,
+        );
+        println!("RANGE LIBS: {:?}", libs.iter().map(|l| l.coordinates.clone()).collect::<Vec<_>>());
+        println!("RANGE REPORT: resolved={} unresolved={:?} substituted={:?}", report.resolved, report.unresolved, report.version_substituted);
+    }
+
     fn write_pom(path: &Path, body: &str) {
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent).unwrap();
