@@ -210,10 +210,17 @@ const WORKSPACE_CACHE_VERSION: u32 = 53;
 /// v8: `AndroidManifest.xml` files are indexed as first-class project inputs (not only as a
 ///     side effect of an adjacent `res/` directory), and the stamp manifest records them
 ///     explicitly, so a v7 cache can silently lack manifest-only references (#431).
-/// v9: `AndroidResourceIndex::navigation` records `res/navigation/**` SafeArgs destinations,
-///     actions and arguments, so a v8 cache would silently lack the synthesized
+/// v9: only whole-value references are indexed, values-XML `@+id/...` text declares ids, and
+///     a loaded cache refreshes its workspace namespace allow-list from the current modules
+///     (so an AAR-only module keeps namespace strictness). A v8 cache would silently lack the
+///     new ids and keep a stale allow-list (#460).
+/// v10: `AndroidResourceIndex::navigation` records `res/navigation/**` SafeArgs destinations,
+///     actions and arguments, so a v9 cache would silently lack the synthesized
 ///     `*Directions` / `*Args` surface (#483).
-const ANDROID_RES_CACHE_VERSION: u32 = 10;
+/// v11: `NavigationDestination::is_dialog` was removed: SafeArgs generates the same
+///     `*Args` / `*Directions` for `<dialog>` and `<fragment>` destinations, so the field was
+///     serialized but never consumed (#553).
+const ANDROID_RES_CACHE_VERSION: u32 = 11;
 
 #[derive(Debug, Clone)]
 pub struct IndexStats {

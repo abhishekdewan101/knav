@@ -205,7 +205,6 @@ pub struct NavigationDestination {
     pub id: Option<String>,
     /// Fully-qualified `android:name` of the destination class.
     pub class_name: Option<String>,
-    pub is_dialog: bool,
     pub actions: Vec<NavigationAction>,
     pub arguments: Vec<NavigationArgument>,
 }
@@ -1482,7 +1481,6 @@ pub fn parse_navigation_graph(
             file: path.to_path_buf(),
             id: attr(ANDROID_NS, "id").and_then(|v| navigation_id(&v)),
             class_name: attr(ANDROID_NS, "name"),
-            is_dialog: tag == "dialog",
             actions,
             arguments,
         });
@@ -2059,7 +2057,14 @@ mod tests {
             .iter()
             .find(|d| d.id.as_deref() == Some("detailFragment"))
             .expect("dialog destination");
-        assert!(dialog.is_dialog);
+        // SafeArgs generates the same `<Dest>Args` / `<Dest>Directions` surface for a
+        // `<dialog>` as for a `<fragment>` (the tag name is never consulted), so the dialog
+        // destination is indexed exactly like the fragment above (#553).
+        assert_eq!(
+            dialog.class_name.as_deref(),
+            Some("com.example.app.detail.DetailDialog")
+        );
+        assert_eq!(dialog.arguments[0].name, "item");
 
         // Incremental edits replace the file's destinations instead of duplicating them.
         std::fs::write(
@@ -2885,7 +2890,6 @@ mod tests {
             file: graph.clone(),
             id: None,
             class_name: Some("com.example.HomeFragment".to_string()),
-            is_dialog: false,
             actions: Vec::new(),
             arguments: Vec::new(),
         });
