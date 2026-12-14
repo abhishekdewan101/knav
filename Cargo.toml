@@ -17,13 +17,13 @@ edition = "2024"
 license = "MIT"
 
 [workspace.dependencies]
-knav-project = { path = "crates/knav-project" }
-knav-android = { path = "crates/knav-android" }
-knav-binary = { path = "crates/knav-binary" }
-knav-syntax = { path = "crates/knav-syntax" }
-knav-index = { path = "crates/knav-index" }
-knav-resolve = { path = "crates/knav-resolve" }
-knav-lsp = { path = "crates/knav-lsp" }
+knav-project = { version = "0.1.0", path = "crates/knav-project" }
+knav-android = { version = "0.1.0", path = "crates/knav-android" }
+knav-binary = { version = "0.1.0", path = "crates/knav-binary" }
+knav-syntax = { version = "0.1.0", path = "crates/knav-syntax" }
+knav-index = { version = "0.1.0", path = "crates/knav-index" }
+knav-resolve = { version = "0.1.0", path = "crates/knav-resolve" }
+knav-lsp = { version = "0.1.0", path = "crates/knav-lsp" }
 
 anyhow = "1"
 clap = { version = "4", features = ["derive"] }
