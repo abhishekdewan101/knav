@@ -100,13 +100,19 @@ fn is_build_input(name: &str) -> bool {
         || name == "build.gradle.kts"
         || name == "gradle.properties"
         || name == "local.properties"
+        || name == "AndroidManifest.xml"
         || name.starts_with("gradle-wrapper.")
         || name.ends_with(".versions.toml")
 }
 
-/// Every project file whose content can change discovery, in deterministic order.
-fn project_inputs(root: &Path) -> Vec<PathBuf> {
+/// Project inputs split by validation cost: `content` files are small and hashed, `stat`
+/// entries (directories and source files) are validated by size + mtime.
+///
+/// Source files are stat-only because scoped-import detection reads their import lines: a
+/// content change must invalidate, but hashing every source file would be far too expensive.
+fn project_inputs(root: &Path) -> (Vec<PathBuf>, Vec<PathBuf>) {
     let mut files = Vec::new();
+    let mut stat_only = Vec::new();
     for entry in walkdir::WalkDir::new(root)
         .max_depth(10)
         .sort_by_file_name()
@@ -125,7 +131,7 @@ fn project_inputs(root: &Path) -> Vec<PathBuf> {
         if entry.file_type().is_dir() {
             // Directory mtimes track added/removed source sets, manifests and resource
             // dirs, which change the model even when no build script is edited.
-            files.push(path.to_path_buf());
+            stat_only.push(path.to_path_buf());
             continue;
         }
         let name = entry.file_name().to_string_lossy();
@@ -134,6 +140,10 @@ fn project_inputs(root: &Path) -> Vec<PathBuf> {
             .any(|c| c.as_os_str() == "build-logic" || c.as_os_str() == "buildSrc");
         if is_build_input(&name) || in_build_logic {
             files.push(path.to_path_buf());
+        } else if matches!(path.extension().and_then(|e| e.to_str()), Some("kt" | "java")) {
+            // Scoped-import detection reads source import lines to decide which compiler
+            // JARs enter the classpath.
+            stat_only.push(path.to_path_buf());
         }
     }
     if let Some(json) = crate::json_model::find_model_json(root) {
@@ -171,7 +181,9 @@ fn project_inputs(root: &Path) -> Vec<PathBuf> {
     files.extend(extras);
     files.sort();
     files.dedup();
-    files
+    stat_only.sort();
+    stat_only.dedup();
+    (files, stat_only)
 }
 
 /// Android SDK and Gradle distribution inputs. These trees contain very large binary
@@ -196,6 +208,21 @@ fn toolchain_inputs(root: &Path) -> Vec<PathBuf> {
                     if jar.is_file() {
                         paths.push(jar);
                     }
+                }
+            }
+        }
+    }
+    if let Some(jdk) = crate::sdk::discover_jdk_home() {
+        paths.push(jdk.clone());
+        for sub in ["lib", "jmods", "jre/lib"] {
+            let dir = jdk.join(sub);
+            if !dir.is_dir() {
+                continue;
+            }
+            paths.push(dir.clone());
+            if let Ok(entries) = std::fs::read_dir(&dir) {
+                for entry in entries.flatten() {
+                    paths.push(entry.path());
                 }
             }
         }
@@ -363,8 +390,12 @@ pub fn stamp(root: &Path) -> u64 {
             None => hasher.update(b"unset"),
         }
     }
-    for path in project_inputs(root) {
+    let (content_inputs, stat_inputs) = project_inputs(root);
+    for path in content_inputs {
         update_meta(&mut hasher, &path);
+    }
+    for path in stat_inputs {
+        update_meta_stat(&mut hasher, &path);
     }
     for path in toolchain_inputs(root) {
         update_meta_stat(&mut hasher, &path);
@@ -511,6 +542,31 @@ mod tests {
             load(&root).is_none(),
             "a model discovered under an older stamp must not load"
         );
+    }
+
+    #[test]
+    fn stamp_changes_when_source_imports_change() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        write(&root.join("settings.gradle.kts"), "include(\":app\")\n");
+        let src = root.join("app/src/main/kotlin/A.kt");
+        write(&src, "package a\nimport kotlin.Int\n");
+        let first = stamp(root);
+        std::thread::sleep(std::time::Duration::from_millis(10));
+        write(&src, "package a\nimport kotlin.String\n");
+        assert_ne!(first, stamp(root), "source change must invalidate scoped imports");
+    }
+
+    #[test]
+    fn stamp_changes_when_a_manifest_changes() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        write(&root.join("settings.gradle.kts"), "include(\":app\")\n");
+        let manifest = root.join("app/src/main/AndroidManifest.xml");
+        write(&manifest, "<manifest package=\"a\"/>\n");
+        let first = stamp(root);
+        write(&manifest, "<manifest package=\"b\"/>\n");
+        assert_ne!(first, stamp(root), "manifest change must invalidate");
     }
 
     #[test]
