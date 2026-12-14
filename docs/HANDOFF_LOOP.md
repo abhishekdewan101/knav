@@ -14,8 +14,13 @@ Read this first, then `AGENTS.md`, `docs/SWARM_WORK_QUEUE.md`, `docs/AUTONOMOUS_
 
 ## State at handoff (2026-12-13, 11:30 PM close-out)
 
-- `main` = `27b4784`, **pushed to origin**. Working tree clean (only the untracked `.pi/` session dir).
-- All 24 queued WPs plus Waves 7-20 are merged. No agent is running and the only git worktree is the main checkout.
+- `main` = `80833d6`. Working tree clean (only the untracked `.pi/` session dir).
+- All 24 queued WPs plus Waves 7-21 are merged. No agent is running and the only git worktree is the main checkout.
+- Wave 21 re-anchored the remaining 10 corpus baselines: the recorded 12-app completion Top-1 is now
+  **56.35%** (was 52.94% recorded / 56.48% live before the sync). `scripts/update-progress.py --check` is clean.
+- `scripts/warm-corpus-deps.py` fills a Gradle modules cache from Maven metadata without running Gradle
+  (`GRADLE_USER_HOME=.bench/maven-cache`), and `expr.` dot-menu misses are now sampled in the bench report
+  (`sample_zero_prefix_misses`) so #511 can be tuned from data instead of guessed ordering.
 - Verified at this commit: `./scripts/run-regression.sh` **PASSED** (ground truth NIA 9/9, synth 19/19) and `./scripts/bench-corpus.sh` **12/12** (gate + ratchet).
 - Headline numbers: NIA KNAV Score **88.06**, synth **100.00**; honest completion top1 **63.75%** NIA / **77.75%** synth (12-app avg 56.48%); warm index ~182 ms NIA (gate 250) and ~215 ms synth (gate 400).
 - Cache versions: `WORKSPACE_CACHE_VERSION` 53, `CACHE_FORMAT_VERSION` 41, `ANDROID_RES_CACHE_VERSION` 11. Bump the matching one whenever its crate's serialized output changes (AGENTS.md §3.6).
