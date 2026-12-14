@@ -912,15 +912,16 @@ fn resolve_cached_libraries_with_roots_reporting(
     }
 
     // Merge explicit (catalog/module) coordinates with the default library list. Only explicit
-    // entries expand cached `.pom` transitive dependencies.
-    let mut merged: FxHashMap<(String, String), (Option<String>, bool)> = FxHashMap::default();
+    // entries expand cached `.pom` transitive dependencies. Every declared version of a
+    // `group:artifact` is kept: collapsing them to one would report the others unresolved even
+    // when they are cached (#556).
+    let mut merged: FxHashMap<(String, String), Vec<(Option<String>, bool)>> =
+        FxHashMap::default();
     for (g, a, v) in coordinates {
-        let e = merged
-            .entry((g.clone(), a.clone()))
-            .or_insert((None, false));
-        e.1 = true;
-        if e.0.is_none() && v.is_some() {
-            e.0 = v.clone();
+        let versions = merged.entry((g.clone(), a.clone())).or_default();
+        match versions.iter_mut().find(|(declared, _)| declared == v) {
+            Some(entry) => entry.1 = true,
+            None => versions.push((v.clone(), true)),
         }
     }
     let mut by_ga: FxHashMap<(String, String), Option<String>> = FxHashMap::default();
@@ -931,10 +932,7 @@ fn resolve_cached_libraries_with_roots_reporting(
         }
     }
     for ((g, a), v) in by_ga {
-        let e = merged.entry((g, a)).or_insert((None, false));
-        if e.0.is_none() {
-            e.0 = v;
-        }
+        merged.entry((g, a)).or_insert_with(|| vec![(v, false)]);
     }
 
     // `platform(...)` / `enforcedPlatform(...)` BOMs pin versionless dependencies. Their POMs
@@ -942,10 +940,12 @@ fn resolve_cached_libraries_with_roots_reporting(
     // fall back to the newest cached version.
     let bom = bom_managed_versions(coordinates, cache_root);
     if !bom.is_empty() {
-        for ((g, a), (v, _)) in merged.iter_mut() {
-            if v.is_none() {
-                if let Some(pinned) = bom.get(&(g.clone(), a.clone())) {
-                    *v = Some(pinned.clone());
+        for ((g, a), versions) in merged.iter_mut() {
+            for (v, _) in versions.iter_mut() {
+                if v.is_none() {
+                    if let Some(pinned) = bom.get(&(g.clone(), a.clone())) {
+                        *v = Some(pinned.clone());
+                    }
                 }
             }
         }
@@ -953,7 +953,7 @@ fn resolve_cached_libraries_with_roots_reporting(
 
     let mut resolved_via: FxHashMap<((String, String), Option<String>), (ArtifactRootKind, String)> =
         FxHashMap::default();
-    let mut out = resolve_cached_libraries_in(
+    let mut out = resolve_cached_libraries_multi_in(
         &merged,
         cache_root,
         maven_root,
@@ -2297,8 +2297,33 @@ fn artifact_suffix_candidates(artifact: &str, platform: gradle_module_meta::Plat
     }
 }
 
+/// Test convenience wrapper around [`resolve_cached_libraries_multi_in`] for a seed map with a
+/// single version per `group:artifact`.
+#[cfg(test)]
 fn resolve_cached_libraries_in(
     entries: &FxHashMap<(String, String), (Option<String>, bool)>,
+    cache_root: &Path,
+    maven_root: Option<&Path>,
+    seen_jars: &mut FxHashSet<PathBuf>,
+    resolved_via: &mut FxHashMap<((String, String), Option<String>), (ArtifactRootKind, String)>,
+    has_android_module: bool,
+) -> Vec<LibraryEntry> {
+    let entries: FxHashMap<(String, String), Vec<(Option<String>, bool)>> = entries
+        .iter()
+        .map(|((g, a), (v, expand))| ((g.clone(), a.clone()), vec![(v.clone(), *expand)]))
+        .collect();
+    resolve_cached_libraries_multi_in(
+        &entries,
+        cache_root,
+        maven_root,
+        seen_jars,
+        resolved_via,
+        has_android_module,
+    )
+}
+
+fn resolve_cached_libraries_multi_in(
+    entries: &FxHashMap<(String, String), Vec<(Option<String>, bool)>>,
     cache_root: &Path,
     maven_root: Option<&Path>,
     seen_jars: &mut FxHashSet<PathBuf>,
@@ -2326,9 +2351,17 @@ fn resolve_cached_libraries_in(
     // which POMs win the bounded expansion budget.
     let mut seeds: Vec<((String, String), Option<String>, bool)> = entries
         .iter()
-        .map(|((g, a), (v, expand))| ((g.clone(), a.clone()), v.clone(), *expand))
+        .flat_map(|((g, a), versions)| {
+            versions
+                .iter()
+                .map(move |(v, expand)| ((g.clone(), a.clone()), v.clone(), *expand))
+        })
         .collect();
-    seeds.sort_by(|a, b| a.0.cmp(&b.0).then(a.1.cmp(&b.1)));
+    seeds.sort_by(|a, b| {
+        a.0.cmp(&b.0)
+            .then(a.1.cmp(&b.1))
+            .then(b.2.cmp(&a.2))
+    });
     for ((g, a), v, expand) in seeds {
         if seen.insert(((g.clone(), a.clone()), v.clone())) {
             queue.push(PomQueueEntry {
@@ -5524,6 +5557,55 @@ mod tests {
             gradle_root.version_substituted,
             vec!["com.ex:lib:9.9.9 -> 1.6.0".to_string()]
         );
+    }
+
+    /// #556: two declared versions of the same `group:artifact` must both be attempted. Before
+    /// the fix the merge kept only 1.0, so the cached 2.0 was reported unresolved even though it
+    /// was the indexed artifact. The JAR itself is still indexed exactly once.
+    #[test]
+    fn every_declared_version_of_a_duplicated_coordinate_is_attempted() {
+        let tmp = tempfile::tempdir().unwrap();
+        let gradle = tmp.path().join("gradle-cache");
+        write_zip(
+            &gradle.join("com.ex/lib/2.0/h2/lib-2.0.jar"),
+            &[("com/ex/Lib.class", b"\xCA\xFE\xBA\xBE")],
+        );
+        let coords = vec![
+            (
+                "com.ex".to_string(),
+                "lib".to_string(),
+                Some("1.0".to_string()),
+            ),
+            (
+                "com.ex".to_string(),
+                "lib".to_string(),
+                Some("2.0".to_string()),
+            ),
+        ];
+
+        let (libs, report) = resolve_cached_libraries_with_roots_reporting(
+            &coords,
+            &FxHashSet::default(),
+            &gradle,
+            None,
+            true,
+        );
+
+        // The cached 2.0 is the indexed artifact and must be reported as resolved...
+        assert_eq!(libs.len(), 1, "the same JAR must not be indexed twice: {libs:?}");
+        assert!(libs[0].jar_path.to_string_lossy().ends_with("lib-2.0.jar"));
+        assert_eq!(report.declared, 2);
+        assert_eq!(report.resolved, 1, "{report:?}");
+        assert!(
+            !report.unresolved.iter().any(|u| u == "com.ex:lib:2.0"),
+            "the cached 2.0 must not be reported unresolved: {report:?}"
+        );
+        // ...and 1.0 is the only declared version the cache cannot supply exactly.
+        assert_eq!(
+            report.version_substituted,
+            vec!["com.ex:lib:1.0 -> 2.0".to_string()]
+        );
+        assert!(report.unresolved.is_empty(), "{report:?}");
     }
 
     #[test]
