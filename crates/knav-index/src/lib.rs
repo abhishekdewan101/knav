@@ -2460,6 +2460,15 @@ impl WorkspaceIndex {
                         &[],
                         binding_fqn.clone(),
                     ));
+                    // #550: an `<include>` field type depends on the namespace of the module
+                    // that OWNS the included layout. That owner is resolved from `android_res`
+                    // here, AFTER the per-layout inputs above were hashed, so hash the resolved
+                    // member surface too: a watched delete/move of the included layout must
+                    // invalidate this module's synthesis even when its own layouts are untouched.
+                    for member in &members {
+                        member.name.hash(&mut hasher);
+                        member.return_type.hash(&mut hasher);
+                    }
                     module_classes.push(knav_binary::BinaryClass {
                         fqn: binding_fqn,
                         simple_name: binding,
@@ -8891,6 +8900,89 @@ mod tests {
         );
         assert_eq!(&*member("vm").return_type, "com.ex.app.MainViewModel");
         assert_eq!(&*member("setVm").return_type, "Unit");
+    }
+
+    /// #550: an `<include>` field type depends on the namespace of the module that OWNS the
+    /// included layout, so deleting that layout must invalidate the INCLUDING module's
+    /// synthesis signature even though none of its own layout inputs changed.
+    #[test]
+    fn deleting_included_layout_owner_invalidates_dependent_binding_signature() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = std::fs::canonicalize(tmp.path()).unwrap();
+        fs::write(
+            root.join("settings.gradle.kts"),
+            r#"include(":feat", ":ui")"#,
+        )
+        .unwrap();
+        let feat = root.join("feat");
+        let ui = root.join("ui");
+        for module in [&feat, &ui] {
+            fs::create_dir_all(module.join("src/main/kotlin")).unwrap();
+            fs::create_dir_all(module.join("src/main/res/layout")).unwrap();
+        }
+        fs::write(
+            feat.join("build.gradle.kts"),
+            r#"android {
+    namespace = "com.feat"
+    buildFeatures { viewBinding = true }
+}"#,
+        )
+        .unwrap();
+        fs::write(
+            ui.join("build.gradle.kts"),
+            r#"android {
+    namespace = "com.ui"
+    buildFeatures { viewBinding = true }
+}"#,
+        )
+        .unwrap();
+        fs::write(
+            feat.join("src/main/res/layout/row.xml"),
+            r#"<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android">
+  <include android:id="@+id/cell" layout="@layout/cell" />
+</LinearLayout>"#,
+        )
+        .unwrap();
+        let cell = ui.join("src/main/res/layout/cell.xml");
+        fs::write(
+            &cell,
+            r#"<FrameLayout xmlns:android="http://schemas.android.com/apk/res/android" />"#,
+        )
+        .unwrap();
+
+        let model = WorkspaceModel::discover_static_only(&root).unwrap();
+        let mut index = WorkspaceIndex::build_from_model(
+            model,
+            BuildOptions {
+                use_disk_cache: false,
+                index_binaries: false,
+                static_project_only: true,
+            },
+        )
+        .unwrap();
+        let cell_type = |index: &WorkspaceIndex| -> String {
+            index
+                .binary
+                .lookup_fqn("com.feat.databinding.RowBinding")
+                .expect("RowBinding")
+                .members
+                .iter()
+                .find(|m| &*m.name == "cell")
+                .expect("cell member")
+                .return_type
+                .to_string()
+        };
+        assert_eq!(cell_type(&index), "com.ui.databinding.CellBinding");
+
+        // A watched delete of the owning module's layout: `:feat`'s own layouts are untouched.
+        fs::remove_file(&cell).unwrap();
+        index.android_res.remove_file(&cell);
+        index.refresh_android_synthesis();
+        assert_eq!(
+            cell_type(&index),
+            "com.feat.databinding.CellBinding",
+            "deleting the owning module's layout must invalidate the dependent module's synthesis"
+        );
     }
 
     /// #285: an incremental layout update must refresh the synthesized ViewBinding surface
