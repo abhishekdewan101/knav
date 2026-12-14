@@ -1841,6 +1841,11 @@ impl WorkspaceIndex {
                 self.remove_file(&path);
             }
         }
+        // Virtual files are re-appended every reload: drop their tail tombstones so a
+        // long-lived session does not grow `files` (and FileId space) without bound.
+        while self.files.last().is_some_and(|f| f.is_deleted) {
+            self.files.pop();
+        }
         let virtual_start = self.files.len();
         append_version_catalog_files(&mut self.files, &self.project);
         append_gradle_dsl_files(&mut self.files, &self.project);
@@ -10100,6 +10105,40 @@ mod tests {
     /// #490: a live model reload keeps every unchanged file's summary (and DeclId) and
     /// parses only the files of newly added modules.
     #[test]
+    #[test]
+    fn reloading_the_same_model_reuses_virtual_file_slots() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = std::fs::canonicalize(tmp.path()).unwrap();
+        fs::create_dir_all(root.join("gradle")).unwrap();
+        fs::write(root.join("settings.gradle.kts"), "include(\":a\")\n").unwrap();
+        fs::write(
+            root.join("gradle/libs.versions.toml"),
+            "[libraries]\nfoo = \"g:a:1\"\n",
+        )
+        .unwrap();
+        let a_dir = root.join("a/src/main/kotlin");
+        fs::create_dir_all(&a_dir).unwrap();
+        fs::write(a_dir.join("A.kt"), "package a\nclass A\n").unwrap();
+
+        let opts = BuildOptions {
+            use_disk_cache: false,
+            index_binaries: false,
+            static_project_only: true,
+        };
+        let model = WorkspaceModel::discover_static_only(&root).unwrap();
+        let mut index = WorkspaceIndex::build_from_model(model.clone(), opts).unwrap();
+        let before = index.files.len();
+        for _ in 0..3 {
+            index.reload_from_model(model.clone());
+        }
+        assert_eq!(
+            index.files.len(),
+            before,
+            "virtual-file tombstones must be reused, not accumulated"
+        );
+        assert_eq!(index.fqn_to_decls.get("libs.foo").map(Vec::len), Some(1));
+    }
+
     fn reload_project_model_keeps_untouched_summaries_and_adds_new_modules() {
         let tmp = tempfile::tempdir().unwrap();
         let root = std::fs::canonicalize(tmp.path()).unwrap();
