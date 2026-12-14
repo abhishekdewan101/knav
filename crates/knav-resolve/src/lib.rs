@@ -5235,12 +5235,13 @@ fun use() = tag(1)
         }
     }
 
-    /// #174: an out-of-scope extension with no callable alternative is kept as a last resort.
-    /// Implicit-receiver inference cannot see every scope (binary DSL lambdas, annotated lambda
-    /// types), so the extension must not be dropped outright - the reverted attempt did that and
-    /// lost real NowInAndroid calls.
+    /// #174/#548: an out-of-scope extension with no callable alternative is kept as a last
+    /// resort in Lenient mode only. Implicit-receiver inference cannot see every scope (binary
+    /// DSL lambdas, annotated lambda types), so hover/definition must not lose the call - but
+    /// Strict consumers (references, rename, semantic tokens) must never bind the cross-receiver
+    /// guess.
     #[test]
-    fn out_of_scope_extension_is_kept_when_nothing_else_is_callable() {
+    fn out_of_scope_extension_is_kept_only_in_lenient_mode_when_nothing_else_is_callable() {
         let source = r#"package p
 
 fun String.only(x: Int): String = "ext"
@@ -5252,17 +5253,20 @@ fun use() = only(1)
             .file_id_for_path(&tmp.path().join("app/src/main/kotlin/p/A.kt"))
             .unwrap();
         let (line, col) = line_col_of(source, "only(1)", 0);
-        for mode in [ResolveMode::Lenient, ResolveMode::Strict] {
-            match resolve_at_with_mode(&idx, fid, line, col, mode) {
-                Some(ResolvedTarget::WorkspaceDecl(did)) => assert_eq!(
-                    idx.decl(did).receiver_type.as_deref(),
-                    Some("String"),
-                    "{mode:?}: expected the String.only fallback, got {}",
-                    idx.decl(did).fqn
-                ),
-                other => panic!("{mode:?}: expected String.only fallback, got {other:?}"),
-            }
+        match resolve_at_with_mode(&idx, fid, line, col, ResolveMode::Lenient) {
+            Some(ResolvedTarget::WorkspaceDecl(did)) => assert_eq!(
+                idx.decl(did).receiver_type.as_deref(),
+                Some("String"),
+                "Lenient: expected the String.only fallback, got {}",
+                idx.decl(did).fqn
+            ),
+            other => panic!("Lenient: expected String.only fallback, got {other:?}"),
         }
+        assert!(
+            resolve_at_with_mode(&idx, fid, line, col, ResolveMode::Strict).is_none(),
+            "Strict must not return the out-of-scope extension guess: {:?}",
+            resolve_at_with_mode(&idx, fid, line, col, ResolveMode::Strict)
+        );
     }
 
     /// #174: a same-package extension whose receiver is the enclosing extension receiver is

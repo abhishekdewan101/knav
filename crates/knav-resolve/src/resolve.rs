@@ -3576,10 +3576,13 @@ fn resolve_unqualified_expr_inner(
         }
     }
 
-    // Nothing callable was found in scope: keep the extension candidate as a last resort
-    // rather than losing the call (#174).
-    if let Some(d) = deferred_ext {
-        return Some(d);
+    // Nothing callable was found in scope: in Lenient mode keep the extension candidate as a
+    // last resort rather than losing the call (#174). The candidate is a cross-receiver guess,
+    // so Strict consumers (references, rename, semantic tokens) must never bind it (#548).
+    if mode == ResolveMode::Lenient {
+        if let Some(d) = deferred_ext {
+            return Some(d);
+        }
     }
 
     // 7 & 8: Lenient-only fallbacks (never used in Strict mode for rename/references!)
