@@ -4679,7 +4679,9 @@ pub fn check_ratchet(
     }
     let mut paired_note = None;
     let mut suppress_completion = false;
-    let mut suppress_invariants = false;
+    // Invariants are suppressed per sample they actually depend on: I1-I3 replay the
+    // correctness sample, while I4/I5 are driven by the flat accuracy sample.
+    let mut suppressed_invariants: Vec<&'static str> = Vec::new();
     let mut suppress_perf = false;
     let fingerprints_match = baseline.report.sample_fingerprint == report.sample_fingerprint
         && baseline.report.completion_fingerprint == report.completion_fingerprint
@@ -4723,7 +4725,7 @@ pub fn check_ratchet(
                     Some(r) if r >= MIN_PAIRED_SHARED_RATIO
                 );
                 if !correctness_paired {
-                    suppress_invariants = true;
+                    suppressed_invariants.extend(["I1", "I2", "I3"]);
                     suppress_perf = true;
                     if let Some(note) = paired_note.as_mut() {
                         note.push_str(
@@ -4735,6 +4737,7 @@ pub fn check_ratchet(
                 // line/column sensitive. Even with a shared correctness sample, a moved
                 // accuracy sample makes the latency numbers incomparable (#540).
                 if baseline.report.sample_fingerprint != report.sample_fingerprint {
+                    suppressed_invariants.extend(["I4", "I5"]);
                     suppress_perf = true;
                     if let Some(note) = paired_note.as_mut() {
                         note.push_str("accuracy sample changed: perf not compared\n");
@@ -4768,8 +4771,13 @@ pub fn check_ratchet(
     if suppress_completion {
         failures.retain(|f| !f.starts_with("completion "));
     }
-    if suppress_invariants {
-        failures.retain(|f| !f.starts_with("invariant "));
+    if !suppressed_invariants.is_empty() {
+        failures.retain(|f| {
+            let id = f.strip_prefix("invariant ").and_then(|rest| {
+                rest.split(|c: char| c == ' ' || c == '_').next()
+            });
+            !id.is_some_and(|id| suppressed_invariants.contains(&id))
+        });
     }
 
     let mut gap_table = format_gap_table(report, baseline, targets);
