@@ -68,6 +68,9 @@ pub struct CompletionCandidate {
     /// and the final rank saturates past 255 items (#521), which makes weaker matches tie with
     /// stronger ones and stops the published `sortText` from reproducing the server order.
     pub sort_priority: u16,
+    /// True for a local variable/parameter (or the implicit lambda `it`). Locals are exactly
+    /// what an exact short query names, so they never get the 1-3 char global demotion.
+    pub is_local: bool,
     pub insert_text: Option<String>,
     pub is_snippet: bool,
     pub is_deprecated: bool,
@@ -566,6 +569,12 @@ impl CandidateCollector {
             } else if match_rank == 0
                 && self.query.len() <= 3
                 && clean_label.len() == self.query.len()
+                // Only an unqualified global/in-scope symbol is a likely generic API name.
+                // A local (`it`, `id`) or a member reached through an explicit receiver
+                // (`16.dp`, `14.sp`) is exactly what the user typed and must stay in the
+                // exact bucket: demoting it lets a longer sibling win on tier or popularity.
+                && !self.is_member_context
+                && !item.is_local
             {
                 // A 1-3 character exact identifier is usually a generic API name (`run`,
                 // `to`, `exp`, `Im`), not the token the user is reaching for. Treat it as an
@@ -883,6 +892,7 @@ fn fallback_import_candidate(local_name: &str, path: &str, out: &mut CandidateCo
         detail: Some(path.to_string()),
         documentation: None,
         sort_priority: 0,
+        is_local: false,
         insert_text: None,
         is_snippet: false,
         is_deprecated: false,
@@ -2654,6 +2664,7 @@ fn collect_subpackage_candidates(
             }),
             documentation: None,
             sort_priority: 1,
+            is_local: false,
             insert_text: None,
             is_snippet: false,
             is_deprecated: false,
@@ -2883,6 +2894,7 @@ fn make_workspace_decl_candidate(
         detail,
         documentation: d.doc.as_deref().map(crate::hover::format_kdoc_markdown),
         sort_priority: u16::from(priority),
+        is_local: false,
         insert_text,
         is_snippet,
         is_deprecated: d.modifiers.is_deprecated,
@@ -2952,6 +2964,7 @@ fn make_binary_member_candidate(
         detail,
         documentation: Some(format!("Declared in `{}`", cls.fqn)),
         sort_priority: u16::from(priority),
+        is_local: false,
         insert_text,
         is_snippet,
         is_deprecated: m.is_deprecated(),
@@ -2985,6 +2998,7 @@ fn make_binary_class_candidate(
         detail: Some(cls.fqn.clone()),
         documentation: None,
         sort_priority: u16::from(priority),
+        is_local: false,
         insert_text: None,
         is_snippet: false,
         is_deprecated: false,
@@ -3051,6 +3065,7 @@ fn complete_import(
                     }),
                     documentation: None,
                     sort_priority: if pkg_prefix.is_empty() { 0 } else { 1 },
+                    is_local: false,
                     insert_text: None,
                     is_snippet: false,
                     is_deprecated: false,
@@ -3085,6 +3100,7 @@ fn complete_import(
                 }),
                 documentation: None,
                 sort_priority: if pkg_prefix.is_empty() { 0 } else { 1 },
+                is_local: false,
                 insert_text: None,
                 is_snippet: false,
                 is_deprecated: false,
@@ -3138,6 +3154,7 @@ fn try_complete_android_resource(
                     detail: Some(format!("Android R.{kind_name}")),
                     documentation: None,
                     sort_priority: 0,
+                    is_local: false,
                     insert_text: None,
                     is_snippet: false,
                     is_deprecated: false,
@@ -3253,6 +3270,7 @@ fn push_android_resource_candidates(
                 .as_ref()
                 .map(|ns| format!("Android resource (`{ns}`)")),
             sort_priority: u16::from(prio),
+            is_local: false,
             insert_text: None,
             is_snippet: false,
             is_deprecated: false,
@@ -3361,6 +3379,7 @@ fn push_android_kind_candidate(kind: ResourceKind, out: &mut CandidateCollector)
         detail: Some(format!("Android R.{kind_name}")),
         documentation: None,
         sort_priority: 0,
+        is_local: false,
         insert_text: Some(format!("{kind_name}/")),
         is_snippet: false,
         is_deprecated: false,
@@ -3497,6 +3516,7 @@ fn complete_xml_attribute_name(
                 .as_ref()
                 .map(|ns| format!("Android attribute (`{ns}`)")),
             sort_priority: u16::from(prio),
+            is_local: false,
             insert_text: None,
             is_snippet: false,
             is_deprecated: false,
@@ -3700,6 +3720,7 @@ fn complete_member(
                     detail: Some(fqn.to_string()),
                     documentation: None,
                     sort_priority: 2,
+                    is_local: false,
                     insert_text: None,
                     is_snippet: false,
                     is_deprecated: false,
@@ -4540,6 +4561,7 @@ fn collect_workspace_type_members(
                             detail: md.return_type.clone(),
                             documentation: md.doc.as_deref().map(crate::hover::format_kdoc_markdown),
                             sort_priority: u16::from(base_prio),
+                            is_local: false,
                             insert_text: None,
                             is_snippet: false,
                             is_deprecated: md.modifiers.is_deprecated,
@@ -4557,6 +4579,7 @@ fn collect_workspace_type_members(
                 detail: Some(format!("fun copy(...): {}", cdecl.name)),
                 documentation: Some("Synthesized data class copy method".to_string()),
                 sort_priority: u16::from(base_prio),
+                is_local: false,
                 insert_text: Some("copy($0)".to_string()),
                 is_snippet: true,
                 is_deprecated: false,
@@ -5160,6 +5183,7 @@ fn complete_annotation(
                 detail: Some(fqn.to_string()),
                 documentation: None,
                 sort_priority: 0,
+                is_local: false,
                 insert_text: None,
                 is_snippet: false,
                 is_deprecated: false,
@@ -5234,6 +5258,7 @@ fn complete_labels(
             detail: Some("label".to_string()),
             documentation: None,
             sort_priority: 0,
+            is_local: false,
             insert_text: None,
             is_snippet: false,
             is_deprecated: false,
@@ -5424,6 +5449,7 @@ fn complete_named_args(
                         detail: Some(format!("{pname}: {ty}{def_suffix}")),
                         documentation: Some(format!("Named parameter of `{owner_name}`")),
                         sort_priority: named_arg_priority(i, &pname, prefix),
+                        is_local: false,
                         insert_text: Some(format!("{pname} = $0")),
                         is_snippet: true,
                         is_deprecated: false,
@@ -5469,6 +5495,7 @@ fn complete_named_args(
                         detail: Some(format!("{}: {pty}{def_suffix}", p.name)),
                         documentation: Some(format!("Named parameter of `{}.invoke`", d.name)),
                         sort_priority: named_arg_priority(i, &p.name, prefix),
+                        is_local: false,
                         insert_text: Some(format!("{} = $0", p.name)),
                         is_snippet: true,
                         is_deprecated: false,
@@ -5522,6 +5549,7 @@ fn complete_named_args(
                                 owner_cls.simple_name, m.name
                             )),
                             sort_priority: named_arg_priority(i, pname, prefix),
+                            is_local: false,
                             insert_text: Some(format!("{pname} = $0")),
                             is_snippet: true,
                             is_deprecated: false,
@@ -5550,6 +5578,7 @@ fn complete_named_args(
                             detail: Some(format!("{}: {ty}{def_suffix}", p.name)),
                             documentation: Some(format!("Parameter of `{}`", cls.simple_name)),
                             sort_priority: named_arg_priority(i, &p.name, prefix),
+                            is_local: false,
                             insert_text: Some(format!("{} = $0", p.name)),
                             is_snippet: true,
                             is_deprecated: false,
@@ -5580,6 +5609,7 @@ fn complete_named_args(
                                     cls.simple_name
                                 )),
                                 sort_priority: named_arg_priority(i, &m.name, prefix),
+                                is_local: false,
                                 insert_text: Some(format!("{} = $0", m.name)),
                                 is_snippet: true,
                                 is_deprecated: false,
@@ -5779,6 +5809,7 @@ fn complete_identifier(
             detail: ty_str,
             documentation: None,
             sort_priority: prio,
+            is_local: true,
             insert_text: None,
             is_snippet: false,
             is_deprecated: false,
@@ -5804,6 +5835,7 @@ fn complete_identifier(
             detail: None,
             documentation: None,
             sort_priority: 0,
+            is_local: true,
             insert_text: None,
             is_snippet: false,
             is_deprecated: false,
@@ -6052,6 +6084,7 @@ fn complete_identifier(
                     detail: Some(fqn.to_string()),
                     documentation: None,
                     sort_priority: 2,
+                    is_local: false,
                     insert_text: None,
                     is_snippet: false,
                     is_deprecated: false,
@@ -6088,6 +6121,7 @@ fn complete_identifier(
                     detail: Some(fqn.to_string()),
                     documentation: None,
                     sort_priority: 2,
+                    is_local: false,
                     insert_text: None,
                     is_snippet: false,
                     is_deprecated: false,
@@ -6267,6 +6301,7 @@ fn complete_identifier(
                     detail: None,
                     documentation: None,
                     sort_priority: 5,
+                    is_local: false,
                     insert_text: None,
                     is_snippet: false,
                     is_deprecated: false,
@@ -6962,6 +6997,7 @@ fn complete_override(
                 )),
                 documentation: md.doc.as_deref().map(crate::hover::format_kdoc_markdown),
                 sort_priority: prio,
+                is_local: false,
                 insert_text: Some(snippet),
                 is_snippet: true,
                 is_deprecated: md.modifiers.is_deprecated,
@@ -7180,6 +7216,7 @@ fn complete_override(
                 detail: Some(format!("override from {}", cls.simple_name)),
                 documentation: Some(format!("Overrides `{}.{}`", cls.fqn, m.name)),
                 sort_priority: prio,
+                is_local: false,
                 insert_text: Some(snippet),
                 is_snippet: true,
                 is_deprecated: false,
@@ -7546,6 +7583,7 @@ fn complete_type_position(
                     detail: Some(format!("type parameter of {}", d.name)),
                     documentation: None,
                     sort_priority: 0,
+                    is_local: false,
                     insert_text: None,
                     is_snippet: false,
                     is_deprecated: false,
@@ -7709,6 +7747,7 @@ fn complete_type_position(
                 detail: Some(fqn.to_string()),
                 documentation: None,
                 sort_priority: 1,
+                is_local: false,
                 insert_text: None,
                 is_snippet: false,
                 is_deprecated: false,
@@ -8499,6 +8538,7 @@ fn complete_expected_type_values(
                     detail: Some("Boolean".to_string()),
                     documentation: None,
                     sort_priority: 0,
+                    is_local: false,
                     insert_text: None,
                     is_snippet: false,
                     is_deprecated: false,
@@ -8532,6 +8572,7 @@ fn complete_expected_type_values(
                                 detail: Some(td.name.clone()),
                                 documentation: md.doc.as_deref().map(crate::hover::format_kdoc_markdown),
                                 sort_priority: 0,
+                                is_local: false,
                                 insert_text: None,
                                 is_snippet: false,
                                 is_deprecated: md.modifiers.is_deprecated,
@@ -8578,6 +8619,7 @@ fn complete_expected_type_values(
                             detail: Some(format_decl_signature_for_lang(sd, idx.file(file_id).summary.language)),
                             documentation: sd.doc.as_deref().map(crate::hover::format_kdoc_markdown),
                             sort_priority: 0,
+                            is_local: false,
                             insert_text,
                             is_snippet,
                             is_deprecated: sd.modifiers.is_deprecated,
@@ -8610,6 +8652,7 @@ fn complete_expected_type_values(
                                     detail: Some(format_decl_signature_for_lang(cmd, idx.file(file_id).summary.language)),
                                     documentation: cmd.doc.clone(),
                                     sort_priority: 0,
+                                    is_local: false,
                                     insert_text: None,
                                     is_snippet: false,
                                     is_deprecated: cmd.modifiers.is_deprecated,
@@ -8645,6 +8688,7 @@ fn complete_expected_type_values(
                                 )),
                                 documentation: Some(format!("Declared in `{}`", cls.fqn)),
                                 sort_priority: 0,
+                                is_local: false,
                                 insert_text: None,
                                 is_snippet: false,
                                 is_deprecated: m.is_deprecated(),
@@ -8748,6 +8792,7 @@ mod ranking_tests {
             detail: None,
             documentation: None,
             sort_priority: priority,
+            is_local: false,
             insert_text: None,
             is_snippet: false,
             is_deprecated: deprecated,
@@ -8840,6 +8885,51 @@ mod ranking_tests {
             .map(|i| i.label)
             .collect();
         assert_eq!(labels, ["onNodeWithText", "onNodeWithTag"]);
+    }
+
+    #[test]
+    fn short_exact_local_keeps_the_exact_bucket_over_a_popular_longer_name() {
+        // Regression: the 1-3 char demotion must not apply to an in-scope local. With both
+        // names in the same tier, popularity used to push the longer `identity` above `id`.
+        let mut c = CandidateCollector::new(100, "id".to_string(), None);
+        let mut local = cand("id", 0, false, false);
+        local.is_local = true;
+        c.push(local);
+        c.push(cand("identity", 0, false, false));
+        let labels: Vec<String> = c
+            .finish_with(|label| if label == "identity" { 9 } else { 1 })
+            .items
+            .into_iter()
+            .map(|i| i.label)
+            .collect();
+        assert_eq!(labels[0], "id", "a local exact match must stay first: {labels:?}");
+    }
+
+    #[test]
+    fn short_exact_receiver_extension_keeps_the_exact_bucket() {
+        // Regression: in `16.dp|` the extension is `dp`; demoting it to the prefix bucket
+        // let a lower-tier member such as `dpToPx` win.
+        let mut c = CandidateCollector::new(100, "dp".to_string(), None);
+        c.set_member_context(true);
+        c.push(cand("dp", 3, false, false));
+        c.push(cand("dpToPx", 1, false, false));
+        let labels: Vec<String> = c.finish().items.into_iter().map(|i| i.label).collect();
+        assert_eq!(labels[0], "dp", "an exact receiver member must stay first: {labels:?}");
+    }
+
+    #[test]
+    fn short_exact_global_still_yields_to_a_longer_candidate() {
+        // The demotion keeps its original purpose for unqualified globals (`run`, `exp`).
+        let mut c = CandidateCollector::new(100, "run".to_string(), None);
+        c.push(cand("run", 2, false, false));
+        c.push(cand("runTest", 2, false, false));
+        let labels: Vec<String> = c
+            .finish_with(|label| if label == "runTest" { 9 } else { 1 })
+            .items
+            .into_iter()
+            .map(|i| i.label)
+            .collect();
+        assert_eq!(labels[0], "runTest", "a generic global must still demote: {labels:?}");
     }
 
     #[test]
@@ -10728,6 +10818,28 @@ mod scope_regression_tests {
             "package p\n\nclass TextAlign\nclass TextDirection\n\nfun f() {\n    val x: TextDirection = Tex|\n}\n",
         );
         assert_eq!(items[0].label, "TextDirection");
+    }
+
+    #[test]
+    fn delegated_property_completes_the_get_value_type() {
+        let labels = complete_labels(
+            "package p\n\nclass Box<T>(val value: T)\nclass Settings(val darkTheme: Boolean)\noperator fun <T> Box<T>.getValue(thisRef: Any?, property: Any?): T = value\nfun mutableStateOf(v: Settings): Box<Settings> = Box(v)\n\nfun f() {\n    val s by mutableStateOf(Settings(darkTheme = true))\n    s.dar|\n}\n",
+        );
+        assert!(
+            labels.iter().any(|l| l == "darkTheme"),
+            "delegated property lost the getValue type: {labels:?}"
+        );
+    }
+
+    #[test]
+    fn when_branch_smart_cast_completes_the_narrowed_member() {
+        let labels = complete_labels(
+            "package p\n\nsealed class Shape\nclass Circle : Shape() { fun radius() {} }\n\nfun f(s: Shape) {\n    when (s) {\n        is Circle -> s.r|\n    }\n}\n",
+        );
+        assert!(
+            labels.iter().any(|l| l == "radius"),
+            "when-branch smart cast lost the narrowed member: {labels:?}"
+        );
     }
 
     #[test]

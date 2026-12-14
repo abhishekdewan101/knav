@@ -1,12 +1,12 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="960" height="560" viewBox="0 0 960 560" role="img" aria-label="knav LSP Capability and Progress Dashboard">
 <title>knav LSP Capability &amp; Progress Dashboard</title>
-<desc>Two-panel dashboard showing knav capabilities across 12 real Android/KMP repositories and trend progress through iteration 77 (2026-12-13).</desc>
+<desc>Two-panel dashboard showing knav capabilities across 12 real Android/KMP repositories and trend progress through iteration 78 (2026-12-14).</desc>
 <defs>
 <linearGradient id="niaFill" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="#7F52FF" stop-opacity="0.18"/><stop offset="100%" stop-color="#7F52FF" stop-opacity="0.01"/></linearGradient>
 </defs>
 <rect x="0.5" y="0.5" width="959" height="559" rx="10" fill="#ffffff" stroke="#d0d7de" stroke-width="1"/>
 <text x="24" y="38" font-family="-apple-system, BlinkMacSystemFont, Segoe UI, Helvetica, Arial, sans-serif" font-size="18" font-weight="700" fill="#1f2328">knav &#8212; LSP Capability &amp; Progress Dashboard</text>
-<text x="24" y="56" font-family="-apple-system, BlinkMacSystemFont, Segoe UI, Helvetica, Arial, sans-serif" font-size="11.5" fill="#59636e">Iteration 77 (2026-12-13) · 12 real Android/KMP apps + Synth250 · source: benchmarks/baseline &amp; docs/progress.jsonl</text>
+<text x="24" y="56" font-family="-apple-system, BlinkMacSystemFont, Segoe UI, Helvetica, Arial, sans-serif" font-size="11.5" fill="#59636e">Iteration 78 (2026-12-14) · 12 real Android/KMP apps + Synth250 · source: benchmarks/baseline &amp; docs/progress.jsonl</text>
 <rect x="24.0" y="70.0" width="172.0" height="122.0" rx="8" fill="#f6f8fa" stroke="#d0d7de" stroke-width="1"/>
 <text x="36.0" y="90.0" font-family="-apple-system, BlinkMacSystemFont, Segoe UI, Helvetica, Arial, sans-serif" font-size="11.5" font-weight="700" fill="#1f2328">Jump to Definition</text>
 <text x="36.0" y="104.0" font-family="-apple-system, BlinkMacSystemFont, Segoe UI, Helvetica, Arial, sans-serif" font-size="10" fill="#59636e">Strict Verified (Goal 95%)</text>
@@ -73,70 +73,73 @@
 <text x="68.0" y="310.7" font-family="-apple-system, BlinkMacSystemFont, Segoe UI, Helvetica, Arial, sans-serif" font-size="9.5" fill="#7F52FF">Goal 92%</text>
 <line x1="64.0" y1="278.0" x2="64.0" y2="498.0" stroke="#eaeef2" stroke-width="1"/>
 <text x="64.0" y="514.0" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, Segoe UI, Helvetica, Arial, sans-serif" font-size="10.5" fill="#59636e">0</text>
-<line x1="109.2" y1="278.0" x2="109.2" y2="498.0" stroke="#eaeef2" stroke-width="1"/>
-<text x="109.2" y="514.0" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, Segoe UI, Helvetica, Arial, sans-serif" font-size="10.5" fill="#59636e">10</text>
-<line x1="154.4" y1="278.0" x2="154.4" y2="498.0" stroke="#eaeef2" stroke-width="1"/>
-<text x="154.4" y="514.0" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, Segoe UI, Helvetica, Arial, sans-serif" font-size="10.5" fill="#59636e">20</text>
-<line x1="199.6" y1="278.0" x2="199.6" y2="498.0" stroke="#eaeef2" stroke-width="1"/>
-<text x="199.6" y="514.0" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, Segoe UI, Helvetica, Arial, sans-serif" font-size="10.5" fill="#59636e">30</text>
-<line x1="244.8" y1="278.0" x2="244.8" y2="498.0" stroke="#eaeef2" stroke-width="1"/>
-<text x="244.8" y="514.0" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, Segoe UI, Helvetica, Arial, sans-serif" font-size="10.5" fill="#59636e">40</text>
-<line x1="290.0" y1="278.0" x2="290.0" y2="498.0" stroke="#eaeef2" stroke-width="1"/>
-<text x="290.0" y="514.0" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, Segoe UI, Helvetica, Arial, sans-serif" font-size="10.5" fill="#59636e">50</text>
-<line x1="335.2" y1="278.0" x2="335.2" y2="498.0" stroke="#eaeef2" stroke-width="1"/>
-<text x="335.2" y="514.0" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, Segoe UI, Helvetica, Arial, sans-serif" font-size="10.5" fill="#59636e">60</text>
-<line x1="380.4" y1="278.0" x2="380.4" y2="498.0" stroke="#eaeef2" stroke-width="1"/>
-<text x="380.4" y="514.0" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, Segoe UI, Helvetica, Arial, sans-serif" font-size="10.5" fill="#59636e">70</text>
+<line x1="108.6" y1="278.0" x2="108.6" y2="498.0" stroke="#eaeef2" stroke-width="1"/>
+<text x="108.6" y="514.0" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, Segoe UI, Helvetica, Arial, sans-serif" font-size="10.5" fill="#59636e">10</text>
+<line x1="153.2" y1="278.0" x2="153.2" y2="498.0" stroke="#eaeef2" stroke-width="1"/>
+<text x="153.2" y="514.0" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, Segoe UI, Helvetica, Arial, sans-serif" font-size="10.5" fill="#59636e">20</text>
+<line x1="197.8" y1="278.0" x2="197.8" y2="498.0" stroke="#eaeef2" stroke-width="1"/>
+<text x="197.8" y="514.0" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, Segoe UI, Helvetica, Arial, sans-serif" font-size="10.5" fill="#59636e">30</text>
+<line x1="242.5" y1="278.0" x2="242.5" y2="498.0" stroke="#eaeef2" stroke-width="1"/>
+<text x="242.5" y="514.0" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, Segoe UI, Helvetica, Arial, sans-serif" font-size="10.5" fill="#59636e">40</text>
+<line x1="287.1" y1="278.0" x2="287.1" y2="498.0" stroke="#eaeef2" stroke-width="1"/>
+<text x="287.1" y="514.0" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, Segoe UI, Helvetica, Arial, sans-serif" font-size="10.5" fill="#59636e">50</text>
+<line x1="331.7" y1="278.0" x2="331.7" y2="498.0" stroke="#eaeef2" stroke-width="1"/>
+<text x="331.7" y="514.0" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, Segoe UI, Helvetica, Arial, sans-serif" font-size="10.5" fill="#59636e">60</text>
+<line x1="376.3" y1="278.0" x2="376.3" y2="498.0" stroke="#eaeef2" stroke-width="1"/>
+<text x="376.3" y="514.0" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, Segoe UI, Helvetica, Arial, sans-serif" font-size="10.5" fill="#59636e">70</text>
 <line x1="64.0" y1="498.0" x2="464.0" y2="498.0" stroke="#d0d7de" stroke-width="1"/>
-<path d="M 64.0 414.4 L 68.5 406.9 L 77.6 406.7 L 86.6 406.5 L 91.1 404.5 L 100.2 402.1 L 104.7 397.7 L 122.8 397.9 L 131.8 397.2 L 136.3 397.2 L 145.4 396.8 L 172.5 396.8 L 181.5 396.8 L 244.8 396.4 L 280.9 393.3 L 299.0 391.1 L 308.1 390.0 L 330.6 389.5 L 344.2 388.9 L 362.3 390.0 L 380.4 388.2 L 384.9 388.0 L 389.4 387.1 L 393.9 386.9 L 403.0 386.9 L 407.5 386.9 L 412.0 386.9 L 412.0 498.0 L 64.0 498.0 Z" fill="url(#niaFill)" stroke="none"/>
-<polyline points="64.0,414.4 68.5,406.9 77.6,406.7 86.6,406.5 91.1,404.5 100.2,402.1 104.7,397.7 122.8,397.9 131.8,397.2 136.3,397.2 145.4,396.8 172.5,396.8 181.5,396.8 244.8,396.4 280.9,393.3 299.0,391.1 308.1,390.0 330.6,389.5 344.2,388.9 362.3,390.0 380.4,388.2 384.9,388.0 389.4,387.1 393.9,386.9 403.0,386.9 407.5,386.9 412.0,386.9" fill="none" stroke="#7F52FF" stroke-width="2.3" stroke-linejoin="round" stroke-linecap="round"/>
+<path d="M 64.0 414.4 L 68.5 406.9 L 77.4 406.7 L 86.3 406.5 L 90.8 404.5 L 99.7 402.1 L 104.2 397.7 L 122.0 397.9 L 130.9 397.2 L 135.4 397.2 L 144.3 396.8 L 171.1 396.8 L 180.0 396.8 L 242.5 396.4 L 278.2 393.3 L 296.0 391.1 L 304.9 390.0 L 327.2 389.5 L 340.6 388.9 L 358.5 390.0 L 376.3 388.2 L 380.8 388.0 L 385.2 387.1 L 389.7 386.9 L 398.6 386.9 L 403.1 386.9 L 407.5 386.9 L 412.0 386.9 L 412.0 498.0 L 64.0 498.0 Z" fill="url(#niaFill)" stroke="none"/>
+<polyline points="64.0,414.4 68.5,406.9 77.4,406.7 86.3,406.5 90.8,404.5 99.7,402.1 104.2,397.7 122.0,397.9 130.9,397.2 135.4,397.2 144.3,396.8 171.1,396.8 180.0,396.8 242.5,396.4 278.2,393.3 296.0,391.1 304.9,390.0 327.2,389.5 340.6,388.9 358.5,390.0 376.3,388.2 380.8,388.0 385.2,387.1 389.7,386.9 398.6,386.9 403.1,386.9 407.5,386.9 412.0,386.9" fill="none" stroke="#7F52FF" stroke-width="2.3" stroke-linejoin="round" stroke-linecap="round"/>
 <circle cx="64.0" cy="414.4" r="2.8" fill="#ffffff" stroke="#7F52FF" stroke-width="2"><title>iter 0 (2026-12-10): NIA 86.56%</title></circle>
 <circle cx="68.5" cy="406.9" r="2.8" fill="#ffffff" stroke="#7F52FF" stroke-width="2"><title>iter 1 (2026-12-10): NIA 86.97%</title></circle>
-<circle cx="77.6" cy="406.7" r="2.8" fill="#ffffff" stroke="#7F52FF" stroke-width="2"><title>iter 3 (2026-12-10): NIA 86.98%</title></circle>
-<circle cx="86.6" cy="406.5" r="2.8" fill="#ffffff" stroke="#7F52FF" stroke-width="2"><title>iter 5 (2026-12-10): NIA 86.99%</title></circle>
-<circle cx="91.1" cy="404.5" r="2.8" fill="#ffffff" stroke="#7F52FF" stroke-width="2"><title>iter 6 (2026-12-10): NIA 87.10%</title></circle>
-<circle cx="100.2" cy="402.1" r="2.8" fill="#ffffff" stroke="#7F52FF" stroke-width="2"><title>iter 8 (2026-12-10): NIA 87.23%</title></circle>
-<circle cx="104.7" cy="397.7" r="2.8" fill="#ffffff" stroke="#7F52FF" stroke-width="2"><title>iter 9 (2026-12-10): NIA 87.47%</title></circle>
-<circle cx="122.8" cy="397.9" r="2.8" fill="#ffffff" stroke="#7F52FF" stroke-width="2"><title>iter 13 (2026-12-10): NIA 87.46%</title></circle>
-<circle cx="131.8" cy="397.2" r="2.8" fill="#ffffff" stroke="#7F52FF" stroke-width="2"><title>iter 15 (2026-12-10): NIA 87.50%</title></circle>
-<circle cx="136.3" cy="397.2" r="2.8" fill="#ffffff" stroke="#7F52FF" stroke-width="2"><title>iter 16 (2026-12-10): NIA 87.50%</title></circle>
-<circle cx="145.4" cy="396.8" r="2.8" fill="#ffffff" stroke="#7F52FF" stroke-width="2"><title>iter 18 (2026-12-10): NIA 87.52%</title></circle>
-<circle cx="172.5" cy="396.8" r="2.8" fill="#ffffff" stroke="#7F52FF" stroke-width="2"><title>iter 24 (2026-12-11): NIA 87.52%</title></circle>
-<circle cx="181.5" cy="396.8" r="2.8" fill="#ffffff" stroke="#7F52FF" stroke-width="2"><title>iter 26 (2026-12-11): NIA 87.52%</title></circle>
-<circle cx="244.8" cy="396.4" r="2.8" fill="#ffffff" stroke="#7F52FF" stroke-width="2"><title>iter 40 (2026-12-11): NIA 87.54%</title></circle>
-<circle cx="280.9" cy="393.3" r="2.8" fill="#ffffff" stroke="#7F52FF" stroke-width="2"><title>iter 48 (2026-12-11): NIA 87.71%</title></circle>
-<circle cx="299.0" cy="391.1" r="2.8" fill="#ffffff" stroke="#7F52FF" stroke-width="2"><title>iter 52 (2026-12-11): NIA 87.83%</title></circle>
-<circle cx="308.1" cy="390.0" r="2.8" fill="#ffffff" stroke="#7F52FF" stroke-width="2"><title>iter 54 (2026-12-12): NIA 87.89%</title></circle>
-<circle cx="330.6" cy="389.5" r="2.8" fill="#ffffff" stroke="#7F52FF" stroke-width="2"><title>iter 59 (2026-12-12): NIA 87.92%</title></circle>
-<circle cx="344.2" cy="388.9" r="2.8" fill="#ffffff" stroke="#7F52FF" stroke-width="2"><title>iter 62 (2026-12-12): NIA 87.95%</title></circle>
-<circle cx="362.3" cy="390.0" r="2.8" fill="#ffffff" stroke="#7F52FF" stroke-width="2"><title>iter 66 (2026-12-13): NIA 87.89%</title></circle>
-<circle cx="380.4" cy="388.2" r="2.8" fill="#ffffff" stroke="#7F52FF" stroke-width="2"><title>iter 70 (2026-12-13): NIA 87.99%</title></circle>
-<circle cx="384.9" cy="388.0" r="2.8" fill="#ffffff" stroke="#7F52FF" stroke-width="2"><title>iter 71 (2026-12-13): NIA 88.00%</title></circle>
-<circle cx="389.4" cy="387.1" r="2.8" fill="#ffffff" stroke="#7F52FF" stroke-width="2"><title>iter 72 (2026-12-13): NIA 88.05%</title></circle>
-<circle cx="393.9" cy="386.9" r="2.8" fill="#ffffff" stroke="#7F52FF" stroke-width="2"><title>iter 73 (2026-12-13): NIA 88.06%</title></circle>
-<circle cx="403.0" cy="386.9" r="2.8" fill="#ffffff" stroke="#7F52FF" stroke-width="2"><title>iter 75 (2026-12-13): NIA 88.06%</title></circle>
-<circle cx="407.5" cy="386.9" r="2.8" fill="#ffffff" stroke="#7F52FF" stroke-width="2"><title>iter 76 (2026-12-13): NIA 88.06%</title></circle>
-<circle cx="412.0" cy="386.9" r="2.8" fill="#ffffff" stroke="#7F52FF" stroke-width="2"><title>iter 77 (2026-12-13): NIA 88.06%</title></circle>
+<circle cx="77.4" cy="406.7" r="2.8" fill="#ffffff" stroke="#7F52FF" stroke-width="2"><title>iter 3 (2026-12-10): NIA 86.98%</title></circle>
+<circle cx="86.3" cy="406.5" r="2.8" fill="#ffffff" stroke="#7F52FF" stroke-width="2"><title>iter 5 (2026-12-10): NIA 86.99%</title></circle>
+<circle cx="90.8" cy="404.5" r="2.8" fill="#ffffff" stroke="#7F52FF" stroke-width="2"><title>iter 6 (2026-12-10): NIA 87.10%</title></circle>
+<circle cx="99.7" cy="402.1" r="2.8" fill="#ffffff" stroke="#7F52FF" stroke-width="2"><title>iter 8 (2026-12-10): NIA 87.23%</title></circle>
+<circle cx="104.2" cy="397.7" r="2.8" fill="#ffffff" stroke="#7F52FF" stroke-width="2"><title>iter 9 (2026-12-10): NIA 87.47%</title></circle>
+<circle cx="122.0" cy="397.9" r="2.8" fill="#ffffff" stroke="#7F52FF" stroke-width="2"><title>iter 13 (2026-12-10): NIA 87.46%</title></circle>
+<circle cx="130.9" cy="397.2" r="2.8" fill="#ffffff" stroke="#7F52FF" stroke-width="2"><title>iter 15 (2026-12-10): NIA 87.50%</title></circle>
+<circle cx="135.4" cy="397.2" r="2.8" fill="#ffffff" stroke="#7F52FF" stroke-width="2"><title>iter 16 (2026-12-10): NIA 87.50%</title></circle>
+<circle cx="144.3" cy="396.8" r="2.8" fill="#ffffff" stroke="#7F52FF" stroke-width="2"><title>iter 18 (2026-12-10): NIA 87.52%</title></circle>
+<circle cx="171.1" cy="396.8" r="2.8" fill="#ffffff" stroke="#7F52FF" stroke-width="2"><title>iter 24 (2026-12-11): NIA 87.52%</title></circle>
+<circle cx="180.0" cy="396.8" r="2.8" fill="#ffffff" stroke="#7F52FF" stroke-width="2"><title>iter 26 (2026-12-11): NIA 87.52%</title></circle>
+<circle cx="242.5" cy="396.4" r="2.8" fill="#ffffff" stroke="#7F52FF" stroke-width="2"><title>iter 40 (2026-12-11): NIA 87.54%</title></circle>
+<circle cx="278.2" cy="393.3" r="2.8" fill="#ffffff" stroke="#7F52FF" stroke-width="2"><title>iter 48 (2026-12-11): NIA 87.71%</title></circle>
+<circle cx="296.0" cy="391.1" r="2.8" fill="#ffffff" stroke="#7F52FF" stroke-width="2"><title>iter 52 (2026-12-11): NIA 87.83%</title></circle>
+<circle cx="304.9" cy="390.0" r="2.8" fill="#ffffff" stroke="#7F52FF" stroke-width="2"><title>iter 54 (2026-12-12): NIA 87.89%</title></circle>
+<circle cx="327.2" cy="389.5" r="2.8" fill="#ffffff" stroke="#7F52FF" stroke-width="2"><title>iter 59 (2026-12-12): NIA 87.92%</title></circle>
+<circle cx="340.6" cy="388.9" r="2.8" fill="#ffffff" stroke="#7F52FF" stroke-width="2"><title>iter 62 (2026-12-12): NIA 87.95%</title></circle>
+<circle cx="358.5" cy="390.0" r="2.8" fill="#ffffff" stroke="#7F52FF" stroke-width="2"><title>iter 66 (2026-12-13): NIA 87.89%</title></circle>
+<circle cx="376.3" cy="388.2" r="2.8" fill="#ffffff" stroke="#7F52FF" stroke-width="2"><title>iter 70 (2026-12-13): NIA 87.99%</title></circle>
+<circle cx="380.8" cy="388.0" r="2.8" fill="#ffffff" stroke="#7F52FF" stroke-width="2"><title>iter 71 (2026-12-13): NIA 88.00%</title></circle>
+<circle cx="385.2" cy="387.1" r="2.8" fill="#ffffff" stroke="#7F52FF" stroke-width="2"><title>iter 72 (2026-12-13): NIA 88.05%</title></circle>
+<circle cx="389.7" cy="386.9" r="2.8" fill="#ffffff" stroke="#7F52FF" stroke-width="2"><title>iter 73 (2026-12-13): NIA 88.06%</title></circle>
+<circle cx="398.6" cy="386.9" r="2.8" fill="#ffffff" stroke="#7F52FF" stroke-width="2"><title>iter 75 (2026-12-13): NIA 88.06%</title></circle>
+<circle cx="403.1" cy="386.9" r="2.8" fill="#ffffff" stroke="#7F52FF" stroke-width="2"><title>iter 76 (2026-12-13): NIA 88.06%</title></circle>
+<circle cx="407.5" cy="386.9" r="2.8" fill="#ffffff" stroke="#7F52FF" stroke-width="2"><title>iter 77 (2026-12-13): NIA 88.06%</title></circle>
+<circle cx="412.0" cy="386.9" r="2.8" fill="#ffffff" stroke="#7F52FF" stroke-width="2"><title>iter 78 (2026-12-14): NIA 88.06%</title></circle>
 <circle cx="412.0" cy="386.9" r="4.5" fill="#7F52FF"/>
-<polyline points="362.3,412.0 380.4,412.0 384.9,412.0 389.4,410.9 393.9,410.2 403.0,411.5 407.5,411.5 412.0,411.5" fill="none" stroke="#1A7F37" stroke-width="2.3" stroke-linejoin="round" stroke-linecap="round"/>
-<circle cx="362.3" cy="412.0" r="3.2" fill="#ffffff" stroke="#1A7F37" stroke-width="2"><title>iter 66 (2026-12-13): Strict 86.69%</title></circle>
-<circle cx="380.4" cy="412.0" r="3.2" fill="#ffffff" stroke="#1A7F37" stroke-width="2"><title>iter 70 (2026-12-13): Strict 86.69%</title></circle>
-<circle cx="384.9" cy="412.0" r="3.2" fill="#ffffff" stroke="#1A7F37" stroke-width="2"><title>iter 71 (2026-12-13): Strict 86.69%</title></circle>
-<circle cx="389.4" cy="410.9" r="3.2" fill="#ffffff" stroke="#1A7F37" stroke-width="2"><title>iter 72 (2026-12-13): Strict 86.75%</title></circle>
-<circle cx="393.9" cy="410.2" r="3.2" fill="#ffffff" stroke="#1A7F37" stroke-width="2"><title>iter 73 (2026-12-13): Strict 86.79%</title></circle>
-<circle cx="403.0" cy="411.5" r="3.2" fill="#ffffff" stroke="#1A7F37" stroke-width="2"><title>iter 75 (2026-12-13): Strict 86.72%</title></circle>
-<circle cx="407.5" cy="411.5" r="3.2" fill="#ffffff" stroke="#1A7F37" stroke-width="2"><title>iter 76 (2026-12-13): Strict 86.72%</title></circle>
-<circle cx="412.0" cy="411.5" r="3.2" fill="#ffffff" stroke="#1A7F37" stroke-width="2"><title>iter 77 (2026-12-13): Strict 86.72%</title></circle>
+<polyline points="358.5,412.0 376.3,412.0 380.8,412.0 385.2,410.9 389.7,410.2 398.6,411.5 403.1,411.5 407.5,411.5 412.0,411.5" fill="none" stroke="#1A7F37" stroke-width="2.3" stroke-linejoin="round" stroke-linecap="round"/>
+<circle cx="358.5" cy="412.0" r="3.2" fill="#ffffff" stroke="#1A7F37" stroke-width="2"><title>iter 66 (2026-12-13): Strict 86.69%</title></circle>
+<circle cx="376.3" cy="412.0" r="3.2" fill="#ffffff" stroke="#1A7F37" stroke-width="2"><title>iter 70 (2026-12-13): Strict 86.69%</title></circle>
+<circle cx="380.8" cy="412.0" r="3.2" fill="#ffffff" stroke="#1A7F37" stroke-width="2"><title>iter 71 (2026-12-13): Strict 86.69%</title></circle>
+<circle cx="385.2" cy="410.9" r="3.2" fill="#ffffff" stroke="#1A7F37" stroke-width="2"><title>iter 72 (2026-12-13): Strict 86.75%</title></circle>
+<circle cx="389.7" cy="410.2" r="3.2" fill="#ffffff" stroke="#1A7F37" stroke-width="2"><title>iter 73 (2026-12-13): Strict 86.79%</title></circle>
+<circle cx="398.6" cy="411.5" r="3.2" fill="#ffffff" stroke="#1A7F37" stroke-width="2"><title>iter 75 (2026-12-13): Strict 86.72%</title></circle>
+<circle cx="403.1" cy="411.5" r="3.2" fill="#ffffff" stroke="#1A7F37" stroke-width="2"><title>iter 76 (2026-12-13): Strict 86.72%</title></circle>
+<circle cx="407.5" cy="411.5" r="3.2" fill="#ffffff" stroke="#1A7F37" stroke-width="2"><title>iter 77 (2026-12-13): Strict 86.72%</title></circle>
+<circle cx="412.0" cy="411.5" r="3.2" fill="#ffffff" stroke="#1A7F37" stroke-width="2"><title>iter 78 (2026-12-14): Strict 86.72%</title></circle>
 <circle cx="412.0" cy="411.5" r="4.5" fill="#1A7F37"/>
-<polyline points="362.3,445.2 380.4,445.2 384.9,445.2 389.4,443.2 393.9,443.2 403.0,441.0 407.5,441.0 412.0,441.0" fill="none" stroke="#0969DA" stroke-width="2.3" stroke-linejoin="round" stroke-linecap="round" stroke-dasharray="5,3"/>
-<circle cx="362.3" cy="445.2" r="3.2" fill="#ffffff" stroke="#0969DA" stroke-width="2"><title>iter 66 (2026-12-13): 12-App Avg 84.88%</title></circle>
-<circle cx="380.4" cy="445.2" r="3.2" fill="#ffffff" stroke="#0969DA" stroke-width="2"><title>iter 70 (2026-12-13): 12-App Avg 84.88%</title></circle>
-<circle cx="384.9" cy="445.2" r="3.2" fill="#ffffff" stroke="#0969DA" stroke-width="2"><title>iter 71 (2026-12-13): 12-App Avg 84.88%</title></circle>
-<circle cx="389.4" cy="443.2" r="3.2" fill="#ffffff" stroke="#0969DA" stroke-width="2"><title>iter 72 (2026-12-13): 12-App Avg 84.99%</title></circle>
-<circle cx="393.9" cy="443.2" r="3.2" fill="#ffffff" stroke="#0969DA" stroke-width="2"><title>iter 73 (2026-12-13): 12-App Avg 84.99%</title></circle>
-<circle cx="403.0" cy="441.0" r="3.2" fill="#ffffff" stroke="#0969DA" stroke-width="2"><title>iter 75 (2026-12-13): 12-App Avg 85.11%</title></circle>
-<circle cx="407.5" cy="441.0" r="3.2" fill="#ffffff" stroke="#0969DA" stroke-width="2"><title>iter 76 (2026-12-13): 12-App Avg 85.11%</title></circle>
-<circle cx="412.0" cy="441.0" r="3.2" fill="#ffffff" stroke="#0969DA" stroke-width="2"><title>iter 77 (2026-12-13): 12-App Avg 85.11%</title></circle>
+<polyline points="358.5,445.2 376.3,445.2 380.8,445.2 385.2,443.2 389.7,443.2 398.6,441.0 403.1,441.0 407.5,441.0 412.0,441.0" fill="none" stroke="#0969DA" stroke-width="2.3" stroke-linejoin="round" stroke-linecap="round" stroke-dasharray="5,3"/>
+<circle cx="358.5" cy="445.2" r="3.2" fill="#ffffff" stroke="#0969DA" stroke-width="2"><title>iter 66 (2026-12-13): 12-App Avg 84.88%</title></circle>
+<circle cx="376.3" cy="445.2" r="3.2" fill="#ffffff" stroke="#0969DA" stroke-width="2"><title>iter 70 (2026-12-13): 12-App Avg 84.88%</title></circle>
+<circle cx="380.8" cy="445.2" r="3.2" fill="#ffffff" stroke="#0969DA" stroke-width="2"><title>iter 71 (2026-12-13): 12-App Avg 84.88%</title></circle>
+<circle cx="385.2" cy="443.2" r="3.2" fill="#ffffff" stroke="#0969DA" stroke-width="2"><title>iter 72 (2026-12-13): 12-App Avg 84.99%</title></circle>
+<circle cx="389.7" cy="443.2" r="3.2" fill="#ffffff" stroke="#0969DA" stroke-width="2"><title>iter 73 (2026-12-13): 12-App Avg 84.99%</title></circle>
+<circle cx="398.6" cy="441.0" r="3.2" fill="#ffffff" stroke="#0969DA" stroke-width="2"><title>iter 75 (2026-12-13): 12-App Avg 85.11%</title></circle>
+<circle cx="403.1" cy="441.0" r="3.2" fill="#ffffff" stroke="#0969DA" stroke-width="2"><title>iter 76 (2026-12-13): 12-App Avg 85.11%</title></circle>
+<circle cx="407.5" cy="441.0" r="3.2" fill="#ffffff" stroke="#0969DA" stroke-width="2"><title>iter 77 (2026-12-13): 12-App Avg 85.11%</title></circle>
+<circle cx="412.0" cy="441.0" r="3.2" fill="#ffffff" stroke="#0969DA" stroke-width="2"><title>iter 78 (2026-12-14): 12-App Avg 85.11%</title></circle>
 <circle cx="412.0" cy="441.0" r="4.5" fill="#0969DA"/>
 <text x="420.0" y="390.4" font-family="-apple-system, BlinkMacSystemFont, Segoe UI, Helvetica, Arial, sans-serif" font-size="11" font-weight="700" fill="#7F52FF">88.1%</text>
 <text x="420.0" y="415.0" font-family="-apple-system, BlinkMacSystemFont, Segoe UI, Helvetica, Arial, sans-serif" font-size="11" font-weight="700" fill="#1A7F37">86.7%</text>
@@ -175,46 +178,51 @@
 <text x="534.0" y="337.4" font-family="-apple-system, BlinkMacSystemFont, Segoe UI, Helvetica, Arial, sans-serif" font-size="9.5" fill="#D97706">Top-1 goal 80%</text>
 <line x1="544.0" y1="278.0" x2="544.0" y2="498.0" stroke="#eaeef2" stroke-width="1"/>
 <text x="544.0" y="514.0" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, Segoe UI, Helvetica, Arial, sans-serif" font-size="10.5" fill="#59636e">66</text>
-<line x1="602.5" y1="278.0" x2="602.5" y2="498.0" stroke="#eaeef2" stroke-width="1"/>
-<text x="602.5" y="514.0" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, Segoe UI, Helvetica, Arial, sans-serif" font-size="10.5" fill="#59636e">68</text>
-<line x1="661.1" y1="278.0" x2="661.1" y2="498.0" stroke="#eaeef2" stroke-width="1"/>
-<text x="661.1" y="514.0" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, Segoe UI, Helvetica, Arial, sans-serif" font-size="10.5" fill="#59636e">70</text>
-<line x1="719.6" y1="278.0" x2="719.6" y2="498.0" stroke="#eaeef2" stroke-width="1"/>
-<text x="719.6" y="514.0" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, Segoe UI, Helvetica, Arial, sans-serif" font-size="10.5" fill="#59636e">72</text>
-<line x1="778.2" y1="278.0" x2="778.2" y2="498.0" stroke="#eaeef2" stroke-width="1"/>
-<text x="778.2" y="514.0" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, Segoe UI, Helvetica, Arial, sans-serif" font-size="10.5" fill="#59636e">74</text>
-<line x1="836.7" y1="278.0" x2="836.7" y2="498.0" stroke="#eaeef2" stroke-width="1"/>
-<text x="836.7" y="514.0" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, Segoe UI, Helvetica, Arial, sans-serif" font-size="10.5" fill="#59636e">76</text>
+<line x1="597.7" y1="278.0" x2="597.7" y2="498.0" stroke="#eaeef2" stroke-width="1"/>
+<text x="597.7" y="514.0" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, Segoe UI, Helvetica, Arial, sans-serif" font-size="10.5" fill="#59636e">68</text>
+<line x1="651.3" y1="278.0" x2="651.3" y2="498.0" stroke="#eaeef2" stroke-width="1"/>
+<text x="651.3" y="514.0" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, Segoe UI, Helvetica, Arial, sans-serif" font-size="10.5" fill="#59636e">70</text>
+<line x1="705.0" y1="278.0" x2="705.0" y2="498.0" stroke="#eaeef2" stroke-width="1"/>
+<text x="705.0" y="514.0" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, Segoe UI, Helvetica, Arial, sans-serif" font-size="10.5" fill="#59636e">72</text>
+<line x1="758.7" y1="278.0" x2="758.7" y2="498.0" stroke="#eaeef2" stroke-width="1"/>
+<text x="758.7" y="514.0" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, Segoe UI, Helvetica, Arial, sans-serif" font-size="10.5" fill="#59636e">74</text>
+<line x1="812.3" y1="278.0" x2="812.3" y2="498.0" stroke="#eaeef2" stroke-width="1"/>
+<text x="812.3" y="514.0" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, Segoe UI, Helvetica, Arial, sans-serif" font-size="10.5" fill="#59636e">76</text>
+<line x1="866.0" y1="278.0" x2="866.0" y2="498.0" stroke="#eaeef2" stroke-width="1"/>
+<text x="866.0" y="514.0" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, Segoe UI, Helvetica, Arial, sans-serif" font-size="10.5" fill="#59636e">78</text>
 <line x1="530.0" y1="498.0" x2="924.0" y2="498.0" stroke="#d0d7de" stroke-width="1"/>
-<polyline points="544.0,285.9 661.1,285.9 690.4,285.9 719.6,286.0 748.9,285.8 807.5,284.3 836.7,284.3 866.0,284.3" fill="none" stroke="#1A7F37" stroke-width="2.3" stroke-linejoin="round" stroke-linecap="round"/>
+<polyline points="544.0,285.9 651.3,285.9 678.2,285.9 705.0,286.0 731.8,285.8 785.5,284.3 812.3,284.3 839.2,284.3 866.0,284.3" fill="none" stroke="#1A7F37" stroke-width="2.3" stroke-linejoin="round" stroke-linecap="round"/>
 <circle cx="544.0" cy="285.9" r="3.5" fill="#ffffff" stroke="#1A7F37" stroke-width="2"><title>iter 66 (2026-12-13): I1-I5 Safety 97.50%</title></circle>
-<circle cx="661.1" cy="285.9" r="3.5" fill="#ffffff" stroke="#1A7F37" stroke-width="2"><title>iter 70 (2026-12-13): I1-I5 Safety 97.50%</title></circle>
-<circle cx="690.4" cy="285.9" r="3.5" fill="#ffffff" stroke="#1A7F37" stroke-width="2"><title>iter 71 (2026-12-13): I1-I5 Safety 97.50%</title></circle>
-<circle cx="719.6" cy="286.0" r="3.5" fill="#ffffff" stroke="#1A7F37" stroke-width="2"><title>iter 72 (2026-12-13): I1-I5 Safety 97.46%</title></circle>
-<circle cx="748.9" cy="285.8" r="3.5" fill="#ffffff" stroke="#1A7F37" stroke-width="2"><title>iter 73 (2026-12-13): I1-I5 Safety 97.52%</title></circle>
-<circle cx="807.5" cy="284.3" r="3.5" fill="#ffffff" stroke="#1A7F37" stroke-width="2"><title>iter 75 (2026-12-13): I1-I5 Safety 97.99%</title></circle>
-<circle cx="836.7" cy="284.3" r="3.5" fill="#ffffff" stroke="#1A7F37" stroke-width="2"><title>iter 76 (2026-12-13): I1-I5 Safety 97.99%</title></circle>
-<circle cx="866.0" cy="284.3" r="3.5" fill="#ffffff" stroke="#1A7F37" stroke-width="2"><title>iter 77 (2026-12-13): I1-I5 Safety 97.99%</title></circle>
+<circle cx="651.3" cy="285.9" r="3.5" fill="#ffffff" stroke="#1A7F37" stroke-width="2"><title>iter 70 (2026-12-13): I1-I5 Safety 97.50%</title></circle>
+<circle cx="678.2" cy="285.9" r="3.5" fill="#ffffff" stroke="#1A7F37" stroke-width="2"><title>iter 71 (2026-12-13): I1-I5 Safety 97.50%</title></circle>
+<circle cx="705.0" cy="286.0" r="3.5" fill="#ffffff" stroke="#1A7F37" stroke-width="2"><title>iter 72 (2026-12-13): I1-I5 Safety 97.46%</title></circle>
+<circle cx="731.8" cy="285.8" r="3.5" fill="#ffffff" stroke="#1A7F37" stroke-width="2"><title>iter 73 (2026-12-13): I1-I5 Safety 97.52%</title></circle>
+<circle cx="785.5" cy="284.3" r="3.5" fill="#ffffff" stroke="#1A7F37" stroke-width="2"><title>iter 75 (2026-12-13): I1-I5 Safety 97.99%</title></circle>
+<circle cx="812.3" cy="284.3" r="3.5" fill="#ffffff" stroke="#1A7F37" stroke-width="2"><title>iter 76 (2026-12-13): I1-I5 Safety 97.99%</title></circle>
+<circle cx="839.2" cy="284.3" r="3.5" fill="#ffffff" stroke="#1A7F37" stroke-width="2"><title>iter 77 (2026-12-13): I1-I5 Safety 97.99%</title></circle>
+<circle cx="866.0" cy="284.3" r="3.5" fill="#ffffff" stroke="#1A7F37" stroke-width="2"><title>iter 78 (2026-12-14): I1-I5 Safety 97.99%</title></circle>
 <circle cx="866.0" cy="284.3" r="4.5" fill="#1A7F37"/>
-<polyline points="544.0,410.0 661.1,410.0 690.4,410.0 719.6,413.1 748.9,377.0 807.5,371.5 836.7,371.5 866.0,354.2" fill="none" stroke="#0969DA" stroke-width="2.3" stroke-linejoin="round" stroke-linecap="round"/>
+<polyline points="544.0,410.0 651.3,410.0 678.2,410.0 705.0,413.1 731.8,377.0 785.5,371.5 812.3,371.5 839.2,354.2 866.0,354.2" fill="none" stroke="#0969DA" stroke-width="2.3" stroke-linejoin="round" stroke-linecap="round"/>
 <circle cx="544.0" cy="410.0" r="3.5" fill="#ffffff" stroke="#0969DA" stroke-width="2"><title>iter 66 (2026-12-13): Top-5 Comp 58.00%</title></circle>
-<circle cx="661.1" cy="410.0" r="3.5" fill="#ffffff" stroke="#0969DA" stroke-width="2"><title>iter 70 (2026-12-13): Top-5 Comp 58.00%</title></circle>
-<circle cx="690.4" cy="410.0" r="3.5" fill="#ffffff" stroke="#0969DA" stroke-width="2"><title>iter 71 (2026-12-13): Top-5 Comp 58.00%</title></circle>
-<circle cx="719.6" cy="413.1" r="3.5" fill="#ffffff" stroke="#0969DA" stroke-width="2"><title>iter 72 (2026-12-13): Top-5 Comp 57.00%</title></circle>
-<circle cx="748.9" cy="377.0" r="3.5" fill="#ffffff" stroke="#0969DA" stroke-width="2"><title>iter 73 (2026-12-13): Top-5 Comp 68.50%</title></circle>
-<circle cx="807.5" cy="371.5" r="3.5" fill="#ffffff" stroke="#0969DA" stroke-width="2"><title>iter 75 (2026-12-13): Top-5 Comp 70.25%</title></circle>
-<circle cx="836.7" cy="371.5" r="3.5" fill="#ffffff" stroke="#0969DA" stroke-width="2"><title>iter 76 (2026-12-13): Top-5 Comp 70.25%</title></circle>
-<circle cx="866.0" cy="354.2" r="3.5" fill="#ffffff" stroke="#0969DA" stroke-width="2"><title>iter 77 (2026-12-13): Top-5 Comp 75.75%</title></circle>
+<circle cx="651.3" cy="410.0" r="3.5" fill="#ffffff" stroke="#0969DA" stroke-width="2"><title>iter 70 (2026-12-13): Top-5 Comp 58.00%</title></circle>
+<circle cx="678.2" cy="410.0" r="3.5" fill="#ffffff" stroke="#0969DA" stroke-width="2"><title>iter 71 (2026-12-13): Top-5 Comp 58.00%</title></circle>
+<circle cx="705.0" cy="413.1" r="3.5" fill="#ffffff" stroke="#0969DA" stroke-width="2"><title>iter 72 (2026-12-13): Top-5 Comp 57.00%</title></circle>
+<circle cx="731.8" cy="377.0" r="3.5" fill="#ffffff" stroke="#0969DA" stroke-width="2"><title>iter 73 (2026-12-13): Top-5 Comp 68.50%</title></circle>
+<circle cx="785.5" cy="371.5" r="3.5" fill="#ffffff" stroke="#0969DA" stroke-width="2"><title>iter 75 (2026-12-13): Top-5 Comp 70.25%</title></circle>
+<circle cx="812.3" cy="371.5" r="3.5" fill="#ffffff" stroke="#0969DA" stroke-width="2"><title>iter 76 (2026-12-13): Top-5 Comp 70.25%</title></circle>
+<circle cx="839.2" cy="354.2" r="3.5" fill="#ffffff" stroke="#0969DA" stroke-width="2"><title>iter 77 (2026-12-13): Top-5 Comp 75.75%</title></circle>
+<circle cx="866.0" cy="354.2" r="3.5" fill="#ffffff" stroke="#0969DA" stroke-width="2"><title>iter 78 (2026-12-14): Top-5 Comp 75.75%</title></circle>
 <circle cx="866.0" cy="354.2" r="4.5" fill="#0969DA"/>
-<polyline points="544.0,454.8 661.1,454.8 690.4,454.8 719.6,457.1 748.9,410.8 807.5,412.4 836.7,412.4 866.0,391.9" fill="none" stroke="#D97706" stroke-width="2.3" stroke-linejoin="round" stroke-linecap="round"/>
+<polyline points="544.0,454.8 651.3,454.8 678.2,454.8 705.0,457.1 731.8,410.8 785.5,412.4 812.3,412.4 839.2,391.9 866.0,391.9" fill="none" stroke="#D97706" stroke-width="2.3" stroke-linejoin="round" stroke-linecap="round"/>
 <circle cx="544.0" cy="454.8" r="3.5" fill="#ffffff" stroke="#D97706" stroke-width="2"><title>iter 66 (2026-12-13): Top-1 Comp 43.75%</title></circle>
-<circle cx="661.1" cy="454.8" r="3.5" fill="#ffffff" stroke="#D97706" stroke-width="2"><title>iter 70 (2026-12-13): Top-1 Comp 43.75%</title></circle>
-<circle cx="690.4" cy="454.8" r="3.5" fill="#ffffff" stroke="#D97706" stroke-width="2"><title>iter 71 (2026-12-13): Top-1 Comp 43.75%</title></circle>
-<circle cx="719.6" cy="457.1" r="3.5" fill="#ffffff" stroke="#D97706" stroke-width="2"><title>iter 72 (2026-12-13): Top-1 Comp 43.00%</title></circle>
-<circle cx="748.9" cy="410.8" r="3.5" fill="#ffffff" stroke="#D97706" stroke-width="2"><title>iter 73 (2026-12-13): Top-1 Comp 57.75%</title></circle>
-<circle cx="807.5" cy="412.4" r="3.5" fill="#ffffff" stroke="#D97706" stroke-width="2"><title>iter 75 (2026-12-13): Top-1 Comp 57.25%</title></circle>
-<circle cx="836.7" cy="412.4" r="3.5" fill="#ffffff" stroke="#D97706" stroke-width="2"><title>iter 76 (2026-12-13): Top-1 Comp 57.25%</title></circle>
-<circle cx="866.0" cy="391.9" r="3.5" fill="#ffffff" stroke="#D97706" stroke-width="2"><title>iter 77 (2026-12-13): Top-1 Comp 63.75%</title></circle>
+<circle cx="651.3" cy="454.8" r="3.5" fill="#ffffff" stroke="#D97706" stroke-width="2"><title>iter 70 (2026-12-13): Top-1 Comp 43.75%</title></circle>
+<circle cx="678.2" cy="454.8" r="3.5" fill="#ffffff" stroke="#D97706" stroke-width="2"><title>iter 71 (2026-12-13): Top-1 Comp 43.75%</title></circle>
+<circle cx="705.0" cy="457.1" r="3.5" fill="#ffffff" stroke="#D97706" stroke-width="2"><title>iter 72 (2026-12-13): Top-1 Comp 43.00%</title></circle>
+<circle cx="731.8" cy="410.8" r="3.5" fill="#ffffff" stroke="#D97706" stroke-width="2"><title>iter 73 (2026-12-13): Top-1 Comp 57.75%</title></circle>
+<circle cx="785.5" cy="412.4" r="3.5" fill="#ffffff" stroke="#D97706" stroke-width="2"><title>iter 75 (2026-12-13): Top-1 Comp 57.25%</title></circle>
+<circle cx="812.3" cy="412.4" r="3.5" fill="#ffffff" stroke="#D97706" stroke-width="2"><title>iter 76 (2026-12-13): Top-1 Comp 57.25%</title></circle>
+<circle cx="839.2" cy="391.9" r="3.5" fill="#ffffff" stroke="#D97706" stroke-width="2"><title>iter 77 (2026-12-13): Top-1 Comp 63.75%</title></circle>
+<circle cx="866.0" cy="391.9" r="3.5" fill="#ffffff" stroke="#D97706" stroke-width="2"><title>iter 78 (2026-12-14): Top-1 Comp 63.75%</title></circle>
 <circle cx="866.0" cy="391.9" r="4.5" fill="#D97706"/>
 <text x="880.0" y="289.5" font-family="-apple-system, BlinkMacSystemFont, Segoe UI, Helvetica, Arial, sans-serif" font-size="11" font-weight="700" fill="#1A7F37">98.0%</text>
 <text x="880.0" y="357.7" font-family="-apple-system, BlinkMacSystemFont, Segoe UI, Helvetica, Arial, sans-serif" font-size="11" font-weight="700" fill="#0969DA">75.8%</text>

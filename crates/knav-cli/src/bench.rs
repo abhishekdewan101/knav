@@ -372,6 +372,10 @@ pub struct CompletionStats {
     pub zero_prefix_member_queries: usize,
     #[serde(default)]
     pub zero_prefix_member_pct: f64,
+    /// Bounded sample of `expr.|` misses with the 1-based rank the expected member got
+    /// (`0` = absent), so a dot-menu ranking change is attributable (#511).
+    #[serde(default)]
+    pub sample_zero_prefix_misses: Vec<String>,
 }
 
 /// Rank attribution for completion queries.
@@ -2307,6 +2311,7 @@ pub fn run_benchmark(
     let mut comp_recip_rank = 0.0f64;
     let mut zero_prefix_member = 0usize;
     let mut zero_prefix_member_queries = 0usize;
+    let mut sample_zero_prefix_misses: Vec<String> = Vec::new();
     let mut sample_misses = Vec::new();
     let mut ranks = CompletionRankStats::default();
     let mut completion_anchor_ranks = vec![0u8; completion_points.len()];
@@ -2406,6 +2411,15 @@ pub fn run_benchmark(
                 zero_prefix_member_queries += 1;
                 if res.items.first().is_some_and(|c| c.label == q.name) {
                     zero_prefix_member += 1;
+                } else if sample_zero_prefix_misses.len() < 15 {
+                    let rank = res
+                        .items
+                        .iter()
+                        .position(|c| c.label == q.name)
+                        .map(|p| p + 1)
+                        .unwrap_or(0);
+                    sample_zero_prefix_misses
+                        .push(format!("{:?}:{} (prefix=., rank={rank})", q.kind, q.name));
                 }
             }
         }
@@ -2432,6 +2446,7 @@ pub fn run_benchmark(
         zero_prefix_member,
         zero_prefix_member_queries,
         zero_prefix_member_pct: pct(zero_prefix_member, zero_prefix_member_queries),
+        sample_zero_prefix_misses,
     };
 
     // ---- correctness invariants ----
@@ -4918,6 +4933,12 @@ fn format_gap_table(
         report.completion.zero_prefix_member_queries,
         report.completion.zero_prefix_member_pct
     ));
+    if !report.completion.sample_zero_prefix_misses.is_empty() {
+        out.push_str(&format!(
+            "               zero-prefix misses: {}\n",
+            report.completion.sample_zero_prefix_misses.join(", ")
+        ));
+    }
     if !report.completion.sample_rank_misses.is_empty() {
         out.push_str(&format!(
             "               rank misses: {}\n",
@@ -6480,6 +6501,7 @@ mod tests {
                 zero_prefix_member: 0,
                 zero_prefix_member_queries: 0,
                 zero_prefix_member_pct: 0.0,
+                sample_zero_prefix_misses: Vec::new(),
             },
             definition: LatencySummary::default(),
             references: LatencySummary::default(),

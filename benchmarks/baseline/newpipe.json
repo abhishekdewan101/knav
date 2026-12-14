@@ -8,13 +8,13 @@
     "decls": 10162,
     "binary_classes": 25570,
     "android_resources": 59060,
-    "cold_index_ms": 1618.98,
-    "warm_index_ms": 193.61,
-    "rss_mb": 352.22,
-    "cold_peak_rss_mb": 290.73,
-    "warm_rss_mb": 352.22,
-    "post_churn_rss_mb": 378.31,
-    "rss_delta_mb": 26.09,
+    "cold_index_ms": 1613.33,
+    "warm_index_ms": 187.86,
+    "rss_mb": 331.27,
+    "cold_peak_rss_mb": 289.91,
+    "warm_rss_mb": 331.27,
+    "post_churn_rss_mb": 360.66,
+    "rss_delta_mb": 29.39,
     "resolution": {
       "total_occurrences": 118723,
       "resolved_total": 101007,
@@ -286,7 +286,7 @@
     },
     "artifact_resolution": {
       "declared": 97,
-      "resolved": 17,
+      "resolved": 12,
       "unresolved": [
         "com.android.tools:desugar_jdk_libs_nio:2.1.5",
         "com.github.TeamNewPipe:nanojson:e9d656ddb49a412a5a0a5d5ef20ca7ef09549996",
@@ -369,12 +369,24 @@
         "androidx.test.espresso:espresso-core:3.7.0",
         "org.jetbrains.compose.ui:ui-tooling:1.12.2"
       ],
+      "version_substituted": [
+        "androidx.appcompat:appcompat:1.8.0 -> 1.7.1",
+        "org.jsoup:jsoup:1.24.1 -> 1.18.3",
+        "org.jetbrains.compose.runtime:runtime:1.12.2 -> 1.12.0",
+        "org.jetbrains.compose.foundation:foundation:1.12.2 -> 1.12.0",
+        "org.jetbrains.compose.ui:ui:1.12.2 -> 1.12.0"
+      ],
+      "platforms_declared": 0,
+      "platforms_resolved": 0,
+      "platforms_unresolved": [],
+      "malformed": [],
+      "skipped_transitive": [],
       "roots": [
         {
           "name": "gradle_modules",
           "path": "/Users/adewan/.gradle/caches/modules-2/files-2.1",
           "declared": 97,
-          "resolved": 17,
+          "resolved": 12,
           "unresolved": [
             "com.android.tools:desugar_jdk_libs_nio:2.1.5",
             "com.github.TeamNewPipe:nanojson:e9d656ddb49a412a5a0a5d5ef20ca7ef09549996",
@@ -456,6 +468,13 @@
             "androidx.compose.ui:ui-test-junit4-android:1.13.0",
             "androidx.test.espresso:espresso-core:3.7.0",
             "org.jetbrains.compose.ui:ui-tooling:1.12.2"
+          ],
+          "version_substituted": [
+            "androidx.appcompat:appcompat:1.8.0 -> 1.7.1",
+            "org.jsoup:jsoup:1.24.1 -> 1.18.3",
+            "org.jetbrains.compose.runtime:runtime:1.12.2 -> 1.12.0",
+            "org.jetbrains.compose.foundation:foundation:1.12.2 -> 1.12.0",
+            "org.jetbrains.compose.ui:ui:1.12.2 -> 1.12.0"
           ]
         }
       ],
@@ -481,18 +500,18 @@
     "completion": {
       "queries": 400,
       "top1_hits": 201,
-      "top5_hits": 255,
-      "any_hits": 267,
+      "top5_hits": 257,
+      "any_hits": 269,
       "top1_pct": 50.25,
-      "top5_pct": 63.75,
-      "any_pct": 66.75,
-      "mrr": 0.558,
+      "top5_pct": 64.25,
+      "any_pct": 67.25,
+      "mrr": 0.562,
       "latency": {
         "count": 400,
-        "p50_ms": 0.381,
-        "p95_ms": 0.9,
-        "p99_ms": 5.098,
-        "max_ms": 5.81
+        "p50_ms": 0.383,
+        "p95_ms": 0.883,
+        "p99_ms": 5.11,
+        "max_ms": 5.75
       },
       "sample_misses": [
         "MemberAccess:text (prefix=te)",
@@ -513,16 +532,15 @@
       ],
       "rank_histogram": [
         201,
-        25,
-        17,
-        9,
-        3
+        28,
+        18,
+        8,
+        2
       ],
       "sample_rank_misses": [
         "MemberCall:retrieveMediaFormatFromContentDispositionHeader (prefix=ret, rank=3)",
         "MemberAccess:drawerHeaderNewpipeTitle (prefix=dra, rank=2)",
         "MemberAccess:use_external_video_player_key (prefix=use, rank=2)",
-        "SimpleRef:DownloadDialogBinding (prefix=Dow, rank=5)",
         "MemberCall:getText (prefix=get, rank=4)",
         "SimpleRef:Log (prefix=L, rank=3)",
         "SimpleRef:outdatedThreshold (prefix=out, rank=2)",
@@ -533,7 +551,8 @@
         "MemberAccess:STATE_COMPLETED (prefix=STA, rank=3)",
         "SimpleRef:ACTION_REPEAT (prefix=ACT, rank=4)",
         "MemberCall:getStreamUrl (prefix=get, rank=4)",
-        "SimpleRef:playQueueManager (prefix=pla, rank=3)"
+        "SimpleRef:playQueueManager (prefix=pla, rank=3)",
+        "SimpleRef:currentMetadata (prefix=cur, rank=3)"
       ],
       "zero_prefix_member": 20,
       "zero_prefix_member_queries": 126,
@@ -541,87 +560,87 @@
     },
     "definition": {
       "count": 250,
-      "p50_ms": 0.059,
+      "p50_ms": 0.061,
       "p95_ms": 1.218,
-      "p99_ms": 4.746,
-      "max_ms": 10.33
+      "p99_ms": 4.701,
+      "max_ms": 10.302
     },
     "references": {
       "count": 200,
-      "p50_ms": 0.263,
-      "p95_ms": 6.653,
-      "p99_ms": 14.74,
-      "max_ms": 23.329
+      "p50_ms": 0.265,
+      "p95_ms": 6.7,
+      "p99_ms": 14.904,
+      "max_ms": 23.11
     },
     "hover": {
       "count": 250,
-      "p50_ms": 0.029,
-      "p95_ms": 0.258,
-      "p99_ms": 0.83,
-      "max_ms": 7.573
+      "p50_ms": 0.03,
+      "p95_ms": 0.254,
+      "p99_ms": 0.825,
+      "max_ms": 7.56
     },
     "workspace_symbol": {
       "count": 250,
-      "p50_ms": 0.421,
-      "p95_ms": 0.663,
-      "p99_ms": 0.827,
-      "max_ms": 1.079
+      "p50_ms": 0.413,
+      "p95_ms": 0.682,
+      "p99_ms": 0.857,
+      "max_ms": 1.108
     },
     "document_symbol": {
       "count": 100,
-      "p50_ms": 0.016,
-      "p95_ms": 0.097,
-      "p99_ms": 0.158,
+      "p50_ms": 0.017,
+      "p95_ms": 0.099,
+      "p99_ms": 0.162,
       "max_ms": 0.172
     },
     "incremental_edit": {
       "count": 12,
-      "p50_ms": 0.674,
-      "p95_ms": 2.788,
-      "p99_ms": 3.148,
-      "max_ms": 3.148
+      "p50_ms": 0.661,
+      "p95_ms": 2.656,
+      "p99_ms": 3.163,
+      "max_ms": 3.163
     },
     "incremental_decl_edit": {
       "count": 13,
-      "p50_ms": 0.799,
-      "p95_ms": 4.048,
-      "p99_ms": 45.8,
-      "max_ms": 45.8
+      "p50_ms": 0.781,
+      "p95_ms": 4.133,
+      "p99_ms": 44.67,
+      "max_ms": 44.67
     },
     "semantic_tokens": {
       "count": 145,
-      "p50_ms": 1.814,
-      "p95_ms": 163.018,
-      "p99_ms": 1699.474,
-      "max_ms": 1738.515
+      "p50_ms": 1.831,
+      "p95_ms": 163.633,
+      "p99_ms": 1687.588,
+      "max_ms": 1746.25
     },
     "inlay_hint": {
       "count": 145,
-      "p50_ms": 0.892,
-      "p95_ms": 86.223,
-      "p99_ms": 884.139,
-      "max_ms": 1124.758
+      "p50_ms": 0.89,
+      "p95_ms": 87.733,
+      "p99_ms": 883.406,
+      "max_ms": 1118.307
     },
     "code_action": {
       "count": 40,
-      "p50_ms": 1.313,
-      "p95_ms": 2.274,
-      "p99_ms": 6.142,
-      "max_ms": 6.142
+      "p50_ms": 1.328,
+      "p95_ms": 2.243,
+      "p99_ms": 6.329,
+      "max_ms": 6.329
     },
     "signature_help": {
       "count": 200,
-      "p50_ms": 0.043,
-      "p95_ms": 0.166,
-      "p99_ms": 0.194,
-      "max_ms": 0.244
+      "p50_ms": 0.041,
+      "p95_ms": 0.163,
+      "p99_ms": 0.184,
+      "max_ms": 0.23
     },
     "rename": {
       "count": 200,
       "p50_ms": 0.555,
-      "p95_ms": 14.069,
-      "p99_ms": 59.334,
-      "max_ms": 103.007
+      "p95_ms": 13.441,
+      "p99_ms": 58.986,
+      "max_ms": 103.223
     },
     "invariants": {
       "invariants": [
@@ -4410,7 +4429,7 @@
       1,
       0,
       1,
-      1,
+      2,
       18,
       1,
       0,
@@ -4498,7 +4517,7 @@
       0,
       0,
       0,
-      1,
+      3,
       1,
       1,
       0,
@@ -4568,18 +4587,18 @@
       1,
       1,
       0,
-      0,
+      1,
       21,
       1,
       1,
-      4,
       1,
       1,
       1,
-      0,
       1,
       0,
       1,
+      0,
+      2,
       0,
       1,
       2,
@@ -4636,10 +4655,10 @@
       2,
       6,
       0,
-      0,
+      1,
       3,
       1,
-      5,
+      1,
       1,
       1,
       0,
@@ -4683,7 +4702,7 @@
       1,
       1,
       6,
-      2,
+      1,
       2,
       1,
       7,
@@ -4718,7 +4737,7 @@
       1,
       2,
       1,
-      1,
+      2,
       1,
       2,
       1,
@@ -4757,7 +4776,7 @@
       1,
       0,
       1,
-      1,
+      2,
       1,
       3,
       1,

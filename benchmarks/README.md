@@ -144,6 +144,13 @@ baselines; `scripts/bench-corpus.sh` checks the whole corpus.
 - Latency numbers are machine-specific. The blocking ratchet compares accuracy and
   correctness only; performance regressions are enforced by the absolute gate files and by
   `--perf-ratchet` (enabled in `scripts/run-regression.sh`), which also guards `--update`.
+- `scripts/warm-corpus-deps.py` fills a cache without running Gradle: it asks
+  `knav stats --json` which declared/transitive coordinates are missing and downloads their
+  POMs, `.module` metadata and artifacts from Google Maven / Maven Central into
+  `.bench/maven-cache` (Gradle's `modules-2/files-2.1` layout, SHA-1 directories). Point
+  `GRADLE_USER_HOME` at that directory when benchmarking:
+  `GRADLE_USER_HOME=.bench/maven-cache ./scripts/bench-corpus.sh coil`. Nothing in the
+  project's build scripts is executed, so this is safe for untrusted corpus checkouts.
 - Ground-truth cases may use a byte `anchor` (text + occurrence + offset) instead of
   line/column, so unrelated upstream edits do not silently move an assertion.
 
