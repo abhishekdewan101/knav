@@ -10832,6 +10832,17 @@ mod scope_regression_tests {
     }
 
     #[test]
+    fn named_arg_completes_a_constructor_inside_a_trailing_lambda() {
+        let labels = complete_labels(
+            "package p\n\nclass NiaAppState(val navigationState: Int, val coroutineScope: String)\nfun remember(block: () -> NiaAppState): NiaAppState = block()\n\nfun f() {\n    remember {\n        NiaAppState(navigationState = 1, cor|)\n    }\n}\n",
+        );
+        assert!(
+            labels.iter().any(|l| l == "coroutineScope ="),
+            "constructor named arg missing: {labels:?}"
+        );
+    }
+
+    #[test]
     fn when_branch_smart_cast_completes_the_narrowed_member() {
         let labels = complete_labels(
             "package p\n\nsealed class Shape\nclass Circle : Shape() { fun radius() {} }\n\nfun f(s: Shape) {\n    when (s) {\n        is Circle -> s.r|\n    }\n}\n",
