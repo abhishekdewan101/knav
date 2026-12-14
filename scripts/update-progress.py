@@ -19,6 +19,11 @@ Usage:
   python3 scripts/update-progress.py --append --nia 88.10 --synth 100.0 \
       --note "wave 5: ..."
   python3 scripts/update-progress.py --check   # non-zero if files are stale
+
+``--append`` defaults ``--nia`` / ``--synth`` to the recorded baselines. An
+explicit value more than ``TOL_SCORE`` (0.25) away from its baseline is rejected
+rather than published, and ``--check`` fails when the newest progress entry's
+headline values disagree with the baselines beyond the same tolerance.
 """
 
 from __future__ import annotations
@@ -38,6 +43,13 @@ README = os.path.join(ROOT, "README.md")
 SVG = os.path.join(ROOT, "docs", "assets", "knav-progress.svg")
 BASELINES_DIR = os.path.join(ROOT, "benchmarks", "baseline")
 TARGETS = os.path.join(ROOT, "benchmarks", "targets.json")
+CORPUS_LOCK = os.path.join(ROOT, "benchmarks", "corpus.lock.json")
+
+# Same score tolerance the benchmark ratchet uses (benchmarks/README.md): a
+# recorded number may differ from its baseline snapshot by this much and still
+# be treated as the same measurement. Anything beyond it is unsupported by the
+# baselines and must not be published.
+TOL_SCORE = 0.25
 
 START = "<!-- progress:start -->"
 END = "<!-- progress:end -->"
@@ -114,6 +126,27 @@ def load_baselines(baselines_dir):
     return baselines
 
 
+def load_corpus_lock(lock_path):
+    """Return the pinned corpus repository names from benchmarks/corpus.lock.json."""
+    if not lock_path or not os.path.isfile(lock_path):
+        return []
+    with open(lock_path, encoding="utf-8") as fh:
+        data = json.load(fh)
+    repos = data.get("repos")
+    if not isinstance(repos, dict):
+        return []
+    return sorted(repos)
+
+
+def baseline_score(baselines, name):
+    """The recorded KNAV Score for one baseline, or None when it is absent."""
+    report = (baselines or {}).get(name) or {}
+    value = report.get("resolution", {}).get("score", {}).get("knav_score")
+    if value is None:
+        return None
+    return round(float(value), 2)
+
+
 def load_targets(targets_path):
     if not targets_path or not os.path.isfile(targets_path):
         return {}
@@ -122,10 +155,11 @@ def load_targets(targets_path):
     return data.get("repos", {})
 
 
-def compute_snapshot(baselines):
+def compute_snapshot(baselines, corpus_repos=None):
     """Extract multi-pillar KPI snapshot and details from baseline JSON reports."""
     if not baselines:
-        return {}, {}
+        extra = {"corpus_count": len(corpus_repos)} if corpus_repos else {}
+        return {}, extra
 
     snap = {}
     extra = {}
@@ -166,9 +200,17 @@ def compute_snapshot(baselines):
         if "p95_ms" in nia.get("incremental_edit", {}):
             extra["inc_edit_p95_ms"] = round(float(nia["incremental_edit"]["p95_ms"]), 2)
 
+    synth = baselines.get("synth250")
+    if synth:
+        synth_score = synth.get("resolution", {}).get("score", {})
+        if "knav_score" in synth_score:
+            snap["synth250"] = round(float(synth_score["knav_score"]), 2)
+
     real_repos = [r for k, r in baselines.items() if k != "synth250"]
     if real_repos:
-        extra["corpus_count"] = len(real_repos)
+        # The pinned corpus lock is the source of truth for how many real apps
+        # the dashboard claims; never invent a count when a baseline is absent.
+        extra["corpus_count"] = len(corpus_repos) if corpus_repos else len(real_repos)
         knav_vals = [
             float(r["resolution"]["score"]["knav_score"])
             for r in real_repos
@@ -209,10 +251,25 @@ def compute_snapshot(baselines):
     return snap, extra
 
 
+def _reject_unsupported(label, value, baseline_name, expected):
+    raise SystemExit(
+        "refusing to append %s %.2f: benchmarks/baseline/%s.json records %.2f "
+        "(tolerance %.2f). Re-record the baseline or pass a measured value within tolerance."
+        % (label, value, baseline_name, expected, TOL_SCORE)
+    )
+
+
 def append_entry(path, args, baselines):
     entries = load_entries(path) if os.path.exists(path) else []
     last = entries[-1] if entries else None
-    nia = args.nia
+
+    baseline_nia = baseline_score(baselines, "nowinandroid")
+    nia = args.nia if args.nia is not None else baseline_nia
+    if nia is None:
+        raise SystemExit("--append needs --nia (benchmarks/baseline/nowinandroid.json is missing)")
+    if baseline_nia is not None and abs(nia - baseline_nia) > TOL_SCORE:
+        _reject_unsupported("NIA", nia, "nowinandroid", baseline_nia)
+
     if last is not None and nia < last["nia"] and not args.allow_down:
         raise SystemExit(
             "refusing to append NIA %.2f below the last recorded %.2f "
@@ -224,8 +281,14 @@ def append_entry(path, args, baselines):
         "date": args.date or _dt.date.today().isoformat(),
         "nia": round(nia, 2),
     }
-    if args.synth is not None:
-        entry["synth250"] = round(args.synth, 2)
+
+    baseline_synth = baseline_score(baselines, "synth250")
+    synth = args.synth if args.synth is not None else baseline_synth
+    if synth is not None:
+        if baseline_synth is not None and abs(synth - baseline_synth) > TOL_SCORE:
+            _reject_unsupported("Synth250", synth, "synth250", baseline_synth)
+        entry["synth250"] = round(synth, 2)
+
     snap, _ = compute_snapshot(baselines)
     for k in SNAPSHOT_KEYS:
         if k in snap:
@@ -236,6 +299,34 @@ def append_entry(path, args, baselines):
         fh.write(json.dumps(entry, ensure_ascii=False) + "\n")
     print("appended: %s" % json.dumps(entry, ensure_ascii=False))
     return load_entries(path)
+
+
+def head_disagreements(entries, baselines, tol=TOL_SCORE):
+    """Headline values in the newest progress entry that the baselines do not support.
+
+    Only the user-supplied headline fields (``nia`` / ``synth250``) are checked;
+    the remaining snapshot fields are baseline-derived at append time and are
+    rendered from the baselines directly, so a re-anchored baseline cannot make
+    the dashboard publish a stale entry value.
+    """
+    if not entries:
+        return []
+    head = entries[-1]
+    problems = []
+    for key, baseline_name, label in (
+        ("nia", "nowinandroid", "NIA"),
+        ("synth250", "synth250", "Synth250"),
+    ):
+        expected = baseline_score(baselines, baseline_name)
+        if expected is None or head.get(key) is None:
+            continue
+        got = float(head[key])
+        if abs(got - expected) > tol:
+            problems.append(
+                "%s %.2f vs %.2f in benchmarks/baseline/%s.json (tolerance %.2f)"
+                % (label, got, expected, baseline_name, tol)
+            )
+    return problems
 
 
 # ---------------------------------------------------------------------------- svg
@@ -249,11 +340,13 @@ def _esc(text):
 
 
 def _pick_metric(entries, snap, key, default=None):
+    # Baselines are the single source of truth: a stale progress entry must
+    # never override the recorded snapshot.
+    if key in snap:
+        return float(snap[key])
     for e in reversed(entries):
         if key in e and e[key] is not None:
             return float(e[key])
-    if key in snap:
-        return float(snap[key])
     return default
 
 
@@ -375,9 +468,9 @@ def _draw_series(a, pts, color, dashed=False, fill_grad=None, y_bottom=None, r=3
     a('<circle cx="%.1f" cy="%.1f" r="4.5" fill="%s"/>' % (lx, ly, color))
 
 
-def render_svg(entries, baselines=None, targets=None):
+def render_svg(entries, baselines=None, targets=None, corpus_repos=None):
     del targets  # reserved for future dynamic goal overrides
-    snap, extra = compute_snapshot(baselines or {})
+    snap, extra = compute_snapshot(baselines or {}, corpus_repos=corpus_repos)
     latest = entries[-1]
 
     nia_score = float(latest["nia"])
@@ -388,7 +481,9 @@ def render_svg(entries, baselines=None, targets=None):
     safety = _pick_metric(entries, snap, "safety_pct")
     warm_ms = _pick_metric(entries, snap, "nia_warm_ms")
     rss_mb = _pick_metric(entries, snap, "nia_rss_mb")
-    corpus_n = extra.get("corpus_count", 12)
+    corpus_n = extra.get("corpus_count")
+    if corpus_n is None:
+        corpus_n = len([k for k in (baselines or {}) if k != "synth250"])
 
     parts = []
     a = parts.append
@@ -782,8 +877,8 @@ def _progress_bar(pct):
     return "`%s%s` %.1f%%" % ("\u2588" * filled, "\u2591" * (10 - filled), pct)
 
 
-def render_readme_block(entries, baselines=None):
-    snap, extra = compute_snapshot(baselines or {})
+def render_readme_block(entries, baselines=None, corpus_repos=None):
+    snap, extra = compute_snapshot(baselines or {}, corpus_repos=corpus_repos)
     first, last = entries[0], entries[-1]
     delta = last["nia"] - first["nia"]
 
@@ -800,7 +895,11 @@ def render_readme_block(entries, baselines=None):
     safety_total = extra.get("safety_total")
     corpus_avg = _pick_metric(entries, snap, "corpus_avg")
     corpus_strict = _pick_metric(entries, snap, "corpus_strict_avg")
-    corpus_n = extra.get("corpus_count", 12)
+    corpus_n = extra.get("corpus_count")
+    if corpus_n is None:
+        corpus_n = len([k for k in (baselines or {}) if k != "synth250"])
+    synth = _pick_metric(entries, snap, "synth250")
+    synth_clause = "Synth250 holds at **%.2f**." % synth if synth is not None else "Synth250: **-**."
     warm_ms = _pick_metric(entries, snap, "nia_warm_ms")
     rss_mb = _pick_metric(entries, snap, "nia_rss_mb")
     def_p95 = extra.get("def_p95_ms")
@@ -813,7 +912,7 @@ def render_readme_block(entries, baselines=None):
         "![knav capability and progress dashboard](docs/assets/knav-progress.svg)",
         "",
         "**NowInAndroid KNAV Score: %.2f -> %.2f** (%+.2f) over %d recorded points across %d loop "
-        "iterations (start %s, latest %s). Synth250 holds at **%.2f**."
+        "iterations (start %s, latest %s). %s"
         % (
             first["nia"],
             last["nia"],
@@ -822,7 +921,7 @@ def render_readme_block(entries, baselines=None):
             last["iteration"],
             first["date"],
             last["date"],
-            last.get("synth250", 100.0),
+            synth_clause,
         ),
         "",
         "### LSP Capability Scorecard (What Works & What's Improving)",
@@ -923,7 +1022,7 @@ def render_readme_block(entries, baselines=None):
         "<details>",
         "<summary>Recorded iteration milestones</summary>",
         "",
-        "| Iteration | Date | NowInAndroid | Delta | Strict | 12-App Avg | Comp Top-1 | Note |",
+        "| Iteration | Date | NowInAndroid | Delta | Strict | %d-App Avg | Comp Top-1 | Note |" % corpus_n,
         "| ---: | --- | ---: | ---: | ---: | ---: | ---: | --- |",
     ]
     prev = None
@@ -1039,9 +1138,18 @@ def main(argv=None):
     p.add_argument("--svg", default=SVG)
     p.add_argument("--baselines-dir", default=BASELINES_DIR)
     p.add_argument("--targets", default=TARGETS)
+    p.add_argument("--corpus-lock", default=CORPUS_LOCK)
     p.add_argument("--append", action="store_true", help="append a measurement before rendering")
-    p.add_argument("--nia", type=float, help="NowInAndroid KNAV Score for --append")
-    p.add_argument("--synth", type=float, help="synth250 KNAV Score for --append")
+    p.add_argument(
+        "--nia",
+        type=float,
+        help="NowInAndroid KNAV Score for --append (default: benchmarks/baseline/nowinandroid.json)",
+    )
+    p.add_argument(
+        "--synth",
+        type=float,
+        help="synth250 KNAV Score for --append (default: benchmarks/baseline/synth250.json)",
+    )
     p.add_argument("--iteration", type=int, help="iteration number for --append (default: last + 1)")
     p.add_argument("--date", help="ISO date for --append (default: today)")
     p.add_argument("--note", default="", help="one-line note for --append")
@@ -1051,19 +1159,27 @@ def main(argv=None):
 
     baselines = load_baselines(args.baselines_dir)
     targets = load_targets(args.targets)
+    corpus_repos = load_corpus_lock(args.corpus_lock)
 
     if args.append:
-        if args.nia is None:
-            p.error("--append needs --nia")
         entries = append_entry(args.data, args, baselines)
     else:
         entries = load_entries(args.data)
 
-    svg = render_svg(entries, baselines=baselines, targets=targets)
+    if args.check:
+        problems = head_disagreements(entries, baselines)
+        if problems:
+            for problem in problems:
+                print("progress head disagrees with the baselines: %s" % problem, file=sys.stderr)
+            return 1
+
+    svg = render_svg(entries, baselines=baselines, targets=targets, corpus_repos=corpus_repos)
     with open(args.readme, encoding="utf-8") as fh:
         readme = fh.read()
 
-    new_readme = replace_block(readme, START, END, render_readme_block(entries, baselines=baselines), required=True)
+    new_readme = replace_block(
+        readme, START, END, render_readme_block(entries, baselines=baselines, corpus_repos=corpus_repos), required=True
+    )
     perf_block = render_performance_block(baselines, targets)
     if perf_block is not None:
         new_readme = replace_block(new_readme, PERF_START, PERF_END, perf_block, required=False)
