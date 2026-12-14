@@ -276,7 +276,11 @@ pub fn complete_at(
             }
         );
     collector.set_named_arg_slot(in_named_arg_slot);
-    collector.set_cursor_file(&file.summary, cursor_byte);
+    let cursor_line = source_text[..cursor_byte as usize]
+        .bytes()
+        .filter(|b| *b == b'\n')
+        .count() as u32;
+    collector.set_cursor_file(&file.summary, cursor_byte, cursor_line);
 
     match ctx {
         CursorContext::Import { typed_path } => {
@@ -414,12 +418,18 @@ struct CandidateCollector {
     named_arg_slot: bool,
     /// Identifiers already used in the file before the cursor, built once per request.
     file_names: FxHashSet<String>,
+    /// Identifiers already used earlier on the cursor's own line. A constant repeated in the
+    /// same expression (`UI_MODE_NIGHT_MASK == ...UI_MODE_NIGHT_|`) is the wrong next token.
+    line_names: FxHashSet<String>,
     /// Slots kept free while collecting members so a later extension pass still fits under
     /// the raw cap (`expr.` on a type with hundreds of members).
     reserved: usize,
     /// True for `expr.` dot menus: with an empty prefix every candidate matches equally, so
     /// the page is ranked by relevance instead of declaration order.
     is_member_context: bool,
+    /// Simple name of the type expected at the caret. A candidate named exactly like it is the
+    /// value the position asks for (`val x: TextDirection = ...` promotes `TextDirection`).
+    expected_type: Option<String>,
     items: Vec<CompletionCandidate>,
 }
 
@@ -436,8 +446,10 @@ impl CandidateCollector {
             in_scope: FxHashSet::default(),
             named_arg_slot: false,
             file_names: FxHashSet::default(),
+            line_names: FxHashSet::default(),
             reserved: 0,
             is_member_context: false,
+            expected_type: None,
             items: Vec::new(),
         }
     }
@@ -450,13 +462,29 @@ impl CandidateCollector {
         self.named_arg_slot = in_slot;
     }
 
+    fn set_expected_type(&mut self, expected: Option<&str>) {
+        self.expected_type = expected.map(str::to_string);
+    }
+
     /// Snapshot the identifiers used before the cursor exactly once per request, so ranking
     /// a candidate is an O(1) set lookup instead of a scan of the file's occurrences.
-    fn set_cursor_file(&mut self, summary: &ParsedFileSummary, cursor_byte: u32) {
+    fn set_cursor_file(
+        &mut self,
+        summary: &ParsedFileSummary,
+        cursor_byte: u32,
+        cursor_line: u32,
+    ) {
         self.file_names = summary
             .occurrences
             .iter()
             .filter(|occ| occ.span.start_byte < cursor_byte)
+            .map(|occ| occ.name.as_str().to_string())
+            .filter(|name| !name.is_empty())
+            .collect();
+        self.line_names = summary
+            .occurrences
+            .iter()
+            .filter(|occ| occ.span.start_byte < cursor_byte && occ.span.start_line == cursor_line)
             .map(|occ| occ.name.as_str().to_string())
             .filter(|name| !name.is_empty())
             .collect();
@@ -535,6 +563,15 @@ impl CandidateCollector {
                 if clean_label == full {
                     match_rank = 0;
                 }
+            } else if match_rank == 0
+                && self.query.len() <= 3
+                && clean_label.len() == self.query.len()
+            {
+                // A 1-3 character exact identifier is usually a generic API name (`run`,
+                // `to`, `exp`, `Im`), not the token the user is reaching for. Treat it as an
+                // ordinary prefix match so the longer candidate's tier/popularity decides
+                // (`runTest`, `expanded =`, `Image`).
+                match_rank = 1;
             }
             // Match quality is the primary bucket, scope tier only breaks ties inside it:
             // rank 0 (exact) < 1 (case-sensitive prefix) < 2 (case-insensitive prefix)
@@ -543,11 +580,29 @@ impl CandidateCollector {
             // can saturate onto a weaker one's value (#519). The tier is a two-digit band so
             // named-argument parameters can encode prefix coverage * 10 + declaration index
             // without losing either signal.
+            // A candidate named exactly like the type the position expects is the value the
+            // user is about to write, regardless of how many other names share the prefix.
+            if self
+                .expected_type
+                .as_deref()
+                .is_some_and(|exp| clean_label == exp)
+            {
+                match_rank = 0;
+            }
             // A named-argument parameter is only "the obvious next token" in an argument-name
             // slot. In an expression position (`callee(session)`) it must not outrank the
             // same-named local, so sink it one match bucket there.
-            if item.is_named_arg() && !self.named_arg_slot {
-                match_rank = match_rank.saturating_add(1);
+            if item.is_named_arg() {
+                if self.named_arg_slot {
+                    // In an argument-name slot the active call's unfilled parameter is the
+                    // intended next token even when a global with the exact typed name exists
+                    // (`configure(exp|)` must offer `expanded =` above `kotlin.math.exp`): a
+                    // prefix match is promoted to the exact bucket and the named-argument
+                    // tie-break below then decides.
+                    match_rank = match_rank.saturating_sub(1);
+                } else {
+                    match_rank = match_rank.saturating_add(1);
+                }
             }
             item.sort_priority = u16::from(match_rank)
                 .saturating_mul(100)
@@ -559,9 +614,11 @@ impl CandidateCollector {
         struct Ranked {
             item: CompletionCandidate,
             in_file: bool,
+            in_line: bool,
             popularity: u32,
         }
         let file_names = &self.file_names;
+        let line_names = &self.line_names;
         // For a prefixed query popularity stays a post-truncation tie-break: applying it
         // before the page cut would let ubiquitous boilerplate (`toString`) evict the member
         // the user meant. An empty-prefix member menu has no match signal at all (every
@@ -576,6 +633,7 @@ impl CandidateCollector {
                 let clean_label = item.label.trim_end_matches(" =");
                 Ranked {
                     in_file: file_names.contains(clean_label),
+                    in_line: line_names.contains(clean_label),
                     popularity: if use_popularity {
                         popularity(clean_label)
                     } else {
@@ -603,6 +661,9 @@ impl CandidateCollector {
                         // distinguishes it, because in-file usage and scope still precede it.
                         (a_tier != 0)
                             .cmp(&(b_tier != 0))
+                            .then_with(|| {
+                                constant_line_recency(a_item, b_item, &a.in_line, &b.in_line)
+                            })
                             .then_with(|| b.in_file.cmp(&a.in_file))
                             .then_with(|| a_tier.cmp(&b_tier))
                             .then_with(|| b.popularity.cmp(&a.popularity))
@@ -663,6 +724,7 @@ impl CandidateCollector {
                             .cmp(&b_item.auto_import.is_some())
                     })
                     .then_with(|| a_item.is_deprecated.cmp(&b_item.is_deprecated))
+                    .then_with(|| constant_line_recency(a_item, b_item, &a.in_line, &b.in_line))
                     .then_with(|| b.in_file.cmp(&a.in_file))
                     // A workspace-popular name beats a rarer one (`assertThat` over `assert`).
                     .then_with(|| b.popularity.cmp(&a.popularity))
@@ -2237,6 +2299,21 @@ fn extract_used_named_args(args_slice: &str) -> FxHashSet<String> {
 /// Rank how well `candidate` matches `query`:
 /// 0 = exact match, 1 = case-sensitive prefix, 2 = case-insensitive prefix,
 /// 3 = camelCase / word-boundary match, 4 = substring match (when query.len() >= 2).
+/// Among constants, a name already written earlier on the same line is the operand that is
+/// already there, not the one being typed: demote it. Other kinds keep their existing order.
+fn constant_line_recency(
+    a: &CompletionCandidate,
+    b: &CompletionCandidate,
+    a_in_line: &bool,
+    b_in_line: &bool,
+) -> std::cmp::Ordering {
+    if a.kind == CompletionKind::Constant && b.kind == CompletionKind::Constant {
+        a_in_line.cmp(b_in_line)
+    } else {
+        std::cmp::Ordering::Equal
+    }
+}
+
 fn match_score(candidate: &str, query: &str, query_lower: &str) -> Option<u8> {
     if query.is_empty() {
         return Some(0);
@@ -3784,7 +3861,7 @@ fn complete_member(
     // ordinary resolver has nothing to bind the receiver to. Recover the receiver type from
     // the visible source text (an explicit `name: Type`, or a `val name = expr` initializer).
     // Only an empty prefix is affected, so this can never displace an already-ranked candidate.
-    if recv_info.is_none() && prefix.is_empty() && chain.len() == 1 {
+    if recv_info.is_none() && chain.len() == 1 {
         if let Some(recovered) = textual_receiver_type(
             idx,
             file_id,
@@ -3846,6 +3923,77 @@ fn complete_member(
     // #523: require a real prefix first. `for_each_matching_decl` with an empty query walks every
     // name in the workspace, so an untyped receiver with nothing typed would page unrelated
     // globals per keystroke; every other global name-index search gates the same way.
+    // 5b. Implicit Kotlin stdlib extensions when the receiver type is unknown (`it.map`,
+    // `values.first()`): their receiver is a generic `T` or a universal collection/string
+    // type, so they are callable on any value and need no receiver inference. Explicitly
+    // imported or default-imported packages only: an out-of-scope extension cannot be called.
+    if !receiver_inferred
+        && !prefix_lower.is_empty()
+        && file.summary.language == SourceLanguage::Kotlin
+    {
+        let mut pkgs: FxHashSet<&str> = default_import_packages(SourceLanguage::Kotlin)
+            .iter()
+            .copied()
+            .collect();
+        let mut fqns: FxHashSet<&str> = FxHashSet::default();
+        for imp in &file.summary.imports {
+            if imp.is_wildcard {
+                pkgs.insert(imp.path.as_str());
+            } else if imp.alias.is_none() {
+                fqns.insert(imp.path.as_str());
+            }
+        }
+        let universal_receiver = |rt: &str| -> bool {
+            let base = rt.rsplit('.').next().unwrap_or(rt);
+            matches!(
+                base,
+                "T" | "R"
+                    | "A"
+                    | "B"
+                    | "C"
+                    | "Any"
+                    | "Iterable"
+                    | "Collection"
+                    | "List"
+                    | "MutableList"
+                    | "Set"
+                    | "MutableSet"
+                    | "Map"
+                    | "MutableMap"
+                    | "Sequence"
+                    | "Array"
+                    | "String"
+                    | "CharSequence"
+                    | "Comparable"
+                    | "Number"
+                    | "Boolean"
+                    | "Int"
+                    | "Long"
+                    | "Float"
+                    | "Double"
+            )
+        };
+        for (bcls, bmem) in idx.binary.lookup_facade_by_prefix(&prefix_lower, 400) {
+            let Some(rt) = bmem.receiver_type.as_deref() else {
+                continue;
+            };
+            if !universal_receiver(rt) {
+                continue;
+            }
+            let fqn = format!("{}.{}", bcls.package, bmem.name);
+            if !pkgs.contains(bcls.package.as_str()) && !fqns.contains(fqn.as_str()) {
+                continue;
+            }
+            out.push(make_binary_member_candidate(
+                bcls,
+                bmem,
+                5,
+                None,
+                is_callable_ref,
+            ));
+        }
+    }
+
     const RECEIVER_FALLBACK_CAP: usize = 60;
     if !receiver_inferred && out.items.is_empty() && prefix_lower.len() >= 2 {
         let mut hits: Vec<DeclId> = Vec::new();
@@ -4869,6 +5017,19 @@ fn collect_extensions_for_type(
             4
         };
         let prio = binary_expected_type_priority(&bmem.return_type, expected, prio);
+        // On a primitive numeric receiver (`16.d|`) an explicitly in-scope extension is more
+        // specific than the boxed arithmetic members (`div`, `dec`) that share the prefix:
+        // the primitive member surface is fixed boilerplate, the extension is what the user
+        // imported the package for. Only an exact receiver match is promoted.
+        let prio = if !prefix_lower.is_empty()
+            && rank <= 1
+            && in_scope
+            && is_primitive_numeric_type(recv_type)
+        {
+            0
+        } else {
+            prio
+        };
         out.push(make_binary_member_candidate(
             bcls,
             bmem,
@@ -4877,6 +5038,14 @@ fn collect_extensions_for_type(
             is_callable_ref,
         ));
     }
+}
+
+/// Primitive numeric receiver (`16`, `16L`, `1.5f`): its member surface is JVM boilerplate.
+fn is_primitive_numeric_type(ty: &TypeExpr) -> bool {
+    matches!(
+        ty.simple_base(),
+        "Int" | "Long" | "Short" | "Byte" | "Float" | "Double"
+    )
 }
 
 /// Type of a numeric literal receiver segment (`16`, `16L`, `16f`).
@@ -5425,6 +5594,123 @@ fn complete_named_args(
     }
 }
 
+/// True when the caret sits inside a lambda body that takes no explicit parameters, so the
+/// implicit `it` parameter is in scope.
+///
+/// This is a textual recovery for incomplete buffers: tree-sitter drops an unclosed lambda at
+/// EOF, so its `LocalBinding` never reaches the summary while the user is still typing inside
+/// it. It only answers "is there an enclosing lambda without a parameter header", which is
+/// exactly the condition under which Kotlin binds `it`.
+fn implicit_it_in_lambda(text: &str, cursor_byte: u32) -> bool {
+    let cursor = (cursor_byte as usize).min(text.len());
+    let bytes = text.as_bytes();
+    let mut depth = 0i32;
+    let mut i = cursor;
+    while i > 0 {
+        i -= 1;
+        match bytes[i] {
+            b'}' => depth += 1,
+            b'{' if depth > 0 => depth -= 1,
+            b'{' => {
+                let body = &text[i + 1..cursor];
+                if lambda_has_explicit_params(body) {
+                    return false;
+                }
+                return looks_like_lambda_header(text[..i].trim_end());
+            }
+            _ => {}
+        }
+    }
+    false
+}
+
+/// Does the text between `{` and the caret declare lambda parameters (`{ a, b -> ... }`)?
+fn lambda_has_explicit_params(body: &str) -> bool {
+    let bytes = body.as_bytes();
+    let mut depth = 0i32;
+    let mut i = 0;
+    while i < bytes.len() {
+        match bytes[i] {
+            b'(' | b'[' => depth += 1,
+            b')' | b']' => depth -= 1,
+            b'{' | b'}' | b';' if depth <= 0 => return false,
+            b'-' if depth <= 0 && bytes.get(i + 1) == Some(&b'>') => return true,
+            _ => {}
+        }
+        i += 1;
+    }
+    false
+}
+
+/// Is `pre` (the text before an opening `{`) a lambda introducer rather than a block body?
+fn looks_like_lambda_header(pre: &str) -> bool {
+    let Some(last) = pre.chars().last() else {
+        return false;
+    };
+    // Word immediately before the brace (or before the call's argument list).
+    fn tail_word(head: &str) -> &str {
+        head.rsplit(|c: char| !(c.is_alphanumeric() || c == '_'))
+            .next()
+            .unwrap_or("")
+    }
+    let is_block_keyword = |word: &str| -> bool {
+        matches!(
+            word,
+            "if" | "for"
+                | "while"
+                | "when"
+                | "catch"
+                | "else"
+                | "try"
+                | "finally"
+                | "do"
+                | "init"
+                | "constructor"
+                | "class"
+                | "object"
+                | "interface"
+                | "fun"
+        )
+    };
+    match last {
+        ')' => {
+            let bytes = pre.as_bytes();
+            let mut depth = 0i32;
+            let mut open = None;
+            for i in (0..bytes.len()).rev() {
+                match bytes[i] {
+                    b')' => depth += 1,
+                    b'(' => {
+                        depth -= 1;
+                        if depth == 0 {
+                            open = Some(i);
+                            break;
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            let Some(open) = open else {
+                return false;
+            };
+            let head = pre[..open].trim_end();
+            let word = tail_word(head);
+            if is_block_keyword(word) {
+                return false;
+            }
+            // `fun name(...)` / `class Name(...)`: the keyword is one word further left.
+            let mut words = head.split_whitespace().rev();
+            let _ = words.next();
+            !words
+                .next()
+                .is_some_and(|kw| matches!(kw, "fun" | "class" | "interface" | "object"))
+        }
+        '=' | ',' | '(' | '[' | ':' | '>' => true,
+        c if c.is_alphanumeric() || c == '_' => !is_block_keyword(tail_word(pre)),
+        _ => false,
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn complete_identifier(
     idx: &WorkspaceIndex,
@@ -5449,6 +5735,7 @@ fn complete_identifier(
         code_mask,
     );
     let expected_simple = expected_type.as_ref().map(|t| t.simple_base().to_string());
+    out.set_expected_type(expected_simple.as_deref());
     if let Some(ref exp_ty) = expected_type {
         complete_expected_type_values(
             idx,
@@ -5492,6 +5779,31 @@ fn complete_identifier(
             detail: ty_str,
             documentation: None,
             sort_priority: prio,
+            insert_text: None,
+            is_snippet: false,
+            is_deprecated: false,
+            auto_import: None,
+        });
+    }
+
+    // 1b. Implicit lambda `it` recovered textually for an incomplete buffer: the unclosed
+    // lambda at EOF has no summary scope, but Kotlin still binds `it` inside it.
+    let has_it_in_scope = file.summary.locals.iter().any(|l| {
+        l.name == "it"
+            && l.scope_span.contains_byte(cursor_byte)
+            && cursor_byte >= l.visible_from_byte
+            && local_allowed_at(l, cursor_byte)
+    });
+    if !has_it_in_scope
+        && matches_prefix("it", &prefix_lower)
+        && implicit_it_in_lambda(source_text, cursor_byte)
+    {
+        out.push(CompletionCandidate {
+            label: "it".to_string(),
+            kind: CompletionKind::Variable,
+            detail: None,
+            documentation: None,
+            sort_priority: 0,
             insert_text: None,
             is_snippet: false,
             is_deprecated: false,
@@ -5662,7 +5974,11 @@ fn complete_identifier(
             if is_decl_visible_from(idx, file_id, enclosing, did) {
                 let d = idx.decl(did);
                 if d.receiver_type.is_none() {
-                    out.push(make_workspace_decl_candidate(d, 2, None, false, idx.file(file_id).summary.language));
+                    // A declaration that lives in the file being edited is closer than an
+                    // imported one: it needs no import and is the symbol the author is
+                    // working on (`TestKeySecond` over an imported `Test`).
+                    let prio = if did.file == file_id { 1 } else { 2 };
+                    out.push(make_workspace_decl_candidate(d, prio, None, false, idx.file(file_id).summary.language));
                 }
             }
         },
@@ -8948,6 +9264,41 @@ mod ranking_tests {
     }
 
     #[test]
+    fn named_arg_prefix_outranks_a_global_with_the_exact_typed_name() {
+        use knav_index::BuildOptions;
+
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        std::fs::write(root.join("settings.gradle.kts"), "include(\":app\")\n").unwrap();
+        std::fs::create_dir_all(root.join("app/src/main/kotlin/com/app")).unwrap();
+        std::fs::write(root.join("app/build.gradle.kts"), "").unwrap();
+        let src = "package com.app\n\nfun exp(x: Double): Double = x\nfun configure(expanded: Boolean) {}\nfun call() {\n    configure(exp)\n}\n";
+        let path = root.join("app/src/main/kotlin/com/app/Demo.kt");
+        std::fs::write(&path, src).unwrap();
+        let idx = WorkspaceIndex::build(
+            root,
+            BuildOptions {
+                use_disk_cache: false,
+                index_binaries: false,
+                static_project_only: true,
+            },
+        )
+        .unwrap();
+        let fid = idx.file_id_for_path(&path).unwrap();
+        let line = 5u32;
+        let line_text = src.lines().nth(5).unwrap();
+        let col = (line_text.find("configure(").unwrap() + "configure(exp".len()) as u32;
+        let labels: Vec<String> = complete_at(&idx, fid, src, line, col)
+            .items
+            .into_iter()
+            .map(|i| i.label)
+            .collect();
+        // The global `exp` is an exact match for the typed text, but the caret is in an
+        // argument-name slot: the callee's unfilled `expanded` parameter is the next token.
+        assert_eq!(labels[..2], ["expanded =", "exp"]);
+    }
+
+    #[test]
     fn named_arg_prefix_coverage_beats_declaration_order() {
         // `windowA` covers 7 characters of `windowAdaptiveInfo` but only 6 of `windowSize`,
         // so the later declaration wins over the earlier one.
@@ -10338,6 +10689,164 @@ mod scope_regression_tests {
         let deltas: Vec<_> = items.iter().filter(|i| i.label == "delta").collect();
         assert_eq!(deltas.len(), 1, "delta duplicated: {deltas:?}");
     }
+
+    #[test]
+    fn same_file_declaration_outranks_an_imported_same_prefix_type() {
+        let items = complete_items_in_files(
+            &[(
+                "app/src/main/kotlin/com/other/Topic.kt",
+                "package com.other\n\nclass Topic\n",
+            )],
+            "app/src/main/kotlin/com/app/Use.kt",
+            "package com.app\n\nimport com.other.Topic\n\nclass TopicEntity\n\nfun f() {\n    Top|\n}\n",
+        );
+        let labels: Vec<&str> = items.iter().map(|i| i.label.as_str()).collect();
+        let entity = labels.iter().position(|l| *l == "TopicEntity").unwrap();
+        let topic = labels.iter().position(|l| *l == "Topic").unwrap();
+        assert!(
+            entity < topic,
+            "same-file TopicEntity must outrank imported Topic: {labels:?}"
+        );
+    }
+
+    #[test]
+    fn short_exact_identifier_yields_to_a_longer_scoped_candidate() {
+        let items = complete_items(
+            "package p\n\nfun run() {}\n\nfun f() {\n    val runTest = 1\n    run|\n}\n",
+        );
+        let labels: Vec<&str> = items.iter().map(|i| i.label.as_str()).collect();
+        assert_eq!(
+            labels.first().copied(),
+            Some("runTest"),
+            "a 3-char exact match must not outrank a longer in-scope name: {labels:?}"
+        );
+    }
+
+    #[test]
+    fn expected_type_name_outranks_shorter_same_prefix_candidates() {
+        let items = complete_items(
+            "package p\n\nclass TextAlign\nclass TextDirection\n\nfun f() {\n    val x: TextDirection = Tex|\n}\n",
+        );
+        assert_eq!(items[0].label, "TextDirection");
+    }
+
+    #[test]
+    fn textual_receiver_recovery_runs_for_a_non_empty_prefix() {
+        // Unclosed function body at EOF: tree-sitter drops the enclosing declaration, so the
+        // receiver has no summary binding and only the visible `val foo: Foo` can type it.
+        let items = complete_items(
+            "package p\n\nclass Foo { fun bar() {} }\n\nfun use() {\n    val foo: Foo = Foo()\n    foo.b|",
+        );
+        assert!(
+            items.iter().any(|i| i.label == "bar"),
+            "textual receiver recovery lost the member: {:?}",
+            items.iter().map(|i| &i.label).collect::<Vec<_>>()
+        );
+    }
+
+    #[test]
+    fn unknown_receiver_gets_implicit_stdlib_extensions() {
+        let items = complete_items_with_binary(
+            "package p\n\nfun f() {\n    it.ma|\n}\n",
+            vec![binary_class(
+                "kotlin.collections.CollectionsKt",
+                BinaryClassKind::FileFacade,
+                &[],
+                None,
+                vec![BinaryMember::new(
+                    "map",
+                    true,
+                    false,
+                    false,
+                    false,
+                    false,
+                    false,
+                    Some("kotlin.collections.Iterable".to_string()),
+                    Vec::new(),
+                    Vec::new(),
+                    &[],
+                    "kotlin.collections.List",
+                )],
+            )],
+        );
+        assert!(
+            items.iter().any(|i| i.label == "map"),
+            "implicit stdlib extension missing: {:?}",
+            items.iter().map(|i| &i.label).collect::<Vec<_>>()
+        );
+    }
+
+    #[test]
+    fn numeric_receiver_prefers_an_imported_unit_extension_over_arithmetic_members() {
+        let int_member = |name: &str| {
+            BinaryMember::new(
+                name,
+                true,
+                false,
+                false,
+                false,
+                false,
+                false,
+                None,
+                Vec::new(),
+                Vec::new(),
+                &[],
+                "kotlin.Int",
+            )
+        };
+        let items = complete_items_with_binary(
+            "package p\n\nimport androidx.compose.ui.unit.dp\n\nfun f() {\n    val x = 16.d|\n}\n",
+            vec![
+                binary_class(
+                    "kotlin.Int",
+                    BinaryClassKind::Class,
+                    &[],
+                    None,
+                    vec![int_member("dec"), int_member("div")],
+                ),
+                binary_class(
+                    "androidx.compose.ui.unit.DpKt",
+                    BinaryClassKind::FileFacade,
+                    &[],
+                    None,
+                    vec![BinaryMember::new(
+                        "dp",
+                        true,
+                        false,
+                        false,
+                        false,
+                        false,
+                        false,
+                        Some("kotlin.Int".to_string()),
+                        Vec::new(),
+                        Vec::new(),
+                        &[],
+                        "androidx.compose.ui.unit.Dp",
+                    )],
+                ),
+            ],
+        );
+        assert_eq!(
+            items.first().map(|i| i.label.as_str()),
+            Some("dp"),
+            "imported Int.dp must outrank boxed arithmetic members: {:?}",
+            items.iter().map(|i| &i.label).collect::<Vec<_>>()
+        );
+    }
+
+    #[test]
+    fn constant_already_used_on_the_line_is_demoted() {
+        let items = complete_items(
+            "package p\n\nclass Config {\n    companion object {\n        const val A_MASK = 1\n        const val A_NO = 2\n        const val A_YES = 3\n    }\n}\n\nfun f() {\n    if (Config.A_MASK == Config.A_|) {}\n}\n",
+        );
+        let labels: Vec<&str> = items.iter().map(|i| i.label.as_str()).collect();
+        let mask = labels.iter().position(|l| *l == "A_MASK").unwrap();
+        let yes = labels.iter().position(|l| *l == "A_YES").unwrap();
+        assert!(
+            yes < mask,
+            "A_MASK is already on the line and must be demoted: {labels:?}"
+        );
+    }
 }
 
 #[cfg(test)]
@@ -10569,3 +11078,4 @@ mod receiver_fallback_tests {
         );
     }
 }
+
