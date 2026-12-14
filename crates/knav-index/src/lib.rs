@@ -562,11 +562,18 @@ struct CachedComposeListing {
 
 impl CachedComposeListing {
     fn is_current(&self) -> bool {
+        self.is_current_with(file_stamp)
+    }
+
+    /// A directory stamp only proves the tree unchanged while it is trusted: on a
+    /// coarse-timestamp filesystem a file added inside one tick leaves every stamp field
+    /// identical, so the walk must be repeated instead of serving the stale file list (#552).
+    fn is_current_with(&self, mut stamp_of: impl FnMut(&Path) -> Option<FileStamp>) -> bool {
         !self.dirs.is_empty()
             && self
                 .dirs
                 .iter()
-                .all(|(path, stamp)| file_stamp(path).as_ref() == Some(stamp))
+                .all(|(path, stamp)| stamp.is_trusted() && stamp_of(path).as_ref() == Some(stamp))
     }
 }
 
@@ -9693,6 +9700,36 @@ mod tests {
         assert!(
             binding_present(&index),
             "a tombstoned ActivityMainBinding.kt must not suppress ViewBinding synthesis"
+        );
+    }
+
+    /// #552: a directory stamp that cannot prove the tree unchanged (coarse timestamps or
+    /// no ctime/inode) must force a re-walk, so a file added inside one timestamp tick
+    /// still synthesizes its `Res` accessor.
+    #[test]
+    fn compose_listing_rewalks_untrusted_dir_stamps() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = canonicalize_best_effort(tmp.path());
+        let trusted = file_stamp(&dir).unwrap();
+        let listing = |stamp: FileStamp| CachedComposeListing {
+            dirs: vec![(dir.clone(), stamp)],
+            files: Vec::new(),
+        };
+        assert!(
+            listing(trusted).is_current(),
+            "a trusted, matching stamp reuses the last walk"
+        );
+
+        let untrusted = FileStamp {
+            mtime_nanos: 0,
+            ..trusted
+        };
+        assert!(!untrusted.is_trusted());
+        // The stamp is byte-for-byte the one on disk, yet it cannot prove that nothing was
+        // added inside the same timestamp tick, so the listing must not be reused.
+        assert!(
+            !listing(untrusted).is_current_with(|_| Some(untrusted)),
+            "an untrusted directory stamp must force a re-walk"
         );
     }
 
