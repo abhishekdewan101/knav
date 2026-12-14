@@ -2106,7 +2106,8 @@ pub fn run_benchmark(
         .cloned()
         .collect();
     let mut rename_times = Vec::new();
-    for i in 0..MIN_SAMPLES_FOR_P95 {
+    // Never cycle: a p95 built from duplicate observations is the max in disguise.
+    for i in 0..MIN_SAMPLES_FOR_P95.min(rename_eligible.len()) {
         let Some((uri, pos)) = rename_eligible.get(i % rename_eligible.len().max(1)) else {
             break;
         };
@@ -2177,7 +2178,7 @@ pub fn run_benchmark(
         .cloned()
         .collect();
     let mut sig_times = Vec::new();
-    for i in 0..MIN_SAMPLES_FOR_P95 {
+    for i in 0..MIN_SAMPLES_FOR_P95.min(sig_eligible.len()) {
         let Some((uri, pos)) = sig_eligible.get(i % sig_eligible.len().max(1)) else {
             break;
         };
