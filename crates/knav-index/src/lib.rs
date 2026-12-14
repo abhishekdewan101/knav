@@ -73,6 +73,10 @@ std::thread_local! {
     static COMPOSE_DIR_WALKS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     /// Number of path canonicalizations performed (#476).
     static CANONICALIZE_CALLS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    /// Number of navigation destination source-set rankings performed (#551 follow-up).
+    /// One synthesis refresh must rank each distinct destination file once, not once per
+    /// module that synthesizes SafeArgs.
+    static SOURCE_SET_RANK_CALLS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     /// Number of per-declaration `CompletionIndex` posting updates (one remove or insert
     /// of a `DeclId`). Used to prove the batch-diff edit path touches only changed slots
     /// instead of every declaration in the file (#488).
@@ -2110,6 +2114,10 @@ impl WorkspaceIndex {
         let path_text_overlays = &self.path_text_overlays;
         let binary = &mut self.binary;
 
+        // Rank the navigation graph ONCE for every module's SafeArgs synthesis (#551
+        // follow-up): ranking canonicalizes paths and scans all modules' source sets.
+        let nav_plan = NavigationSafeArgsPlan::build(project, android_res);
+
         // Synthesize `BuildConfig` and ViewBinding `*Binding` classes from static build-script info
         // when `build/generated/` does not exist yet.
         let mut synthesized = false;
@@ -2491,9 +2499,8 @@ impl WorkspaceIndex {
             // code-generated yet. Runs for every module with navigation resources.
             synthesize_navigation_safeargs(
                 m,
-                project,
                 files,
-                android_res,
+                &nav_plan,
                 &mut module_classes,
                 &mut hasher,
             );
@@ -4820,32 +4827,44 @@ fn source_set_variant_rank_name(name: &str) -> u8 {
     }
 }
 
-/// Rank a file by the source set that owns it. Project source/generated/resource roots are
-/// matched first (they know the real source-set name even for `build/generated/...`), then a
-/// path-component fallback keeps unstamped generated trees deterministic.
-fn source_set_variant_rank(project: &WorkspaceModel, path: &Path) -> u8 {
-    let canon = canonicalize_best_effort(path);
-    let mut best: Option<(usize, u8)> = None;
+/// Canonicalized `(source dir, variant rank)` pairs for every module source set.
+///
+/// Ranking canonicalizes every directory it compares, so a whole navigation graph must pay
+/// that filesystem walk once, not once per destination (#551 follow-up).
+fn source_set_rank_dirs(project: &WorkspaceModel) -> Vec<(PathBuf, u8)> {
+    let mut dirs = Vec::new();
     for module in &project.modules {
         for ss in &module.source_sets {
+            let rank = source_set_variant_rank_name(&ss.name);
             for dir in ss
                 .source_dirs
                 .iter()
                 .chain(ss.generated_dirs.iter())
                 .chain(ss.resource_dirs.iter())
             {
-                let dir = canonicalize_best_effort(dir);
-                if !canon.starts_with(&dir) {
-                    continue;
-                }
-                let depth = dir.as_os_str().len();
-                let rank = source_set_variant_rank_name(&ss.name);
-                if best.is_none_or(|(best_depth, best_rank)| {
-                    depth > best_depth || (depth == best_depth && rank > best_rank)
-                }) {
-                    best = Some((depth, rank));
-                }
+                dirs.push((canonicalize_best_effort(dir), rank));
             }
+        }
+    }
+    dirs
+}
+
+/// Rank a path against pre-canonicalized source-set roots (see [`source_set_rank_dirs`]).
+fn source_set_variant_rank_in(path: &Path, dirs: &[(PathBuf, u8)]) -> u8 {
+    #[cfg(test)]
+    SOURCE_SET_RANK_CALLS.with(|count| count.set(count.get() + 1));
+    let canon = canonicalize_best_effort(path);
+    let mut best: Option<(usize, u8)> = None;
+    for (dir, rank) in dirs {
+        if !canon.starts_with(dir) {
+            continue;
+        }
+        let depth = dir.as_os_str().len();
+        let rank = *rank;
+        if best.is_none_or(|(best_depth, best_rank)| {
+            depth > best_depth || (depth == best_depth && rank > best_rank)
+        }) {
+            best = Some((depth, rank));
         }
     }
     if let Some((_, rank)) = best {
@@ -4867,6 +4886,14 @@ fn source_set_variant_rank(project: &WorkspaceModel, path: &Path) -> u8 {
         }
     }
     0
+}
+
+/// Rank a file by the source set that owns it. Project source/generated/resource roots are
+/// matched first (they know the real source-set name even for `build/generated/...`), then a
+/// path-component fallback keeps unstamped generated trees deterministic.
+#[cfg(test)]
+fn source_set_variant_rank(project: &WorkspaceModel, path: &Path) -> u8 {
+    source_set_variant_rank_in(path, &source_set_rank_dirs(project))
 }
 
 /// Kotlin type of a SafeArgs `<argument>`.
@@ -4978,6 +5005,97 @@ fn ranked_destination_is_better(
             && (dest.file.as_path(), &dest.id) < (old_dest.file.as_path(), &old_dest.id))
 }
 
+/// Ranked navigation destinations shared by every module's SafeArgs synthesis.
+///
+/// Ranking a destination canonicalizes its file and scans every module's source sets, so
+/// doing it inside the per-module synthesis loop was O(modules x destinations) on projects
+/// with many modules and a large navigation graph (#551 follow-up). Build this once per
+/// synthesis refresh and reuse it for every module.
+struct NavigationSafeArgsPlan<'a> {
+    /// Destinations grouped by owning module, so the per-module loop never scans the graph.
+    by_module: FxHashMap<u32, Vec<&'a knav_android::NavigationDestination>>,
+    /// Target destination id -> argument surface, ranked across the merged graph.
+    args_by_id: BTreeMap<&'a str, Vec<knav_binary::BinaryParam>>,
+    /// Digest of the merged-graph argument surface, folded into every module's signature.
+    args_signature: u64,
+    /// Destination file -> source-set variant rank (one ranking per distinct file).
+    rank_by_file: FxHashMap<&'a Path, u8>,
+}
+
+impl<'a> NavigationSafeArgsPlan<'a> {
+    fn build(project: &WorkspaceModel, android_res: &'a AndroidResourceIndex) -> Self {
+        // Most workspaces have no navigation graph at all: never pay for the source-set
+        // canonicalization below (it would also perturb the layout canonicalization budget).
+        if android_res.navigation.is_empty() {
+            return Self {
+                by_module: FxHashMap::default(),
+                args_by_id: BTreeMap::new(),
+                args_signature: std::collections::hash_map::DefaultHasher::new().finish(),
+                rank_by_file: FxHashMap::default(),
+            };
+        }
+        let rank_dirs = source_set_rank_dirs(project);
+        let mut rank_by_file: FxHashMap<&Path, u8> = FxHashMap::default();
+        let mut by_module: FxHashMap<u32, Vec<&knav_android::NavigationDestination>> =
+            FxHashMap::default();
+        for dest in &android_res.navigation {
+            rank_by_file
+                .entry(dest.file.as_path())
+                .or_insert_with(|| source_set_variant_rank_in(&dest.file, &rank_dirs));
+            by_module.entry(dest.module_id).or_default().push(dest);
+        }
+
+        // Target destination id -> (rank, destination). The id is the Android resource id,
+        // which is global across the merged graph, so one deterministic winner per id is
+        // enough for every module's action methods (#551).
+        let mut args_dest_by_id: BTreeMap<&str, (u8, &knav_android::NavigationDestination)> =
+            BTreeMap::new();
+        for dest in &android_res.navigation {
+            let Some(id) = dest.id.as_deref() else {
+                continue;
+            };
+            let rank = rank_by_file[dest.file.as_path()];
+            match args_dest_by_id.entry(id) {
+                std::collections::btree_map::Entry::Vacant(slot) => {
+                    slot.insert((rank, dest));
+                }
+                std::collections::btree_map::Entry::Occupied(mut slot) => {
+                    let (old_rank, old_dest) = *slot.get();
+                    if ranked_destination_is_better(rank, dest, old_rank, old_dest) {
+                        slot.insert((rank, dest));
+                    }
+                }
+            }
+        }
+        // The action parameters depend on destinations owned by other modules, so their
+        // surface must be part of every module's synthesis signature. Hash it ONCE here
+        // instead of walking the whole graph for every module.
+        let mut args_hasher = std::collections::hash_map::DefaultHasher::new();
+        for (id, (rank, dest)) in &args_dest_by_id {
+            id.hash(&mut args_hasher);
+            rank.hash(&mut args_hasher);
+            dest.file.hash(&mut args_hasher);
+            for arg in &dest.arguments {
+                arg.name.hash(&mut args_hasher);
+                arg.arg_type.hash(&mut args_hasher);
+                arg.default_value.hash(&mut args_hasher);
+                arg.nullable.hash(&mut args_hasher);
+            }
+        }
+        let args_signature = args_hasher.finish();
+        let args_by_id = args_dest_by_id
+            .iter()
+            .map(|(id, (_, dest))| (*id, dest.arguments.iter().map(safe_args_param).collect()))
+            .collect();
+        Self {
+            by_module,
+            args_by_id,
+            args_signature,
+            rank_by_file,
+        }
+    }
+}
+
 /// Synthesize unbuilt Navigation SafeArgs classes for one module.
 ///
 /// Duplicate destination FQNs (the same graph in `main` and `freeDebug`) are resolved by
@@ -4985,9 +5103,8 @@ fn ranked_destination_is_better(
 /// to the lexicographically smaller path so the result never depends on walk order.
 fn synthesize_navigation_safeargs(
     module: &knav_project::ModuleInfo,
-    project: &WorkspaceModel,
     files: &[IndexedFile],
-    android_res: &AndroidResourceIndex,
+    plan: &NavigationSafeArgsPlan<'_>,
     module_classes: &mut Vec<knav_binary::BinaryClass>,
     hasher: &mut std::collections::hash_map::DefaultHasher,
 ) {
@@ -5003,15 +5120,11 @@ fn synthesize_navigation_safeargs(
     // the lexicographically smaller file, then the smaller destination id.
     let mut best: BTreeMap<(String, String), (u8, &knav_android::NavigationDestination)> =
         BTreeMap::new();
-    for dest in android_res
-        .navigation
-        .iter()
-        .filter(|d| d.module_id == module.id.0)
-    {
+    for dest in plan.by_module.get(&module.id.0).into_iter().flatten() {
         let Some(key) = safe_args_destination_name(dest) else {
             continue;
         };
-        let rank = source_set_variant_rank(project, &dest.file);
+        let rank = plan.rank_by_file[dest.file.as_path()];
         match best.entry(key) {
             std::collections::btree_map::Entry::Vacant(slot) => {
                 slot.insert((rank, dest));
@@ -5025,47 +5138,9 @@ fn synthesize_navigation_safeargs(
         }
     }
 
-    // Target destination id -> (rank, destination), for action method parameters. Ranked
-    // across EVERY navigation destination, not just this module's winners: an action can
-    // target a destination declared in another module and the merged graph still passes its
-    // arguments to the action method (#551). The id is the Android resource id, which is
-    // global across the merged graph, so one deterministic winner per id is enough.
-    let mut args_dest_by_id: BTreeMap<&str, (u8, &knav_android::NavigationDestination)> =
-        BTreeMap::new();
-    for dest in &android_res.navigation {
-        let Some(id) = dest.id.as_deref() else {
-            continue;
-        };
-        let rank = source_set_variant_rank(project, &dest.file);
-        match args_dest_by_id.entry(id) {
-            std::collections::btree_map::Entry::Vacant(slot) => {
-                slot.insert((rank, dest));
-            }
-            std::collections::btree_map::Entry::Occupied(mut slot) => {
-                let (old_rank, old_dest) = *slot.get();
-                if ranked_destination_is_better(rank, dest, old_rank, old_dest) {
-                    slot.insert((rank, dest));
-                }
-            }
-        }
-    }
     // The action parameters depend on destinations owned by other modules, so their surface
-    // must be part of this module's synthesis signature.
-    for (id, (rank, dest)) in &args_dest_by_id {
-        id.hash(hasher);
-        rank.hash(hasher);
-        dest.file.hash(hasher);
-        for arg in &dest.arguments {
-            arg.name.hash(hasher);
-            arg.arg_type.hash(hasher);
-            arg.default_value.hash(hasher);
-            arg.nullable.hash(hasher);
-        }
-    }
-    let args_by_id: BTreeMap<&str, Vec<knav_binary::BinaryParam>> = args_dest_by_id
-        .iter()
-        .map(|(id, (_, dest))| (*id, dest.arguments.iter().map(safe_args_param).collect()))
-        .collect();
+    // is part of this module's signature. The plan already digested it once.
+    plan.args_signature.hash(hasher);
 
     for ((pkg, simple), (rank, dest)) in &best {
         rank.hash(hasher);
@@ -5215,7 +5290,7 @@ fn synthesize_navigation_safeargs(
                 let action_params = action
                     .destination
                     .as_deref()
-                    .and_then(|d| args_by_id.get(d))
+                    .and_then(|d| plan.args_by_id.get(d))
                     .cloned()
                     .unwrap_or_default();
                 companion_members.push(knav_binary::BinaryMember::new(
@@ -8777,6 +8852,70 @@ mod tests {
             params("actionToLocal"),
             vec![("title".to_string(), "String".to_string())],
             "same-module action arguments are unchanged"
+        );
+    }
+
+    /// #551 follow-up: the merged-graph destination ranking runs ONCE per synthesis refresh,
+    /// not once per module. Ranking scans every module's source sets, so per-module work made
+    /// synthesis O(modules x destinations) on large multi-module projects.
+    #[test]
+    fn safeargs_ranks_navigation_destinations_once_per_refresh() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().to_path_buf();
+        let src = root.join("app/src/main/kotlin");
+        fs::create_dir_all(&src).unwrap();
+        fs::write(src.join("A.kt"), "package com.example.app\nclass A\n").unwrap();
+
+        let mut res_dirs = Vec::new();
+        for i in 0..3 {
+            let res = root.join(format!("m{i}/src/main/res"));
+            fs::create_dir_all(res.join("navigation")).unwrap();
+            fs::write(
+                res.join("navigation/nav.xml"),
+                format!(
+                    r#"<navigation xmlns:android="http://schemas.android.com/apk/res/android" xmlns:app="http://schemas.android.com/apk/res-auto">
+  <fragment android:id="@+id/dest{i}" android:name="com.example.D{i}">
+    <argument android:name="arg{i}" app:argType="string" />
+  </fragment>
+</navigation>"#
+                ),
+            )
+            .unwrap();
+            res_dirs.push(res);
+        }
+
+        let mut model = single_module_model(&root, &src);
+        model.modules[0].is_android = true;
+        model.modules[0].namespace = Some("com.example.m0".to_string());
+        model.modules[0].source_sets[0].resource_dirs = vec![res_dirs[0].clone()];
+        for i in 1..3usize {
+            let mut module = model.modules[0].clone();
+            module.id = ModuleId(i as u32);
+            module.gradle_path = format!(":m{i}");
+            module.accessor_key = format!("m{i}");
+            module.dir = root.join(format!("m{i}"));
+            module.namespace = Some(format!("com.example.m{i}"));
+            module.source_sets[0].source_dirs = Vec::new();
+            module.source_sets[0].resource_dirs = vec![res_dirs[i].clone()];
+            model.modules.push(module);
+        }
+
+        let mut index = WorkspaceIndex::build_from_model(
+            model,
+            BuildOptions {
+                use_disk_cache: false,
+                index_binaries: false,
+                static_project_only: true,
+            },
+        )
+        .unwrap();
+        let rank_calls = || SOURCE_SET_RANK_CALLS.with(|count| count.get());
+        let before = rank_calls();
+        index.refresh_android_synthesis();
+        assert_eq!(
+            rank_calls() - before,
+            3,
+            "each distinct navigation file is ranked once per refresh, independent of module count"
         );
     }
 
