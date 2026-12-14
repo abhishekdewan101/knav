@@ -90,7 +90,7 @@ pub fn discover_android_sdk_for(
     discover_android_sdk(workspace_root, preferred_compile_sdk)
 }
 
-fn find_sdk_root(workspace_root: &Path) -> Option<PathBuf> {
+pub(crate) fn find_sdk_root(workspace_root: &Path) -> Option<PathBuf> {
     // 1. Check local.properties sdk.dir
     let local_props = workspace_root.join("local.properties");
     if let Ok(content) = std::fs::read_to_string(&local_props) {

@@ -52,6 +52,22 @@ fn cache_enabled() -> bool {
     )
 }
 
+fn update_meta_stat(hasher: &mut Sha256, path: &Path) {
+    hasher.update(path.as_os_str().as_encoded_bytes());
+    match std::fs::symlink_metadata(path) {
+        Ok(meta) => {
+            hasher.update(meta.len().to_le_bytes());
+            if let Ok(modified) = meta.modified() {
+                if let Ok(epoch) = modified.duration_since(std::time::UNIX_EPOCH) {
+                    hasher.update(epoch.as_secs().to_le_bytes());
+                    hasher.update(epoch.subsec_nanos().to_le_bytes());
+                }
+            }
+        }
+        Err(_) => hasher.update(b"missing"),
+    }
+}
+
 fn update_meta(hasher: &mut Sha256, path: &Path) {
     hasher.update(path.as_os_str().as_encoded_bytes());
     match std::fs::symlink_metadata(path) {
@@ -84,6 +100,7 @@ fn is_build_input(name: &str) -> bool {
         || name == "build.gradle.kts"
         || name == "gradle.properties"
         || name == "local.properties"
+        || name.starts_with("gradle-wrapper.")
         || name.ends_with(".versions.toml")
 }
 
@@ -122,11 +139,103 @@ fn project_inputs(root: &Path) -> Vec<PathBuf> {
     if let Some(json) = crate::json_model::find_model_json(root) {
         files.push(json);
     }
+    // `build/generated` source roots are part of the cached model even though the rest of
+    // `build` is disposable output. Only directory structure matters (new generated roots),
+    // so walk directories only and never hash generated files.
+    let module_dirs: Vec<PathBuf> = files
+        .iter()
+        .filter(|f| {
+            f.file_name()
+                .and_then(|n| n.to_str())
+                .is_some_and(|n| n.starts_with("build.gradle"))
+        })
+        .filter_map(|f| f.parent().map(Path::to_path_buf))
+        .collect();
+    for dir in module_dirs {
+        let generated = dir.join("build/generated");
+        if !generated.is_dir() {
+            continue;
+        }
+        for entry in walkdir::WalkDir::new(&generated)
+            .max_depth(6)
+            .sort_by_file_name()
+            .into_iter()
+            .flatten()
+        {
+            if entry.file_type().is_dir() {
+                files.push(entry.path().to_path_buf());
+            }
+        }
+    }
     let extras = external_build_inputs(&files);
     files.extend(extras);
     files.sort();
     files.dedup();
     files
+}
+
+/// Android SDK and Gradle distribution inputs. These trees contain very large binary
+/// archives (`android.jar` is ~100 MB), so they are validated by size + mtime, never hashed.
+fn toolchain_inputs(root: &Path) -> Vec<PathBuf> {
+    let mut paths = Vec::new();
+    if let Some(sdk) = crate::sdk::find_sdk_root(root) {
+        paths.push(sdk.clone());
+        for sub in ["platforms", "sources"] {
+            let dir = sdk.join(sub);
+            if !dir.is_dir() {
+                continue;
+            }
+            paths.push(dir.clone());
+            if let Ok(entries) = std::fs::read_dir(&dir) {
+                for entry in entries.flatten() {
+                    if !entry.path().is_dir() {
+                        continue;
+                    }
+                    paths.push(entry.path());
+                    let jar = entry.path().join("android.jar");
+                    if jar.is_file() {
+                        paths.push(jar);
+                    }
+                }
+            }
+        }
+    }
+    if let Some(home) = std::env::var_os("GRADLE_USER_HOME")
+        .map(PathBuf::from)
+        .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".gradle")))
+    {
+        let dists = home.join("wrapper/dists");
+        if dists.is_dir() {
+            for entry in walkdir::WalkDir::new(&dists)
+                .max_depth(6)
+                .sort_by_file_name()
+                .into_iter()
+                .flatten()
+            {
+                if entry.file_type().is_dir() {
+                    paths.push(entry.path().to_path_buf());
+                }
+            }
+        }
+        let caches = home.join("caches");
+        if let Ok(entries) = std::fs::read_dir(&caches) {
+            for entry in entries.flatten() {
+                let jars = entry.path().join("generated-gradle-jars");
+                if !jars.is_dir() {
+                    continue;
+                }
+                paths.push(jars.clone());
+                if let Ok(files) = std::fs::read_dir(&jars) {
+                    for file in files.flatten() {
+                        paths.push(file.path());
+                    }
+                }
+            }
+        }
+    }
+    paths.sort();
+    paths.dedup();
+    paths
 }
 
 /// Quoted path literals that follow `marker` in `text` (Gradle `includeBuild("...")`,
@@ -257,8 +366,11 @@ pub fn stamp(root: &Path) -> u64 {
     for path in project_inputs(root) {
         update_meta(&mut hasher, &path);
     }
+    for path in toolchain_inputs(root) {
+        update_meta_stat(&mut hasher, &path);
+    }
     for path in maven_inputs() {
-        update_meta(&mut hasher, &path);
+        update_meta_stat(&mut hasher, &path);
     }
     let digest = hasher.finalize();
     u64::from_le_bytes(digest[..8].try_into().expect("sha256 prefix"))
@@ -399,6 +511,29 @@ mod tests {
             load(&root).is_none(),
             "a model discovered under an older stamp must not load"
         );
+    }
+
+    #[test]
+    fn stamp_changes_when_the_gradle_wrapper_changes() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        write(&root.join("settings.gradle.kts"), "include(\":app\")\n");
+        write(&root.join("gradle/wrapper/gradle-wrapper.properties"), "distributionUrl=a\n");
+        let first = stamp(root);
+        write(&root.join("gradle/wrapper/gradle-wrapper.properties"), "distributionUrl=b\n");
+        assert_ne!(first, stamp(root), "wrapper change must invalidate");
+    }
+
+    #[test]
+    fn stamp_changes_when_a_generated_source_root_appears() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        write(&root.join("settings.gradle.kts"), "include(\":app\")\n");
+        write(&root.join("app/build.gradle.kts"), "");
+        let first = stamp(root);
+        std::thread::sleep(std::time::Duration::from_millis(10));
+        std::fs::create_dir_all(root.join("app/build/generated/ksp/main/kotlin")).unwrap();
+        assert_ne!(first, stamp(root), "a new generated root must invalidate");
     }
 
     #[test]
