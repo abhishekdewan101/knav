@@ -1496,10 +1496,17 @@ impl WorkspaceIndex {
                 || collect_workspace_files(&project),
                 || {
                     if opts.use_disk_cache {
-                        load_file_cache(&cache_dir)
-                            .into_iter()
-                            .map(|e| (e.path.clone(), e))
-                            .collect()
+                        let mut map: FxHashMap<PathBuf, CachedFileEntry> = FxHashMap::default();
+                        for entry in load_file_cache(&cache_dir) {
+                            let path = entry.path.clone();
+                            // A malformed cache can repeat a path: the dropped entry would
+                            // otherwise keep its interned names at refcount 0 forever.
+                            if let Some(previous) = map.insert(path, entry) {
+                                retain_summary_symbols(&previous.summary);
+                                release_summary_symbols(&previous.summary);
+                            }
+                        }
+                        map
                     } else {
                         FxHashMap::default()
                     }
