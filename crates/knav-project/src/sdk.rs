@@ -2142,10 +2142,12 @@ mod gradle_module_meta {
         let mut sources: Option<PathBuf> = None;
         let mut binaries: Vec<&FileRef> = Vec::new();
         for file in &variant.files {
-            let name = if file.name.is_empty() {
-                file.url.rsplit('/').next().unwrap_or_default()
-            } else {
+            // `url` is the published file name; `name` can be a Gradle-internal alias
+            // (`foundation-release.aar` for `foundation-android-<v>.aar`).
+            let name = if file.url.is_empty() {
                 file.name.as_str()
+            } else {
+                file.url.rsplit('/').next().unwrap_or_default()
             };
             if name.ends_with("-sources.jar") && !name.contains("-samples-sources.jar") {
                 sources = find_file_in_version_dir(version_dir, name).or(sources);
@@ -2155,10 +2157,10 @@ mod gradle_module_meta {
         }
         binaries.sort_by(|a, b| a.name.cmp(&b.name).then_with(|| a.url.cmp(&b.url)));
         for file in binaries {
-            let name = if file.name.is_empty() {
-                file.url.rsplit('/').next().unwrap_or_default()
-            } else {
+            let name = if file.url.is_empty() {
                 file.name.as_str()
+            } else {
+                file.url.rsplit('/').next().unwrap_or_default()
             };
             let Some(path) = find_file_in_version_dir(version_dir, name) else {
                 continue;
@@ -4431,6 +4433,47 @@ mod tests {
         }
       ]
     }"#;
+
+    /// The published file is named by `url`; `name` may be a Gradle-internal alias.
+    #[test]
+    fn gradle_module_metadata_uses_the_published_file_url() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let version_dir = root.join("g/lib/1.0");
+        std::fs::create_dir_all(version_dir.join("h1")).unwrap();
+        std::fs::write(
+            version_dir.join("h1/lib-1.0.module"),
+            r#"{
+              "formatVersion": "1.1",
+              "component": {"group": "g", "module": "lib", "version": "1.0"},
+              "variants": [{
+                "name": "jvmApiElements-published",
+                "attributes": {"org.jetbrains.kotlin.platform.type": "jvm", "org.gradle.usage": "java-api"},
+                "files": [{"name": "lib-release.jar", "url": "lib-jvm-1.0.jar"}]
+              }]
+            }"#,
+        )
+        .unwrap();
+        write_bytecode_jar(&version_dir.join("h2/lib-jvm-1.0.jar"), "g/lib/Real.class");
+        // The stale alias must never shadow the published artifact.
+        write_bytecode_jar(&version_dir.join("h3/lib-release.jar"), "g/lib/Alias.class");
+        let resolved = gradle_module_meta::resolve(
+            root,
+            "g",
+            "lib",
+            Some("1.0"),
+            gradle_module_meta::Platform::Jvm,
+            &mut ArtifactDiagnostics::default(),
+        );
+        match resolved {
+            gradle_module_meta::ModuleLookup::Resolved(module) => assert!(
+                module.binary.ends_with("lib-jvm-1.0.jar"),
+                "selected {:?}",
+                module.binary
+            ),
+            _ => panic!("metadata did not resolve the published artifact"),
+        }
+    }
 
     /// #482: parse real-shaped Gradle Module Metadata 1.1 and prefer the `java-api` variant.
     #[test]
