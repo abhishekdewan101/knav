@@ -4746,6 +4746,15 @@ fn refine_generic_call_result_for_occurrence(
     let _refine_guard = RefineGuard;
     let mut unbound = Vec::new();
     collect_simple_type_params(current, &mut unbound);
+    // A bare constructor type (`Box(...)`) carries no arguments yet, so its class type
+    // parameters are not visible in `current`; they are still bindable from the call args.
+    if unbound.is_empty() && current.args.is_empty() {
+        if let Some(ResolvedTarget::WorkspaceDecl(td)) =
+            resolve_type_target_with_mode(idx, file_id, &current.base, enclosing, mode)
+        {
+            unbound.extend(idx.decl(td).type_params.iter().cloned());
+        }
+    }
     let file = idx.file(file_id);
     // Explicit call-site type arguments bind the callee's leading type parameters before any
     // argument-based refinement (#237): `viewModel<Vm>()` -> `Vm`, `listOf<Item>()` -> `List<Item>`.
@@ -4822,13 +4831,46 @@ fn refine_generic_call_result_for_occurrence(
         match resolve_occurrence_with_mode(idx, file_id, callee_occ, mode)? {
             ResolvedTarget::WorkspaceDecl(did) => {
                 let d = idx.decl(did);
-                (
-                    d.params
+                if d.kind.is_type() && d.params.is_empty() {
+                    // `Box(Settings())`: the call target is the class, but its callable
+                    // parameters live on the primary/secondary Constructor members.
+                    let ctor_candidates: Vec<DeclId> = idx
+                        .members_of(did)
                         .iter()
-                        .map(|p| p.type_ref.clone().unwrap_or_default())
-                        .collect(),
-                    d.params.iter().map(|p| p.name.clone()).collect(),
-                )
+                        .copied()
+                        .filter(|&m| {
+                            let md = idx.decl(m);
+                            md.kind == DeclKind::Constructor && !md.params.is_empty()
+                        })
+                        .collect();
+                    match pick_best_decl(
+                        idx,
+                        file_id,
+                        &ctor_candidates,
+                        Some(arg_count as u16),
+                        &[],
+                    ) {
+                        Some(best) => {
+                            let ctor = idx.decl(best);
+                            (
+                                ctor.params
+                                    .iter()
+                                    .map(|p| p.type_ref.clone().unwrap_or_default())
+                                    .collect(),
+                                ctor.params.iter().map(|p| p.name.clone()).collect(),
+                            )
+                        }
+                        None => (Vec::new(), Vec::new()),
+                    }
+                } else {
+                    (
+                        d.params
+                            .iter()
+                            .map(|p| p.type_ref.clone().unwrap_or_default())
+                            .collect(),
+                        d.params.iter().map(|p| p.name.clone()).collect(),
+                    )
+                }
             }
             ResolvedTarget::BinarySymbol {
                 fqn,
@@ -4961,7 +5003,27 @@ fn refine_generic_call_result_for_occurrence(
     if mapping.is_empty() {
         None
     } else {
-        Some(current.substitute(&mapping))
+        let refined = current.substitute(&mapping);
+        if refined == *current && current.args.is_empty() {
+            if let Some(ResolvedTarget::WorkspaceDecl(td)) =
+                resolve_type_target_with_mode(idx, file_id, &current.base, enclosing, mode)
+            {
+                let declared = &idx.decl(td).type_params;
+                let args: Vec<String> = declared
+                    .iter()
+                    .filter_map(|tp| {
+                        mapping.iter().find(|(k, _)| k == tp).map(|(_, v)| v.clone())
+                    })
+                    .collect();
+                if !args.is_empty() {
+                    return Some(TypeExpr {
+                        args,
+                        ..current.clone()
+                    });
+                }
+            }
+        }
+        Some(refined)
     }
 }
 
@@ -6516,9 +6578,14 @@ fn delegate_value_type(
         idx, file_id, delegate, "getValue", None, enclosing, mode, true, false,
     )? {
         ResolvedTarget::WorkspaceDecl(did) => {
-            let ret = idx.decl(did).return_type.as_deref()?;
+            // Expression-bodied `getValue` has no explicit return type: infer it so the
+            // delegate's type arguments can still be substituted into the result.
+            let ret = match idx.decl(did).return_type.clone() {
+                Some(ret) => ret,
+                None => infer_decl_type_with_mode(idx, did, mode, 0)?.format(),
+            };
             Some(substitute_type_params(
-                idx, file_id, enclosing, at_byte, mode, delegate, did, ret,
+                idx, file_id, enclosing, at_byte, mode, delegate, did, &ret,
             ))
         }
         ResolvedTarget::BinarySymbol {
@@ -15700,6 +15767,31 @@ fun probe() {
         assert_eq!(
             ty, "kotlin.collections.List<p.Settings>",
             "state must keep the container type: {ty}"
+        );
+    }
+
+    #[test]
+    fn delegated_property_infers_get_value_return_type() {
+        let src = r#"package p
+
+class Box<T>(val value: T) {
+    operator fun getValue(thisRef: Any?, property: Any?) = value
+}
+class Settings(val darkTheme: Boolean)
+
+fun probe() {
+    val s by Box(Settings(true))
+}
+"#;
+        let (tmp, idx) = build_single_file(&[("app/src/main/kotlin/p/A.kt", src)]);
+        let fid = idx
+            .file_id_for_path(&tmp.path().join("app/src/main/kotlin/p/A.kt"))
+            .unwrap();
+        let ty = infer_local(&idx, fid, "s").format();
+        assert_eq!(
+            TypeExpr::parse(&ty).simple_base(),
+            "Settings",
+            "delegate value type lost: {ty}"
         );
     }
 
