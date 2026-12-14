@@ -4965,6 +4965,19 @@ fn safe_args_destination_name(
     }
 }
 
+/// Deterministic winner between two candidate destinations for the same key: the higher
+/// source-set variant rank wins, then the lexicographically smaller `(file, id)`.
+fn ranked_destination_is_better(
+    rank: u8,
+    dest: &knav_android::NavigationDestination,
+    old_rank: u8,
+    old_dest: &knav_android::NavigationDestination,
+) -> bool {
+    rank > old_rank
+        || (rank == old_rank
+            && (dest.file.as_path(), &dest.id) < (old_dest.file.as_path(), &old_dest.id))
+}
+
 /// Synthesize unbuilt Navigation SafeArgs classes for one module.
 ///
 /// Duplicate destination FQNs (the same graph in `main` and `freeDebug`) are resolved by
@@ -5005,24 +5018,54 @@ fn synthesize_navigation_safeargs(
             }
             std::collections::btree_map::Entry::Occupied(mut slot) => {
                 let (old_rank, old_dest) = *slot.get();
-                if rank > old_rank
-                    || (rank == old_rank
-                        && (dest.file.as_path(), &dest.id)
-                            < (old_dest.file.as_path(), &old_dest.id))
-                {
+                if ranked_destination_is_better(rank, dest, old_rank, old_dest) {
                     slot.insert((rank, dest));
                 }
             }
         }
     }
 
-    // Target destination id -> arguments, for action method parameters.
-    let mut args_by_id: FxHashMap<&str, Vec<knav_binary::BinaryParam>> = FxHashMap::default();
-    for (_, (_, dest)) in &best {
-        if let Some(id) = dest.id.as_deref() {
-            args_by_id.insert(id, dest.arguments.iter().map(safe_args_param).collect());
+    // Target destination id -> (rank, destination), for action method parameters. Ranked
+    // across EVERY navigation destination, not just this module's winners: an action can
+    // target a destination declared in another module and the merged graph still passes its
+    // arguments to the action method (#551). The id is the Android resource id, which is
+    // global across the merged graph, so one deterministic winner per id is enough.
+    let mut args_dest_by_id: BTreeMap<&str, (u8, &knav_android::NavigationDestination)> =
+        BTreeMap::new();
+    for dest in &android_res.navigation {
+        let Some(id) = dest.id.as_deref() else {
+            continue;
+        };
+        let rank = source_set_variant_rank(project, &dest.file);
+        match args_dest_by_id.entry(id) {
+            std::collections::btree_map::Entry::Vacant(slot) => {
+                slot.insert((rank, dest));
+            }
+            std::collections::btree_map::Entry::Occupied(mut slot) => {
+                let (old_rank, old_dest) = *slot.get();
+                if ranked_destination_is_better(rank, dest, old_rank, old_dest) {
+                    slot.insert((rank, dest));
+                }
+            }
         }
     }
+    // The action parameters depend on destinations owned by other modules, so their surface
+    // must be part of this module's synthesis signature.
+    for (id, (rank, dest)) in &args_dest_by_id {
+        id.hash(hasher);
+        rank.hash(hasher);
+        dest.file.hash(hasher);
+        for arg in &dest.arguments {
+            arg.name.hash(hasher);
+            arg.arg_type.hash(hasher);
+            arg.default_value.hash(hasher);
+            arg.nullable.hash(hasher);
+        }
+    }
+    let args_by_id: BTreeMap<&str, Vec<knav_binary::BinaryParam>> = args_dest_by_id
+        .iter()
+        .map(|(id, (_, dest))| (*id, dest.arguments.iter().map(safe_args_param).collect()))
+        .collect();
 
     for ((pkg, simple), (rank, dest)) in &best {
         rank.hash(hasher);
@@ -8644,6 +8687,96 @@ mod tests {
                 .lookup_fqn("com.example.ui.home.HomeFragmentDirections.Companion")
                 .is_some(),
             "Directions still synthesize"
+        );
+    }
+
+    /// #551: an action may target a destination declared in ANOTHER module. SafeArgs runs on
+    /// the merged graph, so the action method still takes that destination's arguments;
+    /// same-module action arguments must not change.
+    #[test]
+    fn safeargs_action_args_include_cross_module_destination() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().to_path_buf();
+        let app_src = root.join("app/src/main/kotlin");
+        let app_res = root.join("app/src/main/res");
+        let feature_res = root.join("feature/src/main/res");
+        fs::create_dir_all(&app_src).unwrap();
+        fs::create_dir_all(app_res.join("navigation")).unwrap();
+        fs::create_dir_all(feature_res.join("navigation")).unwrap();
+        fs::write(app_src.join("A.kt"), "package com.example.app\nclass A\n").unwrap();
+        fs::write(
+            app_res.join("navigation/app_nav.xml"),
+            r#"<navigation xmlns:android="http://schemas.android.com/apk/res/android" xmlns:app="http://schemas.android.com/apk/res-auto">
+  <fragment android:id="@+id/home" android:name="com.example.app.Home">
+    <action android:id="@+id/toDetail" app:destination="@id/detail" />
+    <action android:id="@+id/toLocal" app:destination="@id/local" />
+  </fragment>
+  <fragment android:id="@+id/local" android:name="com.example.app.Local">
+    <argument android:name="title" app:argType="string" />
+  </fragment>
+</navigation>"#,
+        )
+        .unwrap();
+        fs::write(
+            feature_res.join("navigation/feature_nav.xml"),
+            r#"<navigation xmlns:android="http://schemas.android.com/apk/res/android" xmlns:app="http://schemas.android.com/apk/res-auto">
+  <fragment android:id="@+id/detail" android:name="com.example.feature.Detail">
+    <argument android:name="id" app:argType="integer" />
+  </fragment>
+</navigation>"#,
+        )
+        .unwrap();
+
+        let mut model = single_module_model(&root, &app_src);
+        model.modules[0].is_android = true;
+        model.modules[0].namespace = Some("com.example.app".to_string());
+        model.modules[0].source_sets[0].resource_dirs = vec![app_res];
+        let mut feature = model.modules[0].clone();
+        feature.id = ModuleId(1);
+        feature.gradle_path = ":feature".to_string();
+        feature.accessor_key = "feature".to_string();
+        feature.dir = root.join("feature");
+        feature.namespace = Some("com.example.feature".to_string());
+        feature.source_sets[0].source_dirs = Vec::new();
+        feature.source_sets[0].resource_dirs = vec![feature_res];
+        model.modules.push(feature);
+
+        let index = WorkspaceIndex::build_from_model(
+            model,
+            BuildOptions {
+                use_disk_cache: false,
+                index_binaries: false,
+                static_project_only: true,
+            },
+        )
+        .unwrap();
+
+        let directions = index
+            .binary
+            .lookup_fqn("com.example.app.HomeDirections.Companion")
+            .expect("HomeDirections companion");
+        let params = |method: &str| -> Vec<(String, String)> {
+            let m = directions
+                .members
+                .iter()
+                .find(|m| &*m.name == method)
+                .unwrap_or_else(|| panic!("missing {method}"));
+            let p = m.params.as_ref().unwrap();
+            p.names
+                .iter()
+                .zip(p.types.iter())
+                .map(|(n, t)| (n.to_string(), t.to_string()))
+                .collect()
+        };
+        assert_eq!(
+            params("actionToDetail"),
+            vec![("id".to_string(), "Int".to_string())],
+            "a destination in another module contributes its arguments"
+        );
+        assert_eq!(
+            params("actionToLocal"),
+            vec![("title".to_string(), "String".to_string())],
+            "same-module action arguments are unchanged"
         );
     }
 
