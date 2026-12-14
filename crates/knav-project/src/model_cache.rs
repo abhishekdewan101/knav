@@ -24,12 +24,18 @@ const CACHE_REL: &str = ".knav/cache/workspace_model.json";
 /// Environment variables that change module/SDK/artifact discovery.
 const STAMP_ENV: &[&str] = &[
     "HOME",
+    "PATH",
     "ANDROID_HOME",
     "ANDROID_SDK_ROOT",
     "ANDROID_USER_HOME",
     "GRADLE_USER_HOME",
     "JAVA_HOME",
     "MAVEN_REPO_LOCAL",
+    "MAVEN_USER_HOME",
+    "XDG_CACHE_HOME",
+    "KNAV_CACHE_DIR",
+    "KNAV_ANDROID_VARIANT",
+    "KNAV_BAZEL_SURVEY_ROOT",
 ];
 
 fn cache_path(root: &Path) -> PathBuf {
