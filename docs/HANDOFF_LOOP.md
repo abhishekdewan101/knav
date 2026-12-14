@@ -12,24 +12,27 @@ Read this first, then `AGENTS.md`, `docs/SWARM_WORK_QUEUE.md`, `docs/AUTONOMOUS_
 - **Cheaper Worker Swarm Execution:** Delegate `[Tier: Swarm Worker]` packages from [`docs/SWARM_WORK_QUEUE.md`](./SWARM_WORK_QUEUE.md) in parallel waves (max 4 concurrent subagents, `isolation: "worktree"`, strictly disjoint **Exclusive File Locks**), and **gate every worker commit through a read-only `subq-savant` (`thinking: high`) Red-Team review** before merging into `improvements-vN`.
 - **Recurring Autonomous Audits:** Fire a full Staff Audit Wave following [`docs/AUTONOMOUS_AUDIT_PLAYBOOK.md`](./AUTONOMOUS_AUDIT_PLAYBOOK.md) every **10 fix iterations**, whenever scores plateau (`< +0.15` across 3 waves), or on new Kotlin/AGP/Compose releases.
 
-## State at handoff (2026-12-13, after iteration 71 / all 24 queued WPs)
+## State at handoff (2026-12-13, after the audit-and-fix loop)
 
-- `main` = `91f7ad9`, **pushed to origin**. All six waves (`WP-0.1`..`WP-5.4`) are merged.
-- 71 loop iterations recorded. Live scores: NowInAndroid **88.05**, synth250 **100.00**.
-  Last full `./scripts/run-regression.sh` PASSED (ground truth NIA 9/9, synth 19/19) and
-  `./scripts/bench-corpus.sh` is **12/12 green** (gate + ratchet).
-- The post-wave ratchets caught four real regressions, all bisected and fixed rather than
-  papered over: `.module` selection dropping 1753 binary classes (`81132bf`, `b0fb22e`),
-  `FunctionN` arrow rendering costing 21 member bindings (`65c449f`), `JarScope` hiding
-  classes as a hard filter (`51b76cb`), and WP-3.4 losing 18 sqldelight call sites
-  (`91f7ad9`). One flaky counter test was serialized (`4fda56f`).
-- Warm startup was 257 ms against a 250 ms gate at the end of the queue; the optimization
-  pass (`8ea620d`) brought it to **202 ms** (NIA) / 257 ms (synth, gate 400).
-- Open issues: **#250** (tracking), **#493** (ground-truth expansion left), **#494** (I1
-  local-binding def/text mismatches), **#495** (I2 Strict false negatives).
-- Cache versions: `WORKSPACE_CACHE_VERSION` 50, `CACHE_FORMAT_VERSION` 40,
-  `ANDROID_RES_CACHE_VERSION` 10.
-- Startup: NIA cold ~1.65 s, warm ~0.20 s, RSS ~290 MB.
+- `main` = `c03e2d0` (+ docs), **pushed to origin**. The 24-package queue AND sixteen
+  audit-driven follow-up waves are merged.
+- Live scores: NowInAndroid **88.06**, synth250 **100.00**. `./scripts/run-regression.sh`
+  PASSED (ground truth NIA 9/9, synth 19/19) and `./scripts/bench-corpus.sh` is
+  **12/12 green** (gate + ratchet).
+- Honest autocomplete yardstick (buffer truncated at the cursor, bottom-k anchors):
+  NIA top1 **57.2%** (was 43.25), synth **66.0%** (was 45.25), `expr.` dot-menu
+  **~40.8%** combined (was 14.2).
+- Warm startup: NIA ~190 ms (gate 250), synth ~213 ms (gate 400) after the #496 work.
+- Cache versions: `WORKSPACE_CACHE_VERSION` 53, `CACHE_FORMAT_VERSION` 41,
+  `ANDROID_RES_CACHE_VERSION` 10. `CACHE_FORMAT_VERSION` and `WORKSPACE_CACHE_VERSION`
+  MUST be bumped whenever their crates change - see AGENTS.md §3.6.
+- Remaining open work: **#250** (tracking), **#493** (ground-truth expansion needs
+  human-reviewed anchors), **#518** (blocked: the local Gradle cache lacks the test
+  artifacts that would move the metric).
+- Lesson reinforced this session: every ratchet failure was real. Bisect before re-anchoring;
+  five genuine regressions (`.module` classes, `FunctionN` members, `JarScope` filtering,
+  sqldelight calls, `u8` sort overflow) were found that way, and each re-anchor has a written
+  reason in its commit message.
 - VS Code extension lives in `editors/vscode-extension` (verified against real VS Code 1.150:
   multi-root integration test 4 passing, VSIX packaged and installed).
 
