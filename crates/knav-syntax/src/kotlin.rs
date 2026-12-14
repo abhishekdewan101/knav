@@ -4400,6 +4400,39 @@ impl<'a> KtCtx<'a> {
                                     return Some(body_hint);
                                 }
                             }
+                            // `val s by mutableStateOf(Settings())`: the delegate's element type
+                            // is the argument type, even when the Compose runtime JAR (and thus
+                            // `MutableState.getValue`) is unavailable.
+                            if matches!(
+                                segs.last().map(|s| s.as_str()),
+                                Some(
+                                    "mutableStateOf"
+                                        | "mutableIntStateOf"
+                                        | "mutableLongStateOf"
+                                        | "mutableFloatStateOf"
+                                        | "mutableDoubleStateOf"
+                                )
+                            ) {
+                                if let Some(mut arg_hint) = self.first_arg_init_hint(ch) {
+                                    if let InitExprHint::Chain { segments, .. } = &mut arg_hint {
+                                        if let Some(last) = segments.last_mut() {
+                                            *last = last
+                                                .split('(')
+                                                .next()
+                                                .unwrap_or(last.as_str())
+                                                .to_string();
+                                        }
+                                    }
+                                    return Some(InitExprHint::Delegated {
+                                        inner: Box::new(arg_hint),
+                                    });
+                                }
+                                if let Some(arg_ty) = self.first_arg_simple_type(ch) {
+                                    return Some(InitExprHint::Delegated {
+                                        inner: Box::new(InitExprHint::KnownType(arg_ty)),
+                                    });
+                                }
+                            }
                         }
                     }
                     if let Some(inner) = self.extract_init_hint(ch) {
@@ -4821,6 +4854,46 @@ impl<'a> KtCtx<'a> {
             if stmts.kind() == "statements" {
                 let mut sc = stmts.walk();
                 return stmts.children(&mut sc).filter(|s| is_code_node(*s)).last();
+            }
+        }
+        None
+    }
+
+    /// The init hint of the first positional argument (or trailing lambda body), so
+    /// `mutableStateOf(Settings())` can unwrap to the argument's own type.
+    fn first_arg_init_hint(&self, call_node: Node) -> Option<InitExprHint> {
+        let mut c = call_node.walk();
+        for ch in call_node.children(&mut c) {
+            if ch.kind() != "call_suffix" {
+                continue;
+            }
+            let mut sc = ch.walk();
+            for sub in ch.children(&mut sc) {
+                if matches!(sub.kind(), "lambda_literal" | "annotated_lambda") {
+                    return self
+                        .lambda_last_expression(sub)
+                        .and_then(|last| self.extract_init_hint(last));
+                }
+                if sub.kind() == "value_arguments" {
+                    let mut ac = sub.walk();
+                    for arg in sub.children(&mut ac) {
+                        if arg.kind() != "value_argument" {
+                            continue;
+                        }
+                        let mut vc = arg.walk();
+                        for v in arg.children(&mut vc) {
+                            if !is_code_node(v) {
+                                continue;
+                            }
+                            if matches!(v.kind(), "lambda_literal" | "annotated_lambda") {
+                                return self
+                                    .lambda_last_expression(v)
+                                    .and_then(|last| self.extract_init_hint(last));
+                            }
+                            return self.extract_init_hint(v);
+                        }
+                    }
+                }
             }
         }
         None
@@ -5625,6 +5698,33 @@ fun e() {
                 p.locals
             );
         }
+    }
+
+    /// `val s by mutableStateOf(Settings())` must type `s` as `Settings`, not as the unknown
+    /// delegate: Compose's runtime JAR may not be indexed.
+    #[test]
+    fn direct_mutable_state_delegates_to_the_argument_type() {
+        let src = r#"package p
+class Settings
+val s by mutableStateOf(Settings())
+"#;
+        let p = parse_kotlin(src);
+        let hint = p
+            .decls
+            .iter()
+            .find(|d| d.name == "s")
+            .and_then(|d| d.init_hint.as_ref())
+            .expect("init hint for `s`");
+        assert_eq!(
+            hint,
+            &InitExprHint::Delegated {
+                inner: Box::new(InitExprHint::Chain {
+                    segments: vec!["Settings".to_string()],
+                    last_is_call: true,
+                    type_args: Vec::new(),
+                }),
+            }
+        );
     }
 
     /// #442.1/#442.2: `rememberSaveable`, primitive `mutable*StateOf` factories and the
