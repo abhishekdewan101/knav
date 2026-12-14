@@ -14,7 +14,7 @@ Read this first, then `AGENTS.md`, `docs/SWARM_WORK_QUEUE.md`, `docs/AUTONOMOUS_
 
 ## State at handoff (2026-12-13, 11:30 PM close-out)
 
-- `main` = `ad72497`. Working tree clean (only the untracked `.pi/` session dir). The
+- `main` = `3da844d`. Working tree clean (only the untracked `.pi/` session dir). The
   `preserve/release-6caec64` branch holds a release-prep commit that this OAuth token could
   not push (missing `workflow` scope for `.github/workflows/release.yml`).
 - All 24 queued WPs plus Waves 7-21 are merged. No agent is running and the only git worktree is the main checkout.
@@ -47,6 +47,15 @@ verified P2s are tracked here until they are fixed:
 - Invariant suppression is keyed on the correctness sample while I4/I5 use the flat sample.
 - VS Code Windows command lookup can append `PATHEXT` twice; installer checksum
   verification is skipped when the manifest lacks the archive.
+
+## Audit loop state (wave 5 running)
+
+- Audit waves 3 and 4 are complete: all confirmed P0/P1 findings are fixed (see the P2
+  backlog above for what remains). Wave 4 still produced a P1, so the two-consecutive-dry-wave
+  stop condition is not met yet; wave 5 is the next convergence check.
+- `#511` dot-menu remains at 23.3% on NIA. Every ordering experiment so far (popularity before
+  tier, dropping in-file promotion) regressed it, so the next attempt needs chain lookahead or
+  better receiver inference rather than another comparator tweak.
 
 ## Scheduled close-out (2026-12-13)
 
