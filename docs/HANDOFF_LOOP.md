@@ -14,7 +14,9 @@ Read this first, then `AGENTS.md`, `docs/SWARM_WORK_QUEUE.md`, `docs/AUTONOMOUS_
 
 ## State at handoff (2026-12-13, 11:30 PM close-out)
 
-- `main` = `80833d6`. Working tree clean (only the untracked `.pi/` session dir).
+- `main` = `ad72497`. Working tree clean (only the untracked `.pi/` session dir). The
+  `preserve/release-6caec64` branch holds a release-prep commit that this OAuth token could
+  not push (missing `workflow` scope for `.github/workflows/release.yml`).
 - All 24 queued WPs plus Waves 7-21 are merged. No agent is running and the only git worktree is the main checkout.
 - Wave 21 re-anchored the remaining 10 corpus baselines: the recorded 12-app completion Top-1 is now
   **56.35%** (was 52.94% recorded / 56.48% live before the sync). `scripts/update-progress.py --check` is clean.
@@ -22,9 +24,9 @@ Read this first, then `AGENTS.md`, `docs/SWARM_WORK_QUEUE.md`, `docs/AUTONOMOUS_
   (`GRADLE_USER_HOME=.bench/maven-cache`), and `expr.` dot-menu misses are now sampled in the bench report
   (`sample_zero_prefix_misses`) so #511 can be tuned from data instead of guessed ordering.
 - Verified at this commit: `./scripts/run-regression.sh` **PASSED** (ground truth NIA 9/9, synth 19/19) and `./scripts/bench-corpus.sh` **12/12** (gate + ratchet).
-- Headline numbers: NIA KNAV Score **88.06**, synth **100.00**; honest completion top1 **63.75%** NIA / **77.75%** synth (12-app avg 56.48%); warm index ~182 ms NIA (gate 250) and ~215 ms synth (gate 400).
+- Headline numbers: NIA KNAV Score **88.06**, synth **100.00**; honest completion top1 **63.25%** NIA / **77.75%** synth (12-app avg 56.31%); warm index ~110-145 ms NIA (gate 250) and ~215 ms synth (gate 400) after the stamp-validated `WorkspaceModel` cache.
 - Cache versions: `WORKSPACE_CACHE_VERSION` 53, `CACHE_FORMAT_VERSION` 41, `ANDROID_RES_CACHE_VERSION` 11. Bump the matching one whenever its crate's serialized output changes (AGENTS.md §3.6).
-- Open issues: **#250** (tracking), **#493** (ground-truth expansion needs human-reviewed anchors), **#511** (proximity ordering tried and reverted - it did not raise the metric; needs instrumentation first), **#518** (blocked: this machine's Gradle cache lacks the test artifacts that would move the metric).
+- Open issues: **#250** (tracking), **#493** (ground-truth expansion needs human-reviewed anchors), **#511** (dot-menu ranking still 23.3% on NIA; popularity/tier and in-file experiments both regressed, so it needs lookahead or better receiver inference). **#518** is closed by `e15430c`: the model cache takes warm startup from ~413 ms to ~182 ms with the full 179-library warmed cache (145 ms on the default cache).
 - **Unmerged leftover branches** (pre-existing, not from this session's queue - inspect before deleting):
   - `fix/v56-indexing-suffix` (1 commit: the #408 uniqueness test, superseded by the merged fix)
   - `fix/v66-gradle-android` (1 commit: "Fix Gradle and Android variants")
