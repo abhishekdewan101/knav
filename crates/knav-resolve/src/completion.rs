@@ -11,7 +11,7 @@ use crate::resolve::{
     resolve_qualifier_as_binary_fqn, resolve_qualifier_as_type_decl, resolve_type_target_with_mode,
     resolved_supertype_bindings, SupertypeTextCache,
 };
-use crate::types::TypeExpr;
+use crate::types::{TypeExpr, infer_stdlib_step};
 use knav_android::ResourceKind;
 use knav_binary::{BinaryClass, BinaryClassKind, BinaryMember};
 use knav_index::{DeclId, FileId, WorkspaceIndex};
@@ -3116,12 +3116,7 @@ fn try_complete_android_resource(
         return false;
     }
 
-    let preferred_mods: FxHashSet<u32> = idx
-        .project
-        .module_search_order(file.module_id)
-        .into_iter()
-        .map(|m| m.0)
-        .collect();
+    let preferred_mods = module_search_ranks(idx, file.module_id);
     push_android_resource_candidates(
         idx,
         res_kind,
@@ -3133,6 +3128,17 @@ fn try_complete_android_resource(
     true
 }
 
+/// Module id -> distance from `from` in dependency search order, capped to the two-digit
+/// completion tier. The first entry is the file's own module, so it ranks 0.
+fn module_search_ranks(idx: &WorkspaceIndex, from: knav_project::ModuleId) -> FxHashMap<u32, u8> {
+    idx.project
+        .module_search_order(from)
+        .into_iter()
+        .enumerate()
+        .map(|(rank, m)| (m.0, rank.min(97) as u8))
+        .collect()
+}
+
 /// Push the `AndroidResourceIndex` entries of one kind matching `prefix`. Shared by the
 /// Kotlin/Java `R.<kind>.<cursor>` path and the Android XML reference path so both rank and
 /// filter resources identically.
@@ -3141,7 +3147,7 @@ fn push_android_resource_candidates(
     res_kind: ResourceKind,
     prefix: &str,
     explicit_ns: Option<&str>,
-    preferred_mods: &FxHashSet<u32>,
+    preferred_mods: &FxHashMap<u32, u8>,
     out: &mut CandidateCollector,
 ) {
     let prefix_lower = prefix.to_lowercase();
@@ -3154,11 +3160,9 @@ fn push_android_resource_candidates(
                 continue;
             }
         }
-        let prio = if preferred_mods.contains(&entry.module_id) {
-            0
-        } else {
-            2
-        };
+        // Module distance, not a binary in/out: a resource in the current module must
+        // outrank an identically named one from a transitive dependency.
+        let prio = preferred_mods.get(&entry.module_id).copied().unwrap_or(98);
         let detail = entry
             .value_preview
             .clone()
@@ -3171,7 +3175,7 @@ fn push_android_resource_candidates(
                 .namespace
                 .as_ref()
                 .map(|ns| format!("Android resource (`{ns}`)")),
-            sort_priority: prio,
+            sort_priority: u16::from(prio),
             insert_text: None,
             is_snippet: false,
             is_deprecated: false,
@@ -3224,16 +3228,10 @@ pub fn complete_android_xml_at(
     }
 
     let canon = knav_index::canonicalize_best_effort(path);
-    let preferred_mods: FxHashSet<u32> = idx
+    let preferred_mods = idx
         .project
         .module_for_path(&canon)
-        .map(|m| {
-            idx.project
-                .module_search_order(m)
-                .into_iter()
-                .map(|m| m.0)
-                .collect()
-        })
+        .map(|m| module_search_ranks(idx, m))
         .unwrap_or_default();
     let mut collector = CandidateCollector::new(MAX_COMPLETION_ITEMS, String::new(), None);
 
@@ -3299,7 +3297,7 @@ fn complete_xml_reference_token(
     idx: &WorkspaceIndex,
     sigil: char,
     body: &str,
-    preferred_mods: &FxHashSet<u32>,
+    preferred_mods: &FxHashMap<u32, u8>,
     out: &mut CandidateCollector,
 ) -> bool {
     let rest = body.strip_prefix('+').unwrap_or(body);
@@ -3383,7 +3381,7 @@ fn complete_xml_reference_token(
 fn complete_xml_attribute_name(
     idx: &WorkspaceIndex,
     token: &str,
-    preferred_mods: &FxHashSet<u32>,
+    preferred_mods: &FxHashMap<u32, u8>,
     out: &mut CandidateCollector,
 ) {
     let Some((ns_prefix, attr_prefix)) = token.split_once(':') else {
@@ -3412,11 +3410,7 @@ fn complete_xml_attribute_name(
         if !matches_prefix(name, &attr_prefix_lower) {
             continue;
         }
-        let prio = if preferred_mods.contains(&entry.module_id) {
-            0
-        } else {
-            2
-        };
+        let prio = preferred_mods.get(&entry.module_id).copied().unwrap_or(98);
         out.push(CompletionCandidate {
             label: name.to_string(),
             kind: CompletionKind::Property,
@@ -3425,7 +3419,7 @@ fn complete_xml_attribute_name(
                 .namespace
                 .as_ref()
                 .map(|ns| format!("Android attribute (`{ns}`)")),
-            sort_priority: prio,
+            sort_priority: u16::from(prio),
             insert_text: None,
             is_snippet: false,
             is_deprecated: false,
@@ -3785,6 +3779,24 @@ fn complete_member(
         recv_info = numeric_literal_receiver_type(&chain[0]).map(|t| (t, false));
     }
 
+    // Last resort for an incomplete buffer: tree-sitter error recovery drops an unclosed
+    // class/function at EOF, so the summary can have no enclosing declaration at all and the
+    // ordinary resolver has nothing to bind the receiver to. Recover the receiver type from
+    // the visible source text (an explicit `name: Type`, or a `val name = expr` initializer).
+    // Only an empty prefix is affected, so this can never displace an already-ranked candidate.
+    if recv_info.is_none() && prefix.is_empty() && chain.len() == 1 {
+        if let Some(recovered) = textual_receiver_type(
+            idx,
+            file_id,
+            source_text_for_completion,
+            cursor_byte,
+            &chain[0],
+            0,
+            &mut Vec::new(),
+        ) {
+            recv_info = Some(recovered);
+        }
+    }
     let receiver_inferred = recv_info.is_some();
     if let Some((rt, is_type_ref)) = recv_info {
         let static_only = is_type_ref && !is_callable_ref;
@@ -3864,6 +3876,321 @@ fn complete_member(
             ));
         }
     }
+}
+
+/// Recover a receiver type from source text when the syntax summary lost its enclosing
+/// declaration (an unclosed block at EOF makes tree-sitter report only an ERROR node).
+///
+/// This is deliberately a *last resort*: it only runs for `expr.` with an empty prefix and
+/// only reads declarations that appear before the cursor. It understands the two shapes that
+/// dominate real editing buffers: an explicitly typed binding (`private val repo: Repo`) and a
+/// simple initializer chain (`val items = repo.fetchItems()`), recursively.
+fn textual_receiver_type(
+    idx: &WorkspaceIndex,
+    file_id: FileId,
+    source_text: &str,
+    cursor_byte: u32,
+    name: &str,
+    depth: u8,
+    visiting: &mut Vec<String>,
+) -> Option<(TypeExpr, bool)> {
+    if depth > 8 || name.is_empty() || visiting.iter().any(|n| n == name) {
+        return None;
+    }
+    visiting.push(name.to_string());
+    let found = textual_decl_of(idx, file_id, source_text, cursor_byte, name, depth, visiting);
+    visiting.pop();
+    found
+}
+
+fn textual_decl_of(
+    idx: &WorkspaceIndex,
+    file_id: FileId,
+    source_text: &str,
+    cursor_byte: u32,
+    name: &str,
+    depth: u8,
+    visiting: &mut Vec<String>,
+) -> Option<(TypeExpr, bool)> {
+    let before = &source_text[..cursor_byte as usize];
+
+    // The nearest declaration wins: scan every `val name` / `var name` / `name:` occurrence
+    // and keep the last one before the cursor.
+    let mut best: Option<(usize, &str)> = None; // (position, rest after the name)
+    for kw in ["val ", "var "] {
+        let needle = format!("{kw}{name}");
+        for (pos, _) in before.match_indices(&needle) {
+            let after = pos + needle.len();
+            if before[after..]
+                .chars()
+                .next()
+                .is_some_and(|c| c.is_ascii_alphanumeric() || c == '_')
+            {
+                continue;
+            }
+            if best.is_none_or(|(p, _)| pos > p) {
+                best = Some((pos, &before[after..]));
+            }
+        }
+    }
+    let colon = format!("{name}:");
+    for (pos, _) in before.match_indices(&colon) {
+        let prev = before[..pos].chars().next_back();
+        if prev.is_some_and(|c| c.is_ascii_alphanumeric() || c == '_' || c == '.') {
+            continue;
+        }
+        if best.is_none_or(|(p, _)| pos > p) {
+            best = Some((pos, &before[pos + name.len()..]));
+        }
+    }
+
+    let (_, rest) = best?;
+    let line = rest.split('\n').next().unwrap_or(rest).trim_start();
+    if let Some(ty) = line.strip_prefix(':').and_then(take_type_text) {
+        return Some((TypeExpr::parse(&ty), false));
+    }
+    if let Some(init) = line.strip_prefix('=') {
+        let init = init.split("//").next().unwrap_or(init).trim();
+        let ty = infer_textual_expr_type(idx, file_id, source_text, cursor_byte, init, depth, visiting)?;
+        return Some((ty, false));
+    }
+    // A `val name` without `: Type` or `= expr` visible on this line (multi-line initializer).
+    None
+}
+
+/// Consume a type expression starting at `s`, stopping at the first top-level delimiter that
+/// ends a declaration header (`,` `)` `=` `{` `}` `;` newline or a comment).
+fn take_type_text(s: &str) -> Option<String> {
+    let mut out = String::new();
+    let mut depth = 0i32;
+    let mut prev = '\0';
+    for ch in s.chars() {
+        match ch {
+            '<' | '(' | '[' => {
+                depth += 1;
+                out.push(ch);
+            }
+            '>' if prev == '-' => out.push(ch),
+            '>' | ')' | ']' => {
+                if depth == 0 {
+                    break;
+                }
+                depth -= 1;
+                out.push(ch);
+            }
+            ',' | '=' | '{' | '}' | ';' | '\n' if depth == 0 => break,
+            '/' if depth == 0 && out.ends_with(' ') => break,
+            _ => out.push(ch),
+        }
+        prev = ch;
+    }
+    let ty = out.trim().to_string();
+    (!ty.is_empty()).then_some(ty)
+}
+
+/// Infer the type of a small initializer expression: `Foo(...)`, `root.a().b`, a literal, or a
+/// bare identifier. Uses the resolver for real members and the shared stdlib steps for
+/// collection transforms, so it does not grow a second type system of its own.
+fn infer_textual_expr_type(
+    idx: &WorkspaceIndex,
+    file_id: FileId,
+    source_text: &str,
+    cursor_byte: u32,
+    expr: &str,
+    depth: u8,
+    visiting: &mut Vec<String>,
+) -> Option<TypeExpr> {
+    let expr = expr.trim().trim_end_matches(';').trim();
+    if expr.is_empty() {
+        return None;
+    }
+    let first = expr.chars().next()?;
+    if first == '"' {
+        return Some(TypeExpr::parse("String"));
+    }
+    if first == '\'' {
+        return Some(TypeExpr::parse("Char"));
+    }
+    if first.is_ascii_digit() {
+        return Some(TypeExpr::parse(if expr.contains('.') { "Double" } else { "Int" }));
+    }
+    if expr.starts_with("true") || expr.starts_with("false") {
+        return Some(TypeExpr::parse("Boolean"));
+    }
+
+    let bytes = expr.as_bytes();
+    let mut i = 0usize;
+    while i < bytes.len() && is_ident_byte(bytes[i]) {
+        i += 1;
+    }
+    let base = &expr[..i];
+    if base.is_empty() {
+        return None;
+    }
+    // Skip explicit type arguments on the root (`mutableStateOf<Foo>(...)`).
+    i = skip_ws(bytes, i);
+    if bytes.get(i) == Some(&b'<') {
+        i = skip_balanced(expr, i, '<', '>')?;
+    }
+    i = skip_ws(bytes, i);
+    let root_call = bytes.get(i) == Some(&b'(');
+
+    let mut ty = if root_call && first.is_uppercase() {
+        // Constructor call: the receiver type is the constructed type itself.
+        return Some(TypeExpr::parse(base));
+    } else {
+        textual_root_type(idx, file_id, source_text, cursor_byte, base, depth, visiting)?
+    };
+    if root_call {
+        // A lowercase factory call (`listOf(...)`, `makeBag()`): keep the declared return type
+        // when the root resolved to a callable, otherwise there is nothing better to do.
+        if let Some(ret) = infer_stdlib_step(&ty, base) {
+            ty = ret;
+        }
+        i = skip_balanced(expr, i, '(', ')')?;
+    }
+
+    while i < bytes.len() {
+        i = skip_ws(bytes, i);
+        if bytes.get(i) != Some(&b'.') {
+            break;
+        }
+        i += 1;
+        i = skip_ws(bytes, i);
+        let start = i;
+        while i < bytes.len() && is_ident_byte(bytes[i]) {
+            i += 1;
+        }
+        let seg = &expr[start..i];
+        if seg.is_empty() {
+            break;
+        }
+        i = skip_ws(bytes, i);
+        let is_call = bytes.get(i) == Some(&b'(');
+        if is_call {
+            i = skip_balanced(expr, i, '(', ')')?;
+        }
+        ty = if let Some(next) = infer_stdlib_step(&ty, seg) {
+            next
+        } else {
+            textual_member_type(idx, file_id, &ty, seg)?
+        };
+        if is_call {
+            // Already consumed the argument list; the member's return type is the call type.
+        }
+    }
+    Some(ty)
+}
+
+fn textual_root_type(
+    idx: &WorkspaceIndex,
+    file_id: FileId,
+    source_text: &str,
+    cursor_byte: u32,
+    name: &str,
+    depth: u8,
+    visiting: &mut Vec<String>,
+) -> Option<TypeExpr> {
+    // An uppercase root is usually a type/object/companion used as a qualifier.
+    if name.chars().next().is_some_and(|c| c.is_uppercase()) {
+        match resolve_type_target_with_mode(idx, file_id, name, None, ResolveMode::Lenient) {
+            Some(ResolvedTarget::WorkspaceDecl(did)) => {
+                return Some(TypeExpr::parse(&idx.decl(did).fqn));
+            }
+            Some(ResolvedTarget::BinarySymbol { fqn, .. }) => {
+                return Some(TypeExpr::parse(&fqn));
+            }
+            _ => {}
+        }
+    }
+    textual_receiver_type(idx, file_id, source_text, cursor_byte, name, depth + 1, visiting)
+        .map(|(ty, _)| ty)
+}
+
+fn textual_member_type(
+    idx: &WorkspaceIndex,
+    file_id: FileId,
+    recv: &TypeExpr,
+    seg: &str,
+) -> Option<TypeExpr> {
+    match resolve_member_on_type_with_mode(
+        idx,
+        file_id,
+        recv,
+        seg,
+        None,
+        None,
+        ResolveMode::Lenient,
+        true,
+        false,
+    )? {
+        ResolvedTarget::WorkspaceDecl(did) => {
+            let d = idx.decl(did);
+            if d.kind.is_type() {
+                Some(TypeExpr::parse(&d.fqn))
+            } else {
+                d.return_type.as_deref().map(TypeExpr::parse)
+            }
+        }
+        ResolvedTarget::BinarySymbol {
+            fqn,
+            member_name: Some(member_name),
+            member_index,
+        } => {
+            let cls = idx.binary.lookup_fqn(&fqn)?;
+            let member = cls.members.get(member_index? as usize)?;
+            let _ = member_name;
+            let mapping: Vec<(String, String)> = cls
+                .type_params
+                .iter()
+                .enumerate()
+                .filter_map(|(i, p)| recv.args.get(i).map(|a| (p.clone(), a.clone())))
+                .collect();
+            Some(
+                TypeExpr::parse(&knav_binary::format_binary_type_display(
+                    &member.return_type,
+                ))
+                .substitute(&mapping),
+            )
+        }
+        _ => None,
+    }
+}
+
+fn skip_ws(bytes: &[u8], mut i: usize) -> usize {
+    while i < bytes.len() && (bytes[i] as char).is_whitespace() {
+        i += 1;
+    }
+    i
+}
+
+/// Byte offset just past the balanced `open`..`close` group starting at `start`.
+fn skip_balanced(s: &str, start: usize, open: char, close: char) -> Option<usize> {
+    let mut depth = 0i32;
+    let mut quote: Option<char> = None;
+    let mut prev = '\0';
+    for (off, ch) in s[start..].char_indices() {
+        if let Some(q) = quote {
+            if ch == q && prev != '\\' {
+                quote = None;
+            }
+            prev = ch;
+            continue;
+        }
+        match ch {
+            '"' | '\'' => quote = Some(ch),
+            c if c == open => depth += 1,
+            c if c == close => {
+                depth -= 1;
+                if depth == 0 {
+                    return Some(start + off + ch.len_utf8());
+                }
+            }
+            _ => {}
+        }
+        prev = ch;
+    }
+    None
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -8717,6 +9044,107 @@ mod scope_regression_tests {
         let line_start = before.rfind('\n').map(|i| i + 1).unwrap_or(0);
         let col = (caret - line_start) as u32;
         complete_at(&idx, fid, &src, line, col).items
+    }
+
+    #[test]
+    fn android_resource_from_the_current_module_outranks_a_dependency() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        std::fs::write(
+            root.join("settings.gradle.kts"),
+            "include(\":app\")\ninclude(\":lib\")\n",
+        )
+        .unwrap();
+        std::fs::create_dir_all(root.join("app/src/main/kotlin/com/app")).unwrap();
+        std::fs::create_dir_all(root.join("app/src/main/res/values")).unwrap();
+        std::fs::create_dir_all(root.join("lib/src/main/res/values")).unwrap();
+        std::fs::write(
+            root.join("app/build.gradle.kts"),
+            "dependencies { implementation(project(\":lib\")) }\n",
+        )
+        .unwrap();
+        std::fs::write(root.join("lib/build.gradle.kts"), "").unwrap();
+        // The dependency's resource sorts first alphabetically; only module distance can
+        // put the caller's own resource before it.
+        std::fs::write(
+            root.join("app/src/main/res/values/strings.xml"),
+            "<resources><string name=\"zzz_app\">app</string></resources>",
+        )
+        .unwrap();
+        std::fs::write(
+            root.join("lib/src/main/res/values/strings.xml"),
+            "<resources><string name=\"aaa_lib\">lib</string></resources>",
+        )
+        .unwrap();
+        let src = "package com.app\nfun f() { val x = R.string. }\n";
+        let path = root.join("app/src/main/kotlin/com/app/Demo.kt");
+        std::fs::write(&path, src).unwrap();
+        let idx = WorkspaceIndex::build(
+            root,
+            BuildOptions {
+                use_disk_cache: false,
+                index_binaries: false,
+                static_project_only: true,
+            },
+        )
+        .unwrap();
+        let fid = idx.file_id_for_path(&path).unwrap();
+        let caret = src.find("R.string.").unwrap() + "R.string.".len();
+        let before = &src[..caret];
+        let line = before.matches('\n').count() as u32;
+        let col = before.rsplit('\n').next().map_or(0, |l| l.len()) as u32;
+        let labels: Vec<String> = complete_at(&idx, fid, src, line, col)
+            .items
+            .into_iter()
+            .map(|i| i.label)
+            .collect();
+        let app = labels.iter().position(|l| l == "zzz_app");
+        let lib = labels.iter().position(|l| l == "aaa_lib");
+        assert!(
+            matches!((app, lib), (Some(a), Some(b)) if a < b),
+            "{labels:?}"
+        );
+    }
+
+    #[test]
+    fn truncated_buffer_recovers_receiver_type_from_constructor_property() {
+        // An unclosed class/function at EOF loses every declaration in tree-sitter recovery,
+        // so `repo` has no indexed member to bind to. The explicit `: Repo` in the visible
+        // text must still resolve the dot menu.
+        let labels = complete_labels(
+            "package com.app\n\
+             interface Repo { suspend fun fetchItems(): Int }\n\
+             class Helper(private val repo: Repo) {\n\
+                 suspend fun f() {\n\
+                     val items = repo.|",
+        );
+        assert!(labels.iter().any(|l| l == "fetchItems"), "{labels:?}");
+    }
+
+    #[test]
+    fn truncated_buffer_recovers_local_type_through_an_initializer_chain() {
+        let labels = complete_labels(
+            "package com.app\n\
+             class Bag { val size: Int = 0 }\n\
+             interface Repo { fun makeBag(): Bag }\n\
+             class Helper(private val repo: Repo) {\n\
+                 fun f() {\n\
+                     val items = repo.makeBag()\n\
+                     items.|",
+        );
+        assert!(labels.iter().any(|l| l == "size"), "{labels:?}");
+    }
+
+    #[test]
+    fn truncated_buffer_recovers_local_type_through_a_stdlib_step() {
+        let labels = complete_labels(
+            "package com.app\n\
+             class Bag { val size: Int = 0 }\n\
+             fun f(boxes: List<Bag>) {\n\
+                 val first = boxes.first()\n\
+                 first.|",
+        );
+        assert!(labels.iter().any(|l| l == "size"), "{labels:?}");
     }
 
     #[test]
