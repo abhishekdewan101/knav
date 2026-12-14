@@ -762,9 +762,11 @@ fn build_artifact_resolution(
                     .rsplit_once(':')
                     .map(|(_, version)| version)
                     .unwrap_or(actual_label.as_str());
-                let substituted = v
-                    .as_deref()
-                    .is_some_and(|requested| requested != actual_version);
+                let substituted = v.as_deref().is_some_and(|requested| {
+                    requested != actual_version
+                        && !(is_version_range(requested)
+                            && version_satisfies_range(actual_version, requested))
+                });
                 if substituted {
                     let entry = format!("{label} -> {actual_version}");
                     report.version_substituted.push(entry.clone());
@@ -5667,6 +5669,30 @@ mod tests {
 
     /// A versionless coordinate pinned by a `platform(...)` BOM resolves under the pinned
     /// version, so the report must count it as resolved instead of leaving it unresolved.
+    #[test]
+    fn maven_version_range_satisfied_by_the_cached_version_is_not_substituted() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        write_bytecode_jar(
+            &root.join("com.ex/lib/1.5/h1/lib-1.5.jar"),
+            "com/ex/Lib.class",
+        );
+        let coords = vec![(
+            "com.ex".to_string(),
+            "lib".to_string(),
+            Some("[1.0,2.0)".to_string()),
+        )];
+        let (_libs, report) = resolve_cached_libraries_with_roots_reporting(
+            &coords,
+            &FxHashSet::default(),
+            root,
+            None,
+            true,
+        );
+        assert_eq!(report.resolved, 1, "range satisfied by 1.5: {report:?}");
+        assert!(report.version_substituted.is_empty(), "{report:?}");
+    }
+
     #[test]
     fn platform_bom_raises_a_transitive_version() {
         let tmp = tempfile::tempdir().unwrap();

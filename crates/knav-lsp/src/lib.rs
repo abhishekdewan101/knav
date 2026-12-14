@@ -1224,16 +1224,24 @@ impl LspEngine {
 
     /// Recursively sync a watched directory tree (CREATED events may name only the root).
     fn sync_watched_tree(&mut self, root: &Path, android_synthesis_dirty: &mut bool) {
-        let mut stack = vec![root.to_path_buf()];
-        while let Some(dir) = stack.pop() {
+        // Never follow symlinks (a cyclic symlink would re-enumerate the same tree
+        // exponentially) and bound the depth as a second guard.
+        const MAX_DEPTH: usize = 64;
+        let mut stack = vec![(root.to_path_buf(), 0usize)];
+        while let Some((dir, depth)) = stack.pop() {
             let Ok(entries) = std::fs::read_dir(&dir) else {
                 continue;
             };
             for entry in entries.flatten() {
                 let path = entry.path();
-                if path.is_dir() {
-                    stack.push(path);
-                } else if path.is_file() {
+                let Ok(file_type) = entry.file_type() else {
+                    continue;
+                };
+                if file_type.is_dir() {
+                    if depth < MAX_DEPTH {
+                        stack.push((path, depth + 1));
+                    }
+                } else if file_type.is_file() {
                     self.sync_watched_file(&path, android_synthesis_dirty);
                 }
             }
