@@ -6342,18 +6342,12 @@ fn infer_init_hint_type(
                         }
                         if matches!(recv_ty.simple_base(), "Map" | "MutableMap") {
                             // A `Map` lambda receives `Map.Entry<K, V>`, never `K`/`V` by
-                            // positional index (#235).
-                            if callee == "map" {
-                                if let (Some(k), Some(v)) =
-                                    (recv_ty.args.first(), recv_ty.args.get(1))
-                                {
-                                    return Some(TypeExpr::parse(&format!(
-                                        "Map.Entry<{k}, {v}>"
-                                    )));
-                                }
-                            }
-                            if let Some(arg) = recv_ty.args.get(*param_index) {
-                                return Some(TypeExpr::parse(arg));
+                            // positional index (#235). This also lets destructured
+                            // `forEach { (key, value) -> }` resolve each component.
+                            if let (Some(k), Some(v)) =
+                                (recv_ty.args.first(), recv_ty.args.get(1))
+                            {
+                                return Some(TypeExpr::parse(&format!("Map.Entry<{k}, {v}>")));
                             }
                         }
                         if let Some(elem) = recv_ty.unwrap_element_type() {

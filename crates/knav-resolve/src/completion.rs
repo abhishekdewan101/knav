@@ -10821,6 +10821,17 @@ mod scope_regression_tests {
     }
 
     #[test]
+    fn map_destructuring_completes_the_value_type() {
+        let labels = complete_labels(
+            "package p\n\nclass Item(val iconTextId: Int)\nfun f(m: Map<String, Item>) {\n    m.forEach { (key, item) ->\n        item.ico|\n    }\n}\n",
+        );
+        assert!(
+            labels.iter().any(|l| l == "iconTextId"),
+            "map value destructuring lost its type: {labels:?}"
+        );
+    }
+
+    #[test]
     fn mutable_state_delegate_completes_the_argument_type() {
         let labels = complete_labels(
             "package p\n\nclass ThemeSettings(val darkTheme: Boolean, val androidTheme: Boolean)\nfun <T> mutableStateOf(v: T): Any = v\n\nfun f() {\n    var themeSettings by mutableStateOf(ThemeSettings(true, false))\n    themeSettings.dar|\n}\n",
