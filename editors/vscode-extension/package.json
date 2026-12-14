@@ -51,6 +51,16 @@
           ".kts"
         ],
         "configuration": "./language-configuration.json"
+      },
+      {
+        "id": "java",
+        "aliases": [
+          "Java",
+          "java"
+        ],
+        "extensions": [
+          ".java"
+        ]
       }
     ],
     "grammars": [
