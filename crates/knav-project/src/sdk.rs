@@ -683,6 +683,7 @@ fn build_artifact_resolution(
     cache_root: Option<&Path>,
     maven_root: Option<&Path>,
     resolved_via: &FxHashMap<((String, String), Option<String>), (ArtifactRootKind, String)>,
+    bom_managed: &FxHashMap<(String, String), String>,
 ) -> ArtifactResolution {
     // Both platform kinds count as platforms for the report: ignore the enforced flag here.
     let platform_coords: FxHashSet<(String, String, Option<String>)> = platforms
@@ -738,7 +739,12 @@ fn build_artifact_resolution(
     for (g, a, v) in &declared {
         let label = declared_label(g, a, v.as_deref());
         report.declared += 1;
-        match resolved_via.get(&((g.clone(), a.clone()), v.clone())) {
+        // A versionless coordinate pinned by a `platform(...)` BOM resolves under the
+        // pinned version, not under `None`: report it as resolved instead of unresolved.
+        let effective_v = v
+            .clone()
+            .or_else(|| bom_managed.get(&(g.clone(), a.clone())).cloned());
+        match resolved_via.get(&((g.clone(), a.clone()), effective_v)) {
             Some((root_kind, actual_label)) => {
                 // The cache may satisfy a coordinate from another cached version. That is
                 // useful (a nearby version beats no classes at all), but it is not the
@@ -820,6 +826,7 @@ fn all_unresolved(
         platforms,
         roots.gradle_modules.as_deref(),
         roots.maven_local.as_deref(),
+        &FxHashMap::default(),
         &FxHashMap::default(),
     );
     report.scanned_roots = roots.scanned_roots();
@@ -1019,6 +1026,7 @@ fn resolve_cached_libraries_with_roots_reporting(
         Some(cache_root),
         maven_root,
         &resolved_via,
+        &bom,
     );
     diagnostics.finish();
     report.malformed = diagnostics.malformed;
@@ -5538,6 +5546,44 @@ mod tests {
             report.platforms_unresolved,
             vec!["androidx.compose:material-icons-bom:1.0.0".to_string()]
         );
+    }
+
+    /// A versionless coordinate pinned by a `platform(...)` BOM resolves under the pinned
+    /// version, so the report must count it as resolved instead of leaving it unresolved.
+    #[test]
+    fn bom_pinned_versionless_library_is_reported_resolved() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        write_pom(
+            &root.join("androidx.compose/compose-bom/2024.09.00/h1/compose-bom-2024.09.00.pom"),
+            r#"<project>
+  <groupId>androidx.compose</groupId><artifactId>compose-bom</artifactId>
+  <version>2024.09.00</version><packaging>pom</packaging>
+  <dependencyManagement><dependencies>
+    <dependency><groupId>androidx.compose.material3</groupId><artifactId>material3</artifactId><version>1.3.0</version></dependency>
+  </dependencies></dependencyManagement>
+</project>"#,
+        );
+        write_bytecode_jar(
+            &root.join("androidx.compose.material3/material3/1.3.0/h1/material3-1.3.0.jar"),
+            "androidx/compose/material3/Theme.class",
+        );
+        let bom = (
+            "androidx.compose".to_string(),
+            "compose-bom".to_string(),
+            Some("2024.09.00".to_string()),
+        );
+        let coords = vec![
+            bom.clone(),
+            ("androidx.compose.material3".to_string(), "material3".to_string(), None),
+        ];
+        let platforms: FxHashSet<PlatformCoordinate> =
+            [(bom.0, bom.1, bom.2, false)].into_iter().collect();
+        let (_libs, report) =
+            resolve_cached_libraries_with_roots_reporting(&coords, &platforms, root, None, true);
+        assert_eq!(report.declared, 1);
+        assert_eq!(report.resolved, 1, "BOM pin must count as resolved: {report:?}");
+        assert!(report.unresolved.is_empty(), "unexpected misses: {:?}", report.unresolved);
     }
 
     /// #518: a BOM declared on a test configuration pins versionless test dependencies and an

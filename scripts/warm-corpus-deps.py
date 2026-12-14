@@ -160,7 +160,9 @@ def module_entries(module_json: bytes) -> tuple[list[str], list[tuple[str, str, 
             if all(coordinate) and coordinate not in redirects:
                 redirects.append(coordinate)
         for entry in variant.get("files", []):
-            name = entry.get("name", "")
+            # `url` is the published file name; `name` can be a Gradle-internal alias
+            # (`foundation-release.aar` for `foundation-android-1.8.0-alpha07.aar`).
+            name = entry.get("url") or entry.get("name", "")
             if name.endswith(ARTIFACT_SUFFIXES) and not name.endswith(SKIP_SUFFIXES):
                 if name not in names:
                     names.append(name)
