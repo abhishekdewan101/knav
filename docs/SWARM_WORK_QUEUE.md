@@ -504,3 +504,25 @@ Each package must be measured before/after with `knav bench <repo> --queries 250
 - **`WP-14.4`** Release interned names of discarded warm-cache summaries.
 - **`WP-14.5`** RAII / explicit `JarScope` installation (no cross-file or rayon leakage).
 - **`WP-14.6`** Invalidate the scope fast-path key when `module_jars` is rebuilt (ABA).
+
+---
+
+## Wave 19 - Artifact-Resolution Audit (`#554`-`#559`)
+
+> Sliced from the read-only Gradle/artifact-resolution audit. Every package locks `crates/knav-project/src/sdk.rs` (some also `gradle_static.rs`) and they are **strictly serialized** on `sdk.rs`.
+
+| WP | Issue | Lock | Cache Bump |
+| --- | --- | --- | --- |
+| `WP-19.1` | #555 | `sdk.rs` | None |
+| `WP-19.2` | #554 | `sdk.rs`, `gradle_static.rs` (`[SERIALIZE]`) | None |
+| `WP-19.3` | #556 | `sdk.rs` (`[SERIALIZE]`) | None |
+| `WP-19.4` | #557 | `sdk.rs`, `gradle_static.rs` (`[SERIALIZE]`) | None |
+| `WP-19.5` | #559 | `sdk.rs` (`[SERIALIZE]`) | None |
+| `WP-19.6` | #558 | `sdk.rs` (`[SERIALIZE]`) | None |
+
+- **`WP-19.1`** Report a substituted version separately from resolved.
+- **`WP-19.2`** Exclude BOM/platform coordinates from the library resolution counts.
+- **`WP-19.3`** Keep every declared version per `group:artifact`.
+- **`WP-19.4`** `enforcedPlatform` overrides `platform`.
+- **`WP-19.5`** Record malformed POM/`.module` parses instead of silently skipping.
+- **`WP-19.6`** Deterministic artifact selection inside a version directory.
