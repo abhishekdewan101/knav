@@ -62,6 +62,7 @@ pub fn discover_static(root: &Path) -> Result<WorkspaceModel> {
         ModuleInfo,
         Option<u32>,
         Vec<(String, String, Option<String>)>,
+        Vec<(String, String, Option<String>)>,
     )> = raw_modules
         .par_iter()
         .enumerate()
@@ -92,16 +93,20 @@ pub fn discover_static(root: &Path) -> Result<WorkspaceModel> {
     let mut modules = Vec::with_capacity(parsed.len());
     let mut preferred_sdk: Option<u32> = None;
     let mut all_coords: Vec<(String, String, Option<String>)> = Vec::new();
+    // `platform(...)` / `enforcedPlatform(...)` coordinates are constraint platforms (BOMs),
+    // not libraries: the artifact report counts them separately (#554).
+    let mut all_platforms: FxHashSet<(String, String, Option<String>)> = FxHashSet::default();
     // Each module's own external coordinates, in ModuleId order. Kept so per-module
     // classpaths can be populated after the workspace-wide artifact resolution below.
     let mut module_coords: Vec<Vec<(String, String, Option<String>)>> =
         Vec::with_capacity(parsed.len());
 
-    for (m, sdk_ver, coords) in parsed {
+    for (m, sdk_ver, coords, platforms) in parsed {
         if let Some(v) = sdk_ver {
             preferred_sdk = Some(preferred_sdk.map_or(v, |prev| prev.max(v)));
         }
         all_coords.extend(coords.iter().cloned());
+        all_platforms.extend(platforms);
         module_coords.push(coords);
         modules.push(m);
     }
@@ -145,11 +150,12 @@ pub fn discover_static(root: &Path) -> Result<WorkspaceModel> {
     let mut conflict_entries: FxHashMap<(String, String, Option<String>), Vec<LibraryEntry>> =
         FxHashMap::default();
     for coord in &conflict_coords {
-        let resolved = crate::sdk::resolve_cached_libraries_scoped_for(
+        let resolved = crate::sdk::resolve_cached_libraries_scoped_for_with_platforms(
             root,
             std::slice::from_ref(coord),
             &scoped_imports,
             has_android_module,
+            &all_platforms,
         );
         let entries: Vec<LibraryEntry> = resolved
             .into_iter()
@@ -157,8 +163,12 @@ pub fn discover_static(root: &Path) -> Result<WorkspaceModel> {
             .collect();
         conflict_entries.insert(coord.clone(), entries);
     }
-    let mut global_libraries =
-        crate::sdk::resolve_cached_libraries_scoped(root, &all_coords, &scoped_imports);
+    let mut global_libraries = crate::sdk::resolve_cached_libraries_scoped_with_platforms(
+        root,
+        &all_coords,
+        &scoped_imports,
+        &all_platforms,
+    );
     // Add the extra versions before any platform/JDK entry is inserted so JarId order stays
     // deterministic (sorted by path) regardless of hash-map iteration.
     for coord in &conflict_coords {
@@ -1363,6 +1373,7 @@ fn parse_module(
     ModuleInfo,
     Option<u32>,
     Vec<(String, String, Option<String>)>,
+    Vec<(String, String, Option<String>)>,
 ) {
     let build_file = ["build.gradle.kts", "build.gradle"]
         .iter()
@@ -1375,6 +1386,7 @@ fn parse_module(
     let mut compile_sdk = None;
     let mut deps_set: FxHashMap<(ModuleId, bool), bool> = FxHashMap::default();
     let mut coords: Vec<(String, String, Option<String>)> = Vec::new();
+    let mut platforms: FxHashSet<(String, String, Option<String>)> = FxHashSet::default();
     let mut generated = GeneratedArtifacts::default();
     let mut compose_package: Option<String> = None;
 
@@ -1429,6 +1441,7 @@ fn parse_module(
                 dependency_substitutions,
                 &mut deps_set,
                 &mut coords,
+                &mut platforms,
             );
 
             // Convention plugins applied by id or version-catalog alias inject project deps.
@@ -1495,6 +1508,7 @@ fn parse_module(
                     dependency_substitutions,
                     &mut deps_set,
                     &mut coords,
+                    &mut platforms,
                 );
             }
         }
@@ -1509,6 +1523,8 @@ fn parse_module(
     // `libs.bom`); resolve each once.
     let mut seen_coords: FxHashSet<(String, String, Option<String>)> = FxHashSet::default();
     coords.retain(|c| seen_coords.insert(c.clone()));
+    let mut platforms: Vec<(String, String, Option<String>)> = platforms.into_iter().collect();
+    platforms.sort();
 
     generated.finish();
     let source_sets =
@@ -1554,6 +1570,7 @@ fn parse_module(
         },
         compile_sdk,
         coords,
+        platforms,
     )
 }
 
@@ -1882,6 +1899,7 @@ fn collect_dependency_coords(
     dependency_substitutions: &FxHashMap<(String, String), String>,
     deps_set: &mut FxHashMap<(ModuleId, bool), bool>,
     coords: &mut Vec<(String, String, Option<String>)>,
+    platforms: &mut FxHashSet<(String, String, Option<String>)>,
 ) {
     let test_ranges = test_source_set_ranges(text);
     let in_test_source_set = |pos: usize| test_ranges.iter().any(|&(s, e)| pos > s && pos < e);
@@ -1921,8 +1939,8 @@ fn collect_dependency_coords(
 
     // `platform(...)` / `enforcedPlatform(...)` import a BOM whose `dependencyManagement` pins
     // versionless dependents. Record the BOM coordinate explicitly (deduplicated) so SDK
-    // resolution can pre-resolve its constraints. There is no separate model field: BOMs travel
-    // through the normal coordinate channel and `sdk.rs` recognizes them by their POM.
+    // resolution can pre-resolve its constraints, and mark it as a platform so it is never
+    // reported as an unresolved library (#554).
     for cap in regex_dep_platform().captures_iter(text) {
         let arg = cap[1].trim();
         let coord = if let Some(alias) = arg.strip_prefix("libs.") {
@@ -1941,6 +1959,7 @@ fn collect_dependency_coords(
             })
         };
         if let Some(coord) = coord {
+            platforms.insert(coord.clone());
             if !coords.contains(&coord) {
                 coords.push(coord);
             }
@@ -5597,8 +5616,8 @@ mod tests {
     use crate::source_set_distance;
     use tempfile::tempdir;
 
-    /// Run `parse_module` with minimal lookup tables and return the module plus its external
-    /// dependency coordinates (the third tuple element normally consumed by SDK discovery).
+    /// Run `parse_module` with minimal lookup tables and return the module, its external
+    /// dependency coordinates and its platform (BOM) coordinates.
     fn parse_module_deps(
         root: &Path,
         module_dir: &Path,
@@ -5607,14 +5626,18 @@ mod tests {
         build_constants: &FxHashMap<String, String>,
         gradle_properties: &FxHashMap<String, String>,
         projects: &[(&str, ModuleId)],
-    ) -> (ModuleInfo, Vec<(String, String, Option<String>)>) {
+    ) -> (
+        ModuleInfo,
+        Vec<(String, String, Option<String>)>,
+        Vec<(String, String, Option<String>)>,
+    ) {
         let mut path_to_id: FxHashMap<String, ModuleId> = FxHashMap::default();
         path_to_id.insert(gradle_path.to_string(), ModuleId(0));
         for (path, id) in projects {
             path_to_id.insert((*path).to_string(), *id);
         }
         let accessor = gradle_path_to_accessor(gradle_path);
-        let (module, _, coords) = parse_module(
+        let (module, _, coords, platforms) = parse_module(
             ModuleId(0),
             gradle_path,
             &accessor,
@@ -5632,7 +5655,7 @@ mod tests {
             &FxHashMap::default(),
             None,
         );
-        (module, coords)
+        (module, coords, platforms)
     }
 
     fn test_module(id: u32, path: &str, deps: Vec<ModuleDep>) -> ModuleInfo {
@@ -8457,7 +8480,7 @@ android-application = { id = "com.android.application", version.ref = "kotlin" }
         .unwrap();
 
         let catalog = parse_version_catalogs(root);
-        let (_, coords) = parse_module_deps(
+        let (_, coords, _) = parse_module_deps(
             root,
             &module,
             ":app",
@@ -8509,7 +8532,7 @@ android-application = { id = "com.android.application", version.ref = "kotlin" }
         .unwrap();
 
         let catalog = VersionCatalog::default();
-        let (parsed, coords) = parse_module_deps(
+        let (parsed, coords, _) = parse_module_deps(
             root,
             &module,
             ":app",
@@ -8567,7 +8590,7 @@ android-application = { id = "com.android.application", version.ref = "kotlin" }
         constants.insert("version".to_string(), "1.2.3".to_string());
         let mut properties = FxHashMap::default();
         properties.insert("lint_version".to_string(), "31.0.0".to_string());
-        let (_, coords) = parse_module_deps(
+        let (_, coords, _) = parse_module_deps(
             root,
             &module,
             ":app",
@@ -8624,7 +8647,7 @@ android-application = { id = "com.android.application", version.ref = "kotlin" }
                 Some("2024.09.00".to_string()),
             ),
         );
-        let (_, coords) = parse_module_deps(
+        let (_, coords, platforms) = parse_module_deps(
             root,
             &module,
             ":app",
@@ -8636,6 +8659,23 @@ android-application = { id = "com.android.application", version.ref = "kotlin" }
         let count = |artifact: &str| coords.iter().filter(|(_, a, _)| a == artifact).count();
         assert_eq!(count("compose-bom"), 1, "{coords:?}");
         assert_eq!(count("other-bom"), 1, "{coords:?}");
+        assert!(
+            platforms.iter().any(|(g, a, v)| g == "androidx.compose"
+                && a == "compose-bom"
+                && v.as_deref() == Some("2024.09.00")),
+            "catalog platform alias must be marked as a platform: {platforms:?}"
+        );
+        assert!(
+            platforms
+                .iter()
+                .any(|(g, a, _)| g == "com.ex" && a == "other-bom"),
+            "enforcedPlatform must be marked as a platform: {platforms:?}"
+        );
+        assert_eq!(
+            platforms.len(),
+            2,
+            "only BOM coordinates are platforms: {platforms:?}"
+        );
         assert!(
             coords.contains(&(
                 "androidx.compose.material3".to_string(),
@@ -8685,7 +8725,7 @@ android-application = { id = "com.android.application", version.ref = "kotlin" }
                 Some("3.6.1".to_string()),
             ),
         );
-        let (_, coords) = parse_module_deps(
+        let (_, coords, _) = parse_module_deps(
             root,
             &module,
             ":app",
@@ -8763,7 +8803,7 @@ android-application = { id = "com.android.application", version.ref = "kotlin" }
         )
         .unwrap();
 
-        let (_, coords) = parse_module_deps(
+        let (_, coords, _) = parse_module_deps(
             root,
             &module,
             ":app",

@@ -589,6 +589,15 @@ pub struct ArtifactResolution {
     /// They are reported here instead of `resolved`, so a version skew is never silent.
     #[serde(default)]
     pub version_substituted: Vec<String>,
+    /// `platform(...)` / `enforcedPlatform(...)` coordinates. They are constraint platforms
+    /// (BOMs), not libraries, so they never enter `declared`/`resolved`/`unresolved` (#554).
+    #[serde(default)]
+    pub platforms_declared: usize,
+    /// Platforms whose POM was found and parses. A platform without a POM pins nothing.
+    #[serde(default)]
+    pub platforms_resolved: usize,
+    #[serde(default)]
+    pub platforms_unresolved: Vec<String>,
     #[serde(default)]
     pub roots: Vec<ArtifactRootReport>,
     #[serde(default)]
@@ -626,6 +635,7 @@ fn declared_label(group: &str, artifact: &str, version: Option<&str>) -> String 
 /// coordinates the Gradle cache missed - exactly the lookup order used by resolution.
 fn build_artifact_resolution(
     coordinates: &[(String, String, Option<String>)],
+    platforms: &FxHashSet<(String, String, Option<String>)>,
     cache_root: Option<&Path>,
     maven_root: Option<&Path>,
     resolved_via: &FxHashMap<((String, String), Option<String>), (ArtifactRootKind, String)>,
@@ -637,6 +647,31 @@ fn build_artifact_resolution(
             declared.push((g.clone(), a.clone(), v.clone()));
         }
     }
+
+    let mut report = ArtifactResolution::default();
+    // A platform is satisfied when its POM is cached (that is what supplies the managed
+    // versions). It never counts as a library, with or without a POM (#554).
+    for coord in &declared {
+        if !platforms.contains(coord) {
+            continue;
+        }
+        let (g, a, v) = coord;
+        report.platforms_declared += 1;
+        let pom = match v {
+            Some(version) => cache_root
+                .and_then(|root| find_cached_pom(root, g, a, version))
+                .or_else(|| maven_root.and_then(|root| find_cached_pom(root, g, a, version))),
+            None => None,
+        };
+        if pom.is_some() {
+            report.platforms_resolved += 1;
+        } else {
+            report
+                .platforms_unresolved
+                .push(declared_label(g, a, v.as_deref()));
+        }
+    }
+    declared.retain(|coord| !platforms.contains(coord));
 
     let mut gradle = cache_root.map(|path| ArtifactRootReport {
         name: "gradle_modules".to_string(),
@@ -650,7 +685,6 @@ fn build_artifact_resolution(
         ..ArtifactRootReport::default()
     });
 
-    let mut report = ArtifactResolution::default();
     let mut missed_gradle: Vec<String> = Vec::new();
     for (g, a, v) in &declared {
         let label = declared_label(g, a, v.as_deref());
@@ -729,10 +763,12 @@ fn build_artifact_resolution(
 
 fn all_unresolved(
     coordinates: &[(String, String, Option<String>)],
+    platforms: &FxHashSet<(String, String, Option<String>)>,
     roots: &ArtifactRoots,
 ) -> ArtifactResolution {
     let mut report = build_artifact_resolution(
         coordinates,
+        platforms,
         roots.gradle_modules.as_deref(),
         roots.maven_local.as_deref(),
         &FxHashMap::default(),
@@ -764,11 +800,12 @@ pub fn resolve_cached_libraries_for(
 ) -> Vec<LibraryEntry> {
     let roots = ArtifactRoots::discover(None);
     let Some(cache_root) = roots.gradle_modules.as_deref() else {
-        record_artifact_resolution(all_unresolved(coordinates, &roots));
+        record_artifact_resolution(all_unresolved(coordinates, &FxHashSet::default(), &roots));
         return Vec::new();
     };
     let (out, mut report) = resolve_cached_libraries_with_roots_reporting(
         coordinates,
+        &FxHashSet::default(),
         cache_root,
         roots.maven_local.as_deref(),
         has_android_module,
@@ -792,13 +829,21 @@ fn resolve_cached_libraries_with_roots(
     cache_root: &Path,
     maven_root: Option<&Path>,
 ) -> Vec<LibraryEntry> {
-    resolve_cached_libraries_with_roots_reporting(coordinates, cache_root, maven_root, true).0
+    resolve_cached_libraries_with_roots_reporting(
+        coordinates,
+        &FxHashSet::default(),
+        cache_root,
+        maven_root,
+        true,
+    )
+    .0
 }
 
 /// Resolve coordinates and describe which declared ones were satisfied by which root.
 /// The library selection is identical to [`resolve_cached_libraries_with_roots`].
 fn resolve_cached_libraries_with_roots_reporting(
     coordinates: &[(String, String, Option<String>)],
+    platforms: &FxHashSet<(String, String, Option<String>)>,
     cache_root: &Path,
     maven_root: Option<&Path>,
     has_android_module: bool,
@@ -919,6 +964,7 @@ fn resolve_cached_libraries_with_roots_reporting(
     out.sort_by(|a, b| a.jar_path.cmp(&b.jar_path));
     let report = build_artifact_resolution(
         coordinates,
+        platforms,
         Some(cache_root),
         maven_root,
         &resolved_via,
@@ -1336,6 +1382,17 @@ pub fn resolve_cached_libraries_scoped(
     resolve_cached_libraries_scoped_for(root, coordinates, scopes, true)
 }
 
+/// [`resolve_cached_libraries_scoped`] that also knows which coordinates are
+/// `platform(...)` BOMs, so they are reported as platforms instead of unresolved libraries.
+pub fn resolve_cached_libraries_scoped_with_platforms(
+    root: &Path,
+    coordinates: &[(String, String, Option<String>)],
+    scopes: &ScopedImportRoots,
+    platforms: &FxHashSet<(String, String, Option<String>)>,
+) -> Vec<LibraryEntry> {
+    resolve_cached_libraries_scoped_for_with_platforms(root, coordinates, scopes, true, platforms)
+}
+
 /// [`resolve_cached_libraries_scoped`] with an explicit workspace platform decision.
 pub fn resolve_cached_libraries_scoped_for(
     root: &Path,
@@ -1343,14 +1400,32 @@ pub fn resolve_cached_libraries_scoped_for(
     scopes: &ScopedImportRoots,
     has_android_module: bool,
 ) -> Vec<LibraryEntry> {
+    resolve_cached_libraries_scoped_for_with_platforms(
+        root,
+        coordinates,
+        scopes,
+        has_android_module,
+        &FxHashSet::default(),
+    )
+}
+
+/// [`resolve_cached_libraries_scoped_for`] with the workspace's platform coordinates.
+pub fn resolve_cached_libraries_scoped_for_with_platforms(
+    root: &Path,
+    coordinates: &[(String, String, Option<String>)],
+    scopes: &ScopedImportRoots,
+    has_android_module: bool,
+    platforms: &FxHashSet<(String, String, Option<String>)>,
+) -> Vec<LibraryEntry> {
     let roots = ArtifactRoots::discover(Some(root));
     let Some(cache_root) = roots.gradle_modules.as_deref() else {
-        record_artifact_resolution(all_unresolved(coordinates, &roots));
+        record_artifact_resolution(all_unresolved(coordinates, platforms, &roots));
         return Vec::new();
     };
     let (out, mut report) = resolve_cached_libraries_scoped_reporting(
         root,
         coordinates,
+        platforms,
         cache_root,
         roots.maven_local.as_deref(),
         scopes,
@@ -1382,6 +1457,7 @@ fn resolve_cached_libraries_scoped_with_roots(
     let (out, mut report) = resolve_cached_libraries_scoped_reporting(
         root,
         coordinates,
+        &FxHashSet::default(),
         cache_root,
         maven_root,
         scopes,
@@ -1395,6 +1471,7 @@ fn resolve_cached_libraries_scoped_with_roots(
 fn resolve_cached_libraries_scoped_reporting(
     root: &Path,
     coordinates: &[(String, String, Option<String>)],
+    platforms: &FxHashSet<(String, String, Option<String>)>,
     cache_root: &Path,
     maven_root: Option<&Path>,
     scopes: &ScopedImportRoots,
@@ -1402,6 +1479,7 @@ fn resolve_cached_libraries_scoped_reporting(
 ) -> (Vec<LibraryEntry>, ArtifactResolution) {
     let (mut out, report) = resolve_cached_libraries_with_roots_reporting(
         coordinates,
+        platforms,
         cache_root,
         maven_root,
         has_android_module,
@@ -4861,6 +4939,75 @@ mod tests {
         );
     }
 
+    /// #554: a `platform(...)` BOM is a constraint platform, not a library. Its POM satisfies
+    /// it, so it must not inflate the library declared/unresolved counts while a genuinely
+    /// missing library is still reported.
+    #[test]
+    fn platform_bom_is_counted_separately_from_unresolved_libraries() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        write_pom(
+            &root.join("androidx.compose/compose-bom/2024.09.00/h1/compose-bom-2024.09.00.pom"),
+            r#"<project>
+  <groupId>androidx.compose</groupId><artifactId>compose-bom</artifactId>
+  <version>2024.09.00</version><packaging>pom</packaging>
+</project>"#,
+        );
+        let bom = (
+            "androidx.compose".to_string(),
+            "compose-bom".to_string(),
+            Some("2024.09.00".to_string()),
+        );
+        let absent = (
+            "org.example".to_string(),
+            "absent".to_string(),
+            Some("1.0".to_string()),
+        );
+        let coords = vec![bom.clone(), absent.clone()];
+        let platforms: FxHashSet<(String, String, Option<String>)> =
+            [bom.clone()].into_iter().collect();
+
+        let (_libs, report) =
+            resolve_cached_libraries_with_roots_reporting(&coords, &platforms, root, None, true);
+
+        assert_eq!(report.declared, 1, "BOM must not be a declared library");
+        assert_eq!(report.resolved, 0);
+        assert_eq!(report.unresolved, vec!["org.example:absent:1.0".to_string()]);
+        assert_eq!(report.platforms_declared, 1);
+        assert_eq!(report.platforms_resolved, 1);
+        let gradle = report
+            .roots
+            .iter()
+            .find(|r| r.name == "gradle_modules")
+            .unwrap();
+        assert_eq!(gradle.declared, 1);
+        assert_eq!(gradle.unresolved, vec!["org.example:absent:1.0".to_string()]);
+
+        // A platform whose POM is missing is unsatisfied, but still not a library miss.
+        let missing_bom = (
+            "androidx.compose".to_string(),
+            "material-icons-bom".to_string(),
+            Some("1.0.0".to_string()),
+        );
+        let platforms: FxHashSet<(String, String, Option<String>)> =
+            [bom, missing_bom.clone()].into_iter().collect();
+        let (_libs, report) = resolve_cached_libraries_with_roots_reporting(
+            &[missing_bom],
+            &platforms,
+            root,
+            None,
+            true,
+        );
+        assert_eq!(report.declared, 0);
+        assert!(report.unresolved.is_empty());
+        assert_eq!(report.platforms_declared, 1);
+        assert_eq!(report.platforms_resolved, 0);
+        assert_eq!(
+            report.platforms_unresolved,
+            vec!["androidx.compose:material-icons-bom:1.0.0".to_string()]
+        );
+    }
+
     /// #518: a BOM declared on a test configuration pins versionless test dependencies and an
     /// androidTest artifact resolves from the cache exactly like a main one.
     #[test]
@@ -5287,7 +5434,7 @@ mod tests {
         ];
 
         let (libs, report) =
-            resolve_cached_libraries_with_roots_reporting(&coords, &gradle, Some(&maven), true);
+            resolve_cached_libraries_with_roots_reporting(&coords, &FxHashSet::default(), &gradle, Some(&maven), true);
 
         // The diagnostic never changes library selection.
         let plain = resolve_cached_libraries_with_roots(&coords, &gradle, Some(&maven));
@@ -5354,7 +5501,7 @@ mod tests {
         )];
 
         let (libs, report) =
-            resolve_cached_libraries_with_roots_reporting(&coords, &gradle, None, true);
+            resolve_cached_libraries_with_roots_reporting(&coords, &FxHashSet::default(), &gradle, None, true);
 
         // The fallback still supplies a useful artifact...
         assert_eq!(libs.len(), 1, "{libs:?}");
@@ -5395,7 +5542,7 @@ mod tests {
             Some("1.0".to_string()),
         )];
         let (libs, report) =
-            resolve_cached_libraries_with_roots_reporting(&coords, &gradle, Some(&maven), true);
+            resolve_cached_libraries_with_roots_reporting(&coords, &FxHashSet::default(), &gradle, Some(&maven), true);
         assert_eq!(libs.len(), 1, "{libs:?}");
         assert_eq!(report.resolved, 1);
         let gradle_root = report
