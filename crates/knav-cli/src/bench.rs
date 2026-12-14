@@ -1697,7 +1697,15 @@ pub fn run_benchmark(
 ) -> Result<BenchmarkReport> {
     // 1. Cold index (clear disk cache first so we measure true cold start)
     let cache_dir = root.join(".knav/cache");
-    let _ = std::fs::remove_dir_all(&cache_dir);
+    if let Err(err) = std::fs::remove_dir_all(&cache_dir) {
+        // A failed removal would silently turn the "cold" measurement into a warm one.
+        if cache_dir.exists() {
+            return Err(anyhow::anyhow!(
+                "cannot clear {} for a cold measurement: {err}",
+                cache_dir.display()
+            ));
+        }
+    }
 
     let t_cold = Instant::now();
     let cold_idx = WorkspaceIndex::build(
