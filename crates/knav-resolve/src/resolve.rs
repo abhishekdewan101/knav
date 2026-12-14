@@ -6356,7 +6356,34 @@ fn infer_init_hint_type(
                                 return Some(TypeExpr::parse(arg));
                             }
                         }
-                        return recv_ty.unwrap_element_type();
+                        if let Some(elem) = recv_ty.unwrap_element_type() {
+                            return Some(elem);
+                        }
+                        // `map`/`filter`/... also exist as generic members on non-collection
+                        // types (`Provider<T>.map((T) -> R)`). No element type means this is
+                        // one of those: fall through and resolve the callee for real instead
+                        // of giving up and losing the lambda parameter type. A raw collection
+                        // (`List` with no argument) keeps the old give-up behaviour: resolving
+                        // a generic stdlib receiver there yields a less precise type than none.
+                        if matches!(
+                            recv_ty.simple_base(),
+                            "List" | "MutableList" | "Set" | "MutableSet" | "Collection"
+                                | "Iterable" | "Sequence" | "Array" | "Flow" | "StateFlow"
+                                | "MutableStateFlow" | "SharedFlow" | "MutableSharedFlow"
+                                | "State" | "MutableState" | "LiveData" | "MutableLiveData"
+                                | "Result" | "Lazy" | "Optional" | "Channel" | "ReceiveChannel"
+                                | "Deferred" | "PagingData" | "Map" | "MutableMap"
+                        ) {
+                            return None;
+                        }
+                        // Only when `callee` really is a member of the receiver type: the
+                        // element-type shortcut above owns the collection extensions, so a
+                        // random `foo.map { }` extension must not start typing `it` here.
+                        if !receiver_declares_member(
+                            idx, file_id, enclosing, mode, recv_ty, callee,
+                        ) {
+                            return None;
+                        }
                     }
                     _ => {}
                 }
@@ -6442,6 +6469,30 @@ fn infer_init_hint_type(
         }
         InitExprHint::LambdaReceiver { .. } => None,
     }
+}
+
+/// Whether `member` is declared directly on `recv`'s type (workspace or binary). Used to
+/// decide if the collection-element shortcut may fall through to the generic callee path:
+/// only a real member justifies typing the lambda parameter from it.
+fn receiver_declares_member(
+    idx: &WorkspaceIndex,
+    file_id: FileId,
+    enclosing: Option<u32>,
+    mode: ResolveMode,
+    recv: &TypeExpr,
+    member: &str,
+) -> bool {
+    if let Some(ResolvedTarget::WorkspaceDecl(td)) =
+        resolve_type_target_with_mode(idx, file_id, &recv.base, enclosing, mode)
+        && idx.members_of(td).iter().any(|&m| idx.decl(m).name == member)
+    {
+        return true;
+    }
+    let simple = recv.simple_base();
+    idx.binary
+        .lookup_simple(simple)
+        .iter()
+        .any(|c| c.members.iter().any(|m| &*m.name == member))
 }
 
 /// Value type produced by a property delegate: the return type of `getValue` on the delegate

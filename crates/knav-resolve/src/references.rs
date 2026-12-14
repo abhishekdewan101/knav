@@ -7709,4 +7709,132 @@ fun use(b: Base, a: ImplA, bb: ImplB) {
         assert_eq!(decl.name, "headers");
         assert_eq!(decl.kind, DeclKind::Function, "must bind the called function, not a property");
     }
+
+
+    /// A named argument of an annotation constructor/element is a reference to that
+    /// parameter, for both Kotlin (`annotation class`) and Java (`@interface`) annotations.
+    #[test]
+    fn annotation_named_argument_is_a_reference_to_the_annotation_parameter() {
+        let (tmp, idx) = build_single_file(&[
+            (
+                "app/src/main/kotlin/p/Ann.kt",
+                "package p\n\nannotation class KAnn(val entity: KClass<*>)\n\nclass SomeType\n\n@KAnn(entity = SomeType::class)\nfun kuse() {}\n",
+            ),
+            (
+                "app/src/main/java/p/JAnn.java",
+                "package p;\n\npublic @interface JAnn {\n    Class<?> entity();\n}\n",
+            ),
+            (
+                "app/src/main/kotlin/p/Use.kt",
+                "package p\n\n@JAnn(entity = SomeType::class)\nfun juse() {}\n",
+            ),
+        ]);
+        let kfid = file_id(&idx, &tmp, "app/src/main/kotlin/p/Ann.kt");
+        let jfid = file_id(&idx, &tmp, "app/src/main/java/p/JAnn.java");
+        let ufid = file_id(&idx, &tmp, "app/src/main/kotlin/p/Use.kt");
+
+        let kparam = strict_decl_at(&idx, kfid, "entity", OccKind::DeclName, 0);
+        let krefs = find_references_for_decl(&idx, kparam, true);
+        let (kline, kcol) = occ_pos(&idx, kfid, "entity", Some(OccKind::NamedArg), 0);
+        assert!(
+            krefs
+                .iter()
+                .any(|r| r.file_id == Some(kfid)
+                    && r.span.start_line == kline
+                    && r.span.start_col == kcol),
+            "Kotlin annotation named argument missing from the parameter family: {krefs:?}"
+        );
+
+        let jparam = strict_decl_at(&idx, jfid, "entity", OccKind::DeclName, 0);
+        let jrefs = find_references_for_decl(&idx, jparam, true);
+        let (jline, jcol) = occ_pos(&idx, ufid, "entity", Some(OccKind::NamedArg), 0);
+        assert!(
+            jrefs
+                .iter()
+                .any(|r| r.file_id == Some(ufid)
+                    && r.span.start_line == jline
+                    && r.span.start_col == jcol),
+            "Java annotation named argument missing from the element family: {jrefs:?}"
+        );
+    }
+
+    /// A nested subtype is referenced through both spellings: the qualified `Outer.Inner`
+    /// (keeping `Outer` itself in its own family) and the imported bare `Inner`.
+    #[test]
+    fn nested_subtype_references_cover_qualified_and_imported_spellings() {
+        let (tmp, idx) = build_single_file(&[
+            (
+                "app/src/main/kotlin/p/Outer.kt",
+                "package p\n\nsealed interface Outer {\n  class Inner : Outer\n}\n",
+            ),
+            (
+                "app/src/main/kotlin/p/Imported.kt",
+                "package q\n\nimport p.Outer.Inner\n\nfun imported(x: Inner) {}\n",
+            ),
+            (
+                "app/src/main/kotlin/p/Qualified.kt",
+                "package p\n\nimport p.Outer\n\nfun qualified(x: Outer.Inner) {\n  val y = Outer.Inner()\n  when (x) {\n    is Outer.Inner -> {}\n    else -> {}\n  }\n  println(y)\n}\n",
+            ),
+        ]);
+        let ofid = file_id(&idx, &tmp, "app/src/main/kotlin/p/Outer.kt");
+        let ifid = file_id(&idx, &tmp, "app/src/main/kotlin/p/Imported.kt");
+        let qfid = file_id(&idx, &tmp, "app/src/main/kotlin/p/Qualified.kt");
+
+        let inner = strict_decl_at(&idx, ofid, "Inner", OccKind::DeclName, 0);
+        let inner_refs = find_references_for_decl(&idx, inner, true);
+        let has = |file: FileId, name: &str, kind: OccKind, nth: usize| {
+            let (line, col) = occ_pos(&idx, file, name, Some(kind), nth);
+            inner_refs
+                .iter()
+                .any(|r| r.file_id == Some(file) && r.span.start_line == line && r.span.start_col == col)
+        };
+        assert!(has(ifid, "Inner", OccKind::TypeRef, 0), "imported spelling missing");
+        assert!(has(qfid, "Inner", OccKind::TypeRef, 0), "qualified type position missing");
+        assert!(has(qfid, "Inner", OccKind::MemberCall, 0), "qualified constructor missing");
+
+        // The outer type must stay in its own family at every `Outer.Inner` qualifier.
+        let outer = strict_decl_at(&idx, ofid, "Outer", OccKind::DeclName, 0);
+        let outer_refs = find_references_for_decl(&idx, outer, true);
+        let (line, col) = occ_pos(&idx, qfid, "Outer", Some(OccKind::TypeRef), 1);
+        assert!(
+            outer_refs
+                .iter()
+                .any(|r| r.file_id == Some(qfid) && r.span.start_line == line && r.span.start_col == col),
+            "outer type missing from the nested reference family"
+        );
+    }
+
+    /// `map`/`filter`/... also exist as generic members on non-collection receivers
+    /// (`Provider<T>.map((T) -> R)`). Their absence of an element type must not abort the
+    /// lambda-parameter inference: resolve the callee and use its function parameter type.
+    #[test]
+    fn generic_non_collection_map_types_its_lambda_parameter() {
+        let (tmp, mut idx) = build_single_file(&[
+            (
+                "app/src/main/kotlin/p/VersionInfo.kt",
+                "package p\n\nclass VersionInfo(val versionCode: Int)\n",
+            ),
+            (
+                "app/src/main/kotlin/p/Use.kt",
+                "package p\n\nfun use(provider: Provider<VersionInfo>) {\n  val mapped = provider.map { it.versionCode }\n}\n",
+            ),
+        ]);
+        let mut cls = mk_binary_class(
+            "p.Provider",
+            BinaryClassKind::Interface,
+            vec![mk_binary_member(
+                "map",
+                true,
+                &[("transform", "Function1<T, R>")],
+                &[],
+                "Provider<R>",
+            )],
+        );
+        cls.type_params = vec!["T".into()];
+        add_binary_classes(&mut idx, vec![cls]);
+        let fid = file_id(&idx, &tmp, "app/src/main/kotlin/p/Use.kt");
+        let d = strict_decl_at(&idx, fid, "versionCode", OccKind::MemberAccess, 0);
+        assert_eq!(idx.decl(d).name, "versionCode");
+        assert_eq!(idx.decl(d).kind, DeclKind::Property);
+    }
 }
