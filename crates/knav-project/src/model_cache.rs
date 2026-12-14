@@ -32,6 +32,7 @@ const STAMP_ENV: &[&str] = &[
     "JAVA_HOME",
     "JDK_HOME",
     "MAVEN_REPO_LOCAL",
+    "maven.repo.local",
     "MAVEN_USER_HOME",
     "XDG_CACHE_HOME",
     "KNAV_CACHE_DIR",
@@ -265,6 +266,13 @@ pub fn stamp(root: &Path) -> u64 {
 
 /// Load a cached model when the stamp still matches. Corrupt or outdated entries are ignored.
 pub fn load(root: &Path) -> Option<WorkspaceModel> {
+    let stamp = stamp(root);
+    load_with_stamp(root, stamp)
+}
+
+/// [`load`] with a stamp computed before discovery started. Reusing that stamp on save means a
+/// concurrent input change can never persist a stale model under a fresh stamp.
+pub fn load_with_stamp(root: &Path, stamp: u64) -> Option<WorkspaceModel> {
     if !cache_enabled() {
         return None;
     }
@@ -293,7 +301,7 @@ pub fn load(root: &Path) -> Option<WorkspaceModel> {
     }
     let recorded = u64::from_le_bytes(bytes[offset..offset + 8].try_into().ok()?);
     offset += 8;
-    let current = stamp(root);
+    let current = stamp;
     if recorded != current {
         if debug {
             eprintln!("model cache: stamp {recorded} != {current}");
@@ -322,6 +330,12 @@ pub fn load(root: &Path) -> Option<WorkspaceModel> {
 
 /// Persist `model` under the current stamp. Failures are non-fatal (read-only checkouts).
 pub fn save(root: &Path, model: &WorkspaceModel) {
+    let stamp = stamp(root);
+    save_with_stamp(root, model, stamp);
+}
+
+/// [`save`] with the stamp that was in force before discovery began.
+pub fn save_with_stamp(root: &Path, model: &WorkspaceModel, stamp: u64) {
     if !cache_enabled() {
         return;
     }
@@ -335,7 +349,7 @@ pub fn save(root: &Path, model: &WorkspaceModel) {
     let mut bytes = Vec::with_capacity(64 * 1024);
     bytes.extend_from_slice(CACHE_MAGIC);
     bytes.extend_from_slice(&PROJECT_MODEL_CACHE_VERSION.to_le_bytes());
-    bytes.extend_from_slice(&stamp(root).to_le_bytes());
+    bytes.extend_from_slice(&stamp.to_le_bytes());
     let Ok(payload) = serde_json::to_vec(model) else {
         return;
     };
@@ -369,6 +383,22 @@ mod tests {
         std::thread::sleep(std::time::Duration::from_millis(10));
         write(&root.join("settings.gradle.kts"), "include(\":app\", \":core\")\n");
         assert_ne!(first, stamp(root), "settings change must invalidate");
+    }
+
+    #[test]
+    fn save_reuses_the_pre_discovery_stamp() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = std::fs::canonicalize(tmp.path()).unwrap();
+        write(&root.join("settings.gradle.kts"), "include(\":app\")\n");
+        let model = WorkspaceModel::discover_static_only(&root).unwrap();
+        let before = stamp(&root);
+        write(&root.join("settings.gradle.kts"), "include(\":app\", \":core\")\n");
+        // The stamp in force when discovery began must be the one persisted.
+        save_with_stamp(&root, &model, before);
+        assert!(
+            load(&root).is_none(),
+            "a model discovered under an older stamp must not load"
+        );
     }
 
     #[test]
