@@ -8,13 +8,13 @@
     "decls": 6596,
     "binary_classes": 51481,
     "android_resources": 101,
-    "cold_index_ms": 2528.04,
-    "warm_index_ms": 261.28,
-    "rss_mb": 565.06,
-    "cold_peak_rss_mb": 483.63,
-    "warm_rss_mb": 565.06,
-    "post_churn_rss_mb": 588.28,
-    "rss_delta_mb": 23.22,
+    "cold_index_ms": 2535.37,
+    "warm_index_ms": 271.77,
+    "rss_mb": 549.7,
+    "cold_peak_rss_mb": 480.84,
+    "warm_rss_mb": 549.7,
+    "post_churn_rss_mb": 569.44,
+    "rss_delta_mb": 19.73,
     "resolution": {
       "total_occurrences": 67949,
       "resolved_total": 59854,
@@ -163,23 +163,23 @@
         },
         "calls": {
           "total": 10391,
-          "resolved": 7982,
-          "pct": 76.82
+          "resolved": 7858,
+          "pct": 75.62
         },
         "members": {
           "total": 14104,
-          "resolved": 10270,
-          "pct": 72.82
+          "resolved": 10267,
+          "pct": 72.79
         },
         "named_args": {
           "total": 4403,
-          "resolved": 3745,
-          "pct": 85.06
+          "resolved": 3654,
+          "pct": 82.99
         },
         "refs": {
           "total": 9855,
-          "resolved": 9258,
-          "pct": 93.94
+          "resolved": 9255,
+          "pct": 93.91
         },
         "imports": {
           "total": 6754,
@@ -187,10 +187,10 @@
           "pct": 84.99
         }
       },
-      "strict_knav_score": 82.57,
-      "strict_bottleneck": 72.82,
+      "strict_knav_score": 81.74,
+      "strict_bottleneck": 72.79,
       "strict_bottleneck_bucket": "members",
-      "lenient_only_count": 942,
+      "lenient_only_count": 1163,
       "lenient_strict_target_mismatch": 69,
       "dependency_unavailable": {
         "by_bucket": {
@@ -501,10 +501,10 @@
       "mrr": 0.596,
       "latency": {
         "count": 400,
-        "p50_ms": 0.39,
-        "p95_ms": 0.79,
-        "p99_ms": 0.951,
-        "max_ms": 1.308
+        "p50_ms": 0.391,
+        "p95_ms": 0.785,
+        "p99_ms": 0.927,
+        "max_ms": 1.375
       },
       "sample_misses": [
         "SimpleRef:options (prefix=opt)",
@@ -554,86 +554,86 @@
     "definition": {
       "count": 250,
       "p50_ms": 0.056,
-      "p95_ms": 1.683,
-      "p99_ms": 2.311,
-      "max_ms": 2.498
+      "p95_ms": 1.694,
+      "p99_ms": 2.34,
+      "max_ms": 2.491
     },
     "references": {
       "count": 200,
-      "p50_ms": 0.238,
-      "p95_ms": 3.161,
-      "p99_ms": 6.624,
-      "max_ms": 7.617
+      "p50_ms": 0.23,
+      "p95_ms": 2.872,
+      "p99_ms": 5.009,
+      "max_ms": 7.702
     },
     "hover": {
       "count": 250,
-      "p50_ms": 0.028,
-      "p95_ms": 0.192,
-      "p99_ms": 0.611,
-      "max_ms": 0.67
+      "p50_ms": 0.026,
+      "p95_ms": 0.203,
+      "p99_ms": 0.617,
+      "max_ms": 0.699
     },
     "workspace_symbol": {
       "count": 250,
-      "p50_ms": 0.296,
-      "p95_ms": 0.491,
-      "p99_ms": 0.555,
-      "max_ms": 0.624
+      "p50_ms": 0.304,
+      "p95_ms": 0.503,
+      "p99_ms": 0.552,
+      "max_ms": 0.561
     },
     "document_symbol": {
       "count": 100,
-      "p50_ms": 0.017,
-      "p95_ms": 0.069,
-      "p99_ms": 0.083,
+      "p50_ms": 0.018,
+      "p95_ms": 0.071,
+      "p99_ms": 0.09,
       "max_ms": 0.09
     },
     "incremental_edit": {
       "count": 9,
-      "p50_ms": 0.654,
-      "p95_ms": 6.477,
-      "p99_ms": 6.477,
-      "max_ms": 6.477
+      "p50_ms": 0.644,
+      "p95_ms": 6.633,
+      "p99_ms": 6.633,
+      "max_ms": 6.633
     },
     "incremental_decl_edit": {
       "count": 13,
-      "p50_ms": 0.634,
-      "p95_ms": 5.143,
-      "p99_ms": 7.947,
-      "max_ms": 7.947
+      "p50_ms": 0.641,
+      "p95_ms": 5.344,
+      "p99_ms": 7.961,
+      "max_ms": 7.961
     },
     "semantic_tokens": {
       "count": 136,
-      "p50_ms": 1.468,
-      "p95_ms": 19.077,
-      "p99_ms": 47.606,
-      "max_ms": 54.104
+      "p50_ms": 1.542,
+      "p95_ms": 19.221,
+      "p99_ms": 48.696,
+      "max_ms": 54.589
     },
     "inlay_hint": {
       "count": 136,
-      "p50_ms": 0.73,
-      "p95_ms": 10.449,
-      "p99_ms": 24.004,
-      "max_ms": 41.171
+      "p50_ms": 0.743,
+      "p95_ms": 10.539,
+      "p99_ms": 24.518,
+      "max_ms": 41.713
     },
     "code_action": {
       "count": 40,
-      "p50_ms": 0.402,
-      "p95_ms": 0.476,
-      "p99_ms": 2.818,
-      "max_ms": 2.818
+      "p50_ms": 0.41,
+      "p95_ms": 0.496,
+      "p99_ms": 2.839,
+      "max_ms": 2.839
     },
     "signature_help": {
       "count": 200,
-      "p50_ms": 0.041,
-      "p95_ms": 0.11,
-      "p99_ms": 0.122,
-      "max_ms": 0.13
+      "p50_ms": 0.04,
+      "p95_ms": 0.107,
+      "p99_ms": 0.121,
+      "max_ms": 0.131
     },
     "rename": {
       "count": 200,
-      "p50_ms": 0.499,
-      "p95_ms": 5.787,
-      "p99_ms": 11.581,
-      "max_ms": 15.148
+      "p50_ms": 0.497,
+      "p95_ms": 6.038,
+      "p99_ms": 11.665,
+      "max_ms": 17.35
     },
     "invariants": {
       "invariants": [
@@ -680,13 +680,11 @@
         },
         {
           "id": "I3_rename_contract",
-          "passed": 19,
-          "total": 19,
-          "covered": 19,
+          "passed": 20,
+          "total": 20,
+          "covered": 20,
           "failures": [],
-          "notes": [
-            "samples/star/src/androidDeviceTest/kotlin/com/slack/circuit/star/petdetail/PetDetailTest.kt: rename `setTestContent` rejected: Cannot safely rename `setTestContent` because another overload with overlapping arity exists"
-          ]
+          "notes": []
         },
         {
           "id": "I4_negative_control",
@@ -723,7 +721,7 @@
     "seed": 0,
     "sample_fingerprint": "32b72756c6f3e82c",
     "completion_fingerprint": "0cb77b6af6d3eed5",
-    "correctness_fingerprint": "619bf9409b469ac3",
+    "correctness_fingerprint": "0129761920b42182",
     "completion_anchors": [
       {
         "path": "circuit-foundation/src/jvmTest/kotlin/com/slack/circuit/foundation/EventListenerTest.kt",
@@ -4064,14 +4062,6 @@
         "ordinal": 3
       },
       {
-        "path": "samples/star/src/androidDeviceTest/kotlin/com/slack/circuit/star/petdetail/PetDetailTest.kt",
-        "line": 58,
-        "col": 6,
-        "kind": "Call",
-        "name": "setTestContent",
-        "ordinal": 1
-      },
-      {
         "path": "samples/star/src/commonMain/kotlin/com/slack/circuit/star/petlist/PetListScreen.kt",
         "line": 117,
         "col": 52,
@@ -4406,6 +4396,14 @@
         "kind": "MemberAccess",
         "name": "ScreenA",
         "ordinal": 6
+      },
+      {
+        "path": "circuitx/adaptive/src/jvmTest/kotlin/com/slack/circuitx/adaptive/PaneNavigationTest.kt",
+        "line": 245,
+        "col": 24,
+        "kind": "TypeRef",
+        "name": "PaneNavigation",
+        "ordinal": 4
       }
     ],
     "completion_anchor_ranks": [
