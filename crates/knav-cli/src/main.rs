@@ -515,25 +515,39 @@ fn main() -> Result<()> {
                 let artifacts = &report.artifact_resolution;
                 if artifacts.declared > 0 {
                     println!(
-                        "Artifacts: declared={} resolved={} unresolved={} (reported only, not scored)",
+                        "Artifacts: declared={} resolved={} unresolved={} substituted={} (reported only, not scored)",
                         artifacts.declared,
                         artifacts.resolved,
-                        artifacts.unresolved.len()
+                        artifacts.unresolved.len(),
+                        artifacts.version_substituted.len()
                     );
+                    for coord in &artifacts.version_substituted {
+                        println!("           substituted {coord}");
+                    }
                     for root in &artifacts.roots {
                         println!(
-                            "           {} ({}): declared={} resolved={} unresolved={}",
+                            "           {} ({}): declared={} resolved={} unresolved={} substituted={}",
                             root.name,
                             root.path.display(),
                             root.declared,
                             root.resolved,
-                            root.unresolved.len()
+                            root.unresolved.len(),
+                            root.version_substituted.len()
                         );
                         for coord in root.unresolved.iter().take(5) {
                             println!("             missing {coord}");
                         }
                         if root.unresolved.len() > 5 {
                             println!("             ... (+{} more)", root.unresolved.len() - 5);
+                        }
+                        for coord in root.version_substituted.iter().take(5) {
+                            println!("             substituted {coord}");
+                        }
+                        if root.version_substituted.len() > 5 {
+                            println!(
+                                "             ... (+{} more substituted)",
+                                root.version_substituted.len() - 5
+                            );
                         }
                     }
                 }

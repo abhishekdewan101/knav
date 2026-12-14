@@ -571,6 +571,9 @@ pub struct ArtifactRootReport {
     pub declared: usize,
     pub resolved: usize,
     pub unresolved: Vec<String>,
+    /// Requested coordinates satisfied by a different cached version (`requested -> actual`).
+    #[serde(default)]
+    pub version_substituted: Vec<String>,
 }
 
 /// Availability of declared Maven coordinates for a workspace.
@@ -582,6 +585,10 @@ pub struct ArtifactResolution {
     pub declared: usize,
     pub resolved: usize,
     pub unresolved: Vec<String>,
+    /// Requested coordinates satisfied by a different cached version (`requested -> actual`).
+    /// They are reported here instead of `resolved`, so a version skew is never silent.
+    #[serde(default)]
+    pub version_substituted: Vec<String>,
     #[serde(default)]
     pub roots: Vec<ArtifactRootReport>,
     #[serde(default)]
@@ -649,20 +656,54 @@ fn build_artifact_resolution(
         let label = declared_label(g, a, v.as_deref());
         report.declared += 1;
         match resolved_via.get(&((g.clone(), a.clone()), v.clone())) {
-            Some((ArtifactRootKind::GradleModules, _)) => {
-                report.resolved += 1;
-                if let Some(root) = gradle.as_mut() {
-                    root.resolved += 1;
-                }
-            }
-            Some((ArtifactRootKind::MavenLocal, _)) => {
-                report.resolved += 1;
-                if let Some(root) = gradle.as_mut() {
-                    root.unresolved.push(label.clone());
-                }
-                missed_gradle.push(label);
-                if let Some(root) = maven.as_mut() {
-                    root.resolved += 1;
+            Some((root_kind, actual_label)) => {
+                // The cache may satisfy a coordinate from another cached version. That is
+                // useful (a nearby version beats no classes at all), but it is not the
+                // requested version resolving, so it is reported separately (#555).
+                let actual_version = actual_label
+                    .rsplit_once(':')
+                    .map(|(_, version)| version)
+                    .unwrap_or(actual_label.as_str());
+                let substituted = v
+                    .as_deref()
+                    .is_some_and(|requested| requested != actual_version);
+                if substituted {
+                    let entry = format!("{label} -> {actual_version}");
+                    report.version_substituted.push(entry.clone());
+                    match *root_kind {
+                        ArtifactRootKind::GradleModules => {
+                            if let Some(root) = gradle.as_mut() {
+                                root.version_substituted.push(entry);
+                            }
+                        }
+                        ArtifactRootKind::MavenLocal => {
+                            if let Some(root) = gradle.as_mut() {
+                                root.unresolved.push(label.clone());
+                            }
+                            missed_gradle.push(label);
+                            if let Some(root) = maven.as_mut() {
+                                root.version_substituted.push(entry);
+                            }
+                        }
+                    }
+                } else {
+                    report.resolved += 1;
+                    match *root_kind {
+                        ArtifactRootKind::GradleModules => {
+                            if let Some(root) = gradle.as_mut() {
+                                root.resolved += 1;
+                            }
+                        }
+                        ArtifactRootKind::MavenLocal => {
+                            if let Some(root) = gradle.as_mut() {
+                                root.unresolved.push(label.clone());
+                            }
+                            missed_gradle.push(label);
+                            if let Some(root) = maven.as_mut() {
+                                root.resolved += 1;
+                            }
+                        }
+                    }
                 }
             }
             None => {
@@ -5286,6 +5327,55 @@ mod tests {
         assert_eq!(
             maven_root.unresolved,
             vec!["org.example:absent:2.0".to_string()]
+        );
+    }
+
+    /// #555: the cache may satisfy a coordinate from another cached version (better than
+    /// indexing nothing), but the report must say the version was substituted instead of
+    /// claiming the requested version resolved.
+    #[test]
+    fn artifact_report_lists_a_substituted_version_separately_from_resolved() {
+        let tmp = tempfile::tempdir().unwrap();
+        let gradle = tmp.path().join("gradle-cache");
+        write_module(
+            &gradle.join("com.ex/lib/1.6.0/h1/lib-1.6.0.module"),
+            r#"{"formatVersion":"1.1","component":{"group":"com.ex","module":"lib","version":"1.6.0"},"variants":[
+              {"name":"jvmApiElements-published","attributes":{"org.jetbrains.kotlin.platform.type":"jvm","org.gradle.usage":"java-api"},"files":[{"name":"lib-1.6.0.jar","url":"lib-1.6.0.jar"}]}
+            ]}"#,
+        );
+        write_bytecode_jar(
+            &gradle.join("com.ex/lib/1.6.0/h2/lib-1.6.0.jar"),
+            "com/ex/Lib.class",
+        );
+        let coords = vec![(
+            "com.ex".to_string(),
+            "lib".to_string(),
+            Some("9.9.9".to_string()),
+        )];
+
+        let (libs, report) =
+            resolve_cached_libraries_with_roots_reporting(&coords, &gradle, None, true);
+
+        // The fallback still supplies a useful artifact...
+        assert_eq!(libs.len(), 1, "{libs:?}");
+        assert!(libs[0].jar_path.to_string_lossy().ends_with("lib-1.6.0.jar"));
+        // ...but it is never reported as the requested version resolving.
+        assert_eq!(report.declared, 1);
+        assert_eq!(report.resolved, 0);
+        assert!(report.unresolved.is_empty(), "{report:?}");
+        assert_eq!(
+            report.version_substituted,
+            vec!["com.ex:lib:9.9.9 -> 1.6.0".to_string()]
+        );
+        let gradle_root = report
+            .roots
+            .iter()
+            .find(|r| r.name == "gradle_modules")
+            .unwrap();
+        assert_eq!(gradle_root.resolved, 0);
+        assert_eq!(
+            gradle_root.version_substituted,
+            vec!["com.ex:lib:9.9.9 -> 1.6.0".to_string()]
         );
     }
 
