@@ -305,6 +305,9 @@ fn decl_table_shape_eq(a: &DeclSummary, b: &DeclSummary) -> bool {
         && a.kind == b.kind
         && a.parent_idx == b.parent_idx
         && a.modifiers.is_extension == b.modifiers.is_extension
+        && a.receiver_type == b.receiver_type
+        && a.type_params == b.type_params
+        && a.context_receivers == b.context_receivers
         && a.supertypes == b.supertypes
         && (a.kind != DeclKind::TypeAlias || a.return_type == b.return_type)
 }
@@ -4632,11 +4635,24 @@ fn load_file_cache(cache_dir: &Path) -> Vec<CachedFileEntry> {
     }
     // `from_bytes` ignores trailing bytes (postcard is not self-describing), so a cache
     // written with a different `ParsedFileSummary` layout could otherwise decode into a
-    // corrupted summary while still passing the version check. Require the payload to be
-    // consumed exactly.
-    let Ok((entries, rest)) = postcard::take_from_bytes::<Vec<CachedFileEntry>>(rest) else {
+    // corrupted summary while still passing the version check. Decode entry by entry and
+    // require the payload to be consumed exactly, so a truncated tail releases everything
+    // already interned instead of leaking it (#532).
+    let Ok((count, mut rest)) = postcard::take_from_bytes::<u32>(rest) else {
         return Vec::new();
     };
+    let mut entries: Vec<CachedFileEntry> = Vec::with_capacity(count as usize);
+    for _ in 0..count {
+        let Ok((entry, tail)) = postcard::take_from_bytes::<CachedFileEntry>(rest) else {
+            for entry in entries {
+                retain_summary_symbols(&entry.summary);
+                release_summary_symbols(&entry.summary);
+            }
+            return Vec::new();
+        };
+        entries.push(entry);
+        rest = tail;
+    }
     if !rest.is_empty() {
         // Decoded but unusable. Retain then release each summary so names shared with live
         // summaries net to zero while unique ones are reclaimed instead of leaking (#532).
@@ -6607,6 +6623,38 @@ mod tests {
         assert_table_state_eq(&incremental, &fresh);
         assert_summary_eq(&incremental, &fresh, fid);
         assert_eq!(incremental.file_text(fid).unwrap().as_ref(), after);
+    }
+
+    /// A receiver-only edit keeps every other declaration field equal, but the extension
+    /// postings are keyed by the receiver: reusing them would leave the old receiver bucket.
+    #[test]
+    fn receiver_edit_rebuilds_postings_and_matches_fresh_build() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = std::fs::canonicalize(tmp.path()).unwrap();
+        let src = root.join("src/main/kotlin");
+        fs::create_dir_all(&src).unwrap();
+        let file = src.join("A.kt");
+        let before = "package com.example\nclass Foo\nclass Bar\nfun Foo.ext() {}\n";
+        let after = before.replace("fun Foo.ext", "fun Bar.ext");
+        fs::write(&file, before).unwrap();
+        let opts = BuildOptions {
+            use_disk_cache: false,
+            index_binaries: false,
+            static_project_only: true,
+        };
+        let mut incremental =
+            WorkspaceIndex::build_from_model(single_module_model(&root, &src), opts).unwrap();
+        let counter_before = INCREMENTAL_TABLE_UPDATES.with(|count| count.get());
+        let fid = incremental.update_file(&file, &after).unwrap();
+        assert_eq!(
+            INCREMENTAL_TABLE_UPDATES.with(|count| count.get()),
+            counter_before,
+            "a receiver change must rebuild the postings"
+        );
+        fs::write(&file, &after).unwrap();
+        let fresh = WorkspaceIndex::build_from_model(single_module_model(&root, &src), opts).unwrap();
+        assert_table_state_eq(&incremental, &fresh);
+        assert_summary_eq(&incremental, &fresh, fid);
     }
 
     /// #347: an edit that changes the declaration shape must keep the full rebuild path (and
