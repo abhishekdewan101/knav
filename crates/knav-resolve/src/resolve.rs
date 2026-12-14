@@ -9611,14 +9611,20 @@ fn binary_context_member_in_dispatch_scope<'a>(
             continue;
         }
         // A context element can match any enclosing scope; keep the strongest (exact type
-        // before supertype, generic last) across all of them.
+        // before supertype, generic last) across all of them. EVERY element must match:
+        // `context(Logger, Db) fun save()` is not callable from `with(logger) { }` alone.
+        let mut matched = vec![false; mem.context_receiver_types.len()];
         let mut scope_rank: Option<u8> = None;
         for scope in &scopes {
-            for ctx in mem.context_receiver_types.iter() {
+            for (i, ctx) in mem.context_receiver_types.iter().enumerate() {
                 if let Some(r) = binary_context_receiver_rank(idx, scope, ctx) {
+                    matched[i] = true;
                     scope_rank = Some(scope_rank.map_or(r, |prev| prev.min(r)));
                 }
             }
+        }
+        if matched.iter().any(|m| !m) {
+            continue;
         }
         let Some(scope_rank) = scope_rank else {
             continue;

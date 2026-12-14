@@ -4240,6 +4240,75 @@ fun use(logger: Logger) {
         }
     }
 
+    /// #546: EVERY context receiver of a binary function must be in scope, not just one.
+    /// `context(Logger, Db) fun save()` is not callable from `with(logger) { }` alone, and is
+    /// callable once both receivers are in scope.
+    #[test]
+    fn binary_context_receiver_requires_every_context_in_scope() {
+        let (tmp, mut idx) = build_single_file(&[(
+            "app/src/main/kotlin/p/A.kt",
+            r#"package p
+
+fun use(logger: Logger, db: Db) {
+    with(logger) {
+        save(1)
+    }
+    with(logger) {
+        with(db) {
+            save(1)
+        }
+    }
+}
+"#,
+        )]);
+        let mut m = mk_binary_member(
+            "save",
+            true,
+            None,
+            &[("x", "kotlin.Int")],
+            &[],
+            "kotlin.Unit",
+        );
+        m.context_receiver_types = vec![
+            std::sync::Arc::<str>::from("p.Logger"),
+            std::sync::Arc::<str>::from("p.Db"),
+        ]
+        .into_boxed_slice();
+        add_binary_classes(
+            &mut idx,
+            vec![
+                mk_binary_class("p.Logger", BinaryClassKind::Class, Vec::new()),
+                mk_binary_class("p.Db", BinaryClassKind::Class, Vec::new()),
+                mk_binary_class("lib.SaveKt", BinaryClassKind::FileFacade, vec![m]),
+            ],
+        );
+        let fid = idx
+            .file_id_for_path(&tmp.path().join("app/src/main/kotlin/p/A.kt"))
+            .unwrap();
+        // Only Logger is in scope: Db is missing, so `save` must not resolve.
+        let partial = resolve_at_with_mode(&idx, fid, 4, 8, ResolveMode::Strict);
+        assert!(
+            !matches!(
+                &partial,
+                Some(ResolvedTarget::BinarySymbol { fqn, member_name, .. })
+                    if fqn == "lib.SaveKt" && member_name.as_deref() == Some("save")
+            ),
+            "context(Logger, Db) must not resolve with only Logger in scope, got {partial:?}"
+        );
+        // Both are in scope: it resolves.
+        match resolve_at_with_mode(&idx, fid, 8, 12, ResolveMode::Strict) {
+            Some(ResolvedTarget::BinarySymbol {
+                fqn, member_name, ..
+            }) => {
+                assert_eq!(fqn, "lib.SaveKt");
+                assert_eq!(member_name.as_deref(), Some("save"));
+            }
+            other => panic!(
+                "expected lib.SaveKt.save with both context receivers in scope, got {other:?}"
+            ),
+        }
+    }
+
     /// #161: a `context(...)` lambda parameter type (`context(Raise<E>) () -> A`) is an
     /// implicit receiver scope, so `either { bind() }` resolves `Raise.bind`.
     #[test]
