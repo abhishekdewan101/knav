@@ -3226,11 +3226,18 @@ impl<'a> KtCtx<'a> {
         arg_name: Option<&str>,
     ) {
         let scope_span = self.span(node);
-        let mut explicit_params = false;
+        let mut has_param_list = false;
+        let mut has_arrow = false;
+        let mut param_count = 0usize;
         let mut c = node.walk();
         for ch in node.children(&mut c) {
+            // `{ -> ... }` carries the arrow token but NO `lambda_parameters` node: its
+            // explicit parameter list is empty, so `it` must not be bound (#547).
+            if ch.kind() == "->" {
+                has_arrow = true;
+            }
             if ch.kind() == "lambda_parameters" {
-                explicit_params = true;
+                has_param_list = true;
                 let mut pc = ch.walk();
                 let mut pidx = 0usize;
                 for p in ch.children(&mut pc) {
@@ -3317,8 +3324,10 @@ impl<'a> KtCtx<'a> {
                         pidx += 1;
                     }
                 }
+                param_count = pidx;
             }
         }
+        let explicit_params = has_param_list || has_arrow;
 
         // Register implicit `it` parameter when no explicit lambda parameters are given
         if !explicit_params {
@@ -3340,6 +3349,35 @@ impl<'a> KtCtx<'a> {
                     is_mutable: false,
                     allowed_spans: Vec::new(),
                 });
+            }
+        } else if param_count == 0 {
+            // An explicit-but-empty parameter list still introduces the lambda's receiver
+            // scope (`buildString { -> append("x") }`). Register a scope-only, never
+            // referenceable marker so `enclosing_lambda_receiver_types` can see it (#547).
+            if let Some(cc) = callee_chain {
+                let already_marked = self
+                    .locals
+                    .iter()
+                    .any(|l| l.name == "$lambda_receiver" && l.scope_span == scope_span);
+                if !already_marked {
+                    self.locals.push(LocalBinding {
+                        name: "$lambda_receiver".to_string(),
+                        decl_span: scope_span,
+                        scope_span,
+                        visible_from_byte: scope_span.start_byte,
+                        declared_type: None,
+                        init_hint: Some(InitExprHint::LambdaParam {
+                            callee_chain: cc.to_vec(),
+                            param_index: 0,
+                            arg_index,
+                            arg_name: arg_name.map(|n| n.into()),
+                        }),
+                        is_param: true,
+                        is_implicit: true,
+                        is_mutable: false,
+                        allowed_spans: Vec::new(),
+                    });
+                }
             }
         }
 
@@ -5504,6 +5542,89 @@ fun probe() {
             )),
             "x must carry the initializer chain hint, got {hints:?}"
         );
+    }
+
+    /// #547: `{ -> ... }` is an explicit EMPTY parameter list (`brokk-tree-sitter-kotlin`
+    /// emits the arrow token but no `lambda_parameters` node). It must not bind implicit `it`
+    /// (which would shadow an outer `it`), yet it must still register a scope-only marker so
+    /// the lambda's receiver scope survives. `{ ... }` keeps `it`; `{ it -> }` / `{ a, b -> }`
+    /// keep their explicit bindings and get no marker.
+    #[test]
+    fn empty_explicit_lambda_parameters_keep_the_scope_marker() {
+        let src = r#"package p
+fun a() = Row { -> hasRow() }
+fun b() = Row { hasRow() }
+fun c() = Row { it -> hasRow() }
+fun d() = Row { x, y -> hasRow() }
+fun e() {
+    val it = 1
+    run { -> println(it) }
+}
+"#;
+        let p = parse_kotlin(src);
+        let markers: Vec<&LocalBinding> = p
+            .locals
+            .iter()
+            .filter(|l| l.name == "$lambda_receiver")
+            .collect();
+        assert_eq!(
+            markers.len(),
+            2,
+            "only the two `{{ -> }}` lambdas need a scope marker: {markers:?}"
+        );
+        for m in &markers {
+            assert!(
+                matches!(m.init_hint, Some(InitExprHint::LambdaParam { .. })),
+                "the marker must carry the call chain so the receiver can be inferred: {m:?}"
+            );
+            assert!(m.is_implicit && m.decl_span == m.scope_span);
+        }
+        // `{ -> }` must NOT bind `it` (it would shadow the outer `val it`): the only `it`
+        // bindings are the implicit one of `{ ... }`, the explicit one of `{ it -> }`, and
+        // the outer property.
+        let its: Vec<&LocalBinding> = p.locals.iter().filter(|l| l.name == "it").collect();
+        assert_eq!(
+            its.len(),
+            3,
+            "`{{ -> }}` must not bind `it` (only `{{ ... }}` and `{{ it -> }}` do): {its:?}"
+        );
+        for m in &markers {
+            assert!(
+                !its.iter().any(|l| l.scope_span == m.scope_span),
+                "`{{ -> }}` lambda must not bind `it` in its own scope: {its:?}"
+            );
+        }
+        assert!(
+            its.iter().any(|l| l.is_implicit),
+            "`{{ ... }}` must keep implicit `it`: {its:?}"
+        );
+        assert!(
+            its.iter()
+                .any(|l| !l.is_implicit && !l.name.starts_with('$')),
+            "`{{ it -> }}` must keep its explicit `it`: {its:?}"
+        );
+        let outer_it = its
+            .iter()
+            .find(|l| matches!(l.init_hint, Some(InitExprHint::KnownType(_))))
+            .expect("the outer `val it` binding");
+        let arrow_span = markers
+            .iter()
+            .map(|m| m.scope_span)
+            .find(|sp| sp.start_byte > outer_it.scope_span.start_byte)
+            .expect("the `run {{ -> }}` lambda inside the outer `it` scope");
+        assert!(
+            outer_it.scope_span.start_byte <= arrow_span.start_byte
+                && outer_it.scope_span.end_byte >= arrow_span.end_byte,
+            "the outer `it` must stay visible inside `{{ -> }}`: {outer_it:?} vs {arrow_span:?}"
+        );
+        // Explicit parameters keep their own bindings (and never become markers).
+        for name in ["x", "y"] {
+            assert!(
+                p.locals.iter().any(|l| l.name == name && !l.is_implicit),
+                "explicit lambda parameter `{name}` lost its binding: {:?}",
+                p.locals
+            );
+        }
     }
 
     /// #442.1/#442.2: `rememberSaveable`, primitive `mutable*StateOf` factories and the

@@ -13495,6 +13495,58 @@ mod tests {
         resolve_occurrence(idx, fid, &occ)
     }
 
+    /// #547: an explicit-but-empty lambda parameter list (`{ -> ... }`) must keep the
+    /// lambda's receiver scope, exactly like `{ ... }`.
+    #[test]
+    fn empty_explicit_lambda_params_keep_receiver_scope() {
+        let src = r#"package p
+class Out { fun append(s: String) {} }
+fun buildString(block: Out.() -> Unit): String = ""
+fun f() = buildString { append("x") }
+fun g() = buildString { -> append("x") }
+fun run(block: () -> Unit) {}
+fun h() {
+    val it = 1
+    run { -> println(it) }
+}
+"#;
+        let (tmp, idx) = build_single_file(&[("app/src/main/kotlin/p/A.kt", src)]);
+        let fid = idx
+            .file_id_for_path(&tmp.path().join("app/src/main/kotlin/p/A.kt"))
+            .unwrap();
+        let resolved: Vec<_> = idx
+            .file(fid)
+            .summary
+            .occurrences
+            .iter()
+            .filter(|o| o.name == "append" && o.kind == OccKind::Call)
+            .map(|o| resolve_occurrence(&idx, fid, o))
+            .collect();
+        assert_eq!(resolved.len(), 2, "both `append` calls must be indexed");
+        for (i, r) in resolved.iter().enumerate() {
+            match r {
+                Some(ResolvedTarget::WorkspaceDecl(did)) => {
+                    assert_eq!(idx.decl(*did).name, "append", "call {i}")
+                }
+                other => panic!("append call {i} must resolve to Out.append, got {other:?}"),
+            }
+        }
+        // `{ -> }` declares ZERO parameters: `it` inside it must resolve to the outer `val it`,
+        // never to a synthetic lambda parameter.
+        match resolve_first_occ(&idx, fid, "it", OccKind::SimpleRef) {
+            Some(ResolvedTarget::LocalVar {
+                file, binding_idx, ..
+            }) => {
+                let lb = &idx.file(file).summary.locals[binding_idx];
+                assert!(
+                    matches!(lb.init_hint, Some(InitExprHint::KnownType(_))),
+                    "`it` inside `{{ -> }}` must resolve to the outer `val it`, got {lb:?}"
+                );
+            }
+            other => panic!("expected the outer `val it`, got {other:?}"),
+        }
+    }
+
     /// #485: a binary generic lambda receiver (`TurbineTestContext<T>`) leaves `T` unbound.
     /// Extension filtering must treat that bare parameter as unknown, otherwise the extension
     /// that declares the next lambda receiver (`Query<T>.assert { QueryAssert.() -> Unit }`)
