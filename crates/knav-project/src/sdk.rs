@@ -2821,7 +2821,15 @@ fn find_pom_in_version_dir(version_dir: &Path) -> Option<PathBuf> {
             }
         }
     }
-    None
+    // mavenLocal() uses the flat Maven layout (`<version>/<artifact>-<version>.pom`).
+    let mut flat: Vec<PathBuf> = std::fs::read_dir(version_dir)
+        .ok()?
+        .flatten()
+        .map(|f| f.path())
+        .filter(|p| p.to_string_lossy().ends_with(".pom"))
+        .collect();
+    flat.sort();
+    flat.into_iter().next()
 }
 
 fn find_cached_pom(cache_root: &Path, group: &str, artifact: &str, version: &str) -> Option<PathBuf> {
@@ -3062,15 +3070,21 @@ fn pom_transitive_deps(
     };
     let props = pom_properties_with_parent(&doc, cache_root, 0);
     let managed = pom_managed_versions(&pom_path, cache_root, 0, label, diagnostics);
-    let in_dep_mgmt = |n: &roxmltree::Node| {
-        n.ancestors()
-            .any(|a| a.tag_name().name() == "dependencyManagement")
+    // Only the consumer classpath counts: dependencyManagement, plugin dependencies and
+    // Maven profile dependencies (Gradle does not activate profiles) are not transitives.
+    let off_classpath = |n: &roxmltree::Node| {
+        n.ancestors().any(|a| {
+            matches!(
+                a.tag_name().name(),
+                "dependencyManagement" | "profiles" | "build" | "plugin"
+            )
+        })
     };
 
     let mut out = Vec::new();
     for n in doc
         .descendants()
-        .filter(|n| n.is_element() && n.tag_name().name() == "dependency" && !in_dep_mgmt(n))
+        .filter(|n| n.is_element() && n.tag_name().name() == "dependency" && !off_classpath(n))
     {
         let scope = pom_child_text(n, "scope").unwrap_or_else(|| "compile".to_string());
         let is_runtime = match scope.as_str() {
@@ -5068,6 +5082,12 @@ mod tests {
     <dependency><groupId>com.ex</groupId><artifactId>testonly</artifactId><version>1.0</version><scope>test</scope></dependency>
     <dependency><groupId>com.ex</groupId><artifactId>optout</artifactId><version>1.0</version><optional>true</optional></dependency>
   </dependencies>
+  <profiles><profile><dependencies>
+    <dependency><groupId>com.ex</groupId><artifactId>profileonly</artifactId><version>1.0</version></dependency>
+  </dependencies></profile></profiles>
+  <build><plugins><plugin><dependencies>
+    <dependency><groupId>com.ex</groupId><artifactId>pluginonly</artifactId><version>1.0</version></dependency>
+  </dependencies></plugin></plugins></build>
 </project>"#,
         )
         .unwrap();
@@ -5083,6 +5103,12 @@ mod tests {
             &root.join("com.ex/managed/3.3/h3/managed-3.3.jar"),
             &[("com/ex/X.class", b"\xCA\xFE\xBA\xBE")],
         );
+        for artifact in ["profileonly", "pluginonly"] {
+            write_zip(
+                &root.join(format!("com.ex/{artifact}/1.0/h4/{artifact}-1.0.jar")),
+                &[("com/ex/X.class", b"\xCA\xFE\xBA\xBE")],
+            );
+        }
 
         let mut by_ga = FxHashMap::default();
         by_ga.insert(
@@ -5109,6 +5135,10 @@ mod tests {
         assert!(
             coords.iter().any(|c| c == "com.ex:managed:3.3"),
             "dependencyManagement: {coords:?}"
+        );
+        assert!(
+            !coords.iter().any(|c| c.contains("profileonly") || c.contains("pluginonly")),
+            "profile/plugin dependencies are not on the consumer classpath: {coords:?}"
         );
         assert!(
             !coords.iter().any(|c| c.starts_with("com.ex:testonly")),

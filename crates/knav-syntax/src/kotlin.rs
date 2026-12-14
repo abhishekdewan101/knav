@@ -4414,6 +4414,12 @@ impl<'a> KtCtx<'a> {
                                         | "mutableDoubleStateOf"
                                 )
                             ) {
+                                // A lambda argument is a function value; inferring the value
+                                // type from its body would confidently claim `Settings` for
+                                // `mutableStateOf { Settings() }`. Leave the type unknown.
+                                if self.first_arg_is_lambda(ch) {
+                                    return None;
+                                }
                                 if let Some(mut arg_hint) = self.first_arg_init_hint(ch) {
                                     if let InitExprHint::Chain { segments, .. } = &mut arg_hint {
                                         if let Some(last) = segments.last_mut() {
@@ -4853,6 +4859,38 @@ impl<'a> KtCtx<'a> {
             }
         }
         None
+    }
+
+    /// Whether the first positional argument (or a trailing lambda) is a lambda literal.
+    fn first_arg_is_lambda(&self, call_node: Node) -> bool {
+        let mut c = call_node.walk();
+        for ch in call_node.children(&mut c) {
+            if ch.kind() != "call_suffix" {
+                continue;
+            }
+            let mut sc = ch.walk();
+            for sub in ch.children(&mut sc) {
+                if matches!(sub.kind(), "lambda_literal" | "annotated_lambda") {
+                    return true;
+                }
+                if sub.kind() == "value_arguments" {
+                    let mut ac = sub.walk();
+                    for arg in sub.children(&mut ac) {
+                        if arg.kind() != "value_argument" {
+                            continue;
+                        }
+                        let mut vc = arg.walk();
+                        for v in arg.children(&mut vc) {
+                            if !is_code_node(v) {
+                                continue;
+                            }
+                            return matches!(v.kind(), "lambda_literal" | "annotated_lambda");
+                        }
+                    }
+                }
+            }
+        }
+        false
     }
 
     /// The init hint of the first positional argument (or trailing lambda body), so
@@ -5696,12 +5734,14 @@ fun e() {
         }
     }
 
-    /// A lambda argument is a function type, so it must keep the ordinary State unwrap.
+    /// A lambda argument must not be typed from its body: that would claim `Settings` for
+    /// `mutableStateOf { Settings() }` instead of the function type.
     #[test]
-    fn mutable_state_lambda_argument_keeps_the_state_unwrap() {
+    fn mutable_state_lambda_argument_has_no_confident_type() {
         let src = r#"package p
+class Settings
 fun probe() {
-    val s by mutableStateOf { 1 }
+    val s by mutableStateOf { Settings() }
 }
 "#;
         let p = parse_kotlin(src);
@@ -5709,13 +5749,10 @@ fun probe() {
             .locals
             .iter()
             .find(|l| l.name == "s")
-            .and_then(|l| l.init_hint.as_ref())
-            .expect("init hint for `s`");
-        assert!(
-            matches!(hint, InitExprHint::Delegated { .. }),
-            "lambda argument must not be treated as an already-unwrapped value: {hint:?}"
-        );
+            .and_then(|l| l.init_hint.as_ref());
+        assert!(hint.is_none(), "lambda body type leaked: {hint:?}");
     }
+
 
     /// `val s by mutableStateOf(Settings())` keeps the argument type as the value type.
     #[test]

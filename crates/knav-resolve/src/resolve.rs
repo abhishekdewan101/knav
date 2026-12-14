@@ -15703,27 +15703,6 @@ fun probe() {
         );
     }
 
-    #[test]
-    fn tmp_mutable_state_lambda_not_body_type() {
-        let src = r#"package p
-
-class Settings
-class State<T>(val value: T)
-operator fun <T> State<T>.getValue(thisRef: Any?, property: Any?): T = value
-fun <T> mutableStateOf(value: T): State<T> = State(value)
-
-fun probe() {
-    val s by mutableStateOf { Settings() }
-}
-"#;
-        let (tmp, idx) = build_single_file(&[("app/src/main/kotlin/p/A.kt", src)]);
-        let fid = idx
-            .file_id_for_path(&tmp.path().join("app/src/main/kotlin/p/A.kt"))
-            .unwrap();
-        let ty = infer_local(&idx, fid, "s").format();
-        panic!("INFERRED: {ty}");
-    }
-
     fn infer_local(idx: &WorkspaceIndex, fid: FileId, name: &str) -> TypeExpr {
         let lb = idx
             .file(fid)
