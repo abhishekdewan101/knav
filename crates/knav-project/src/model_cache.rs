@@ -208,8 +208,18 @@ fn repository_tree_inputs(root: &Path, dirs: &mut Vec<PathBuf>) {
             dirs.push(group.path());
             if let Ok(artifacts) = std::fs::read_dir(group.path()) {
                 for artifact in artifacts.flatten() {
-                    if artifact.path().is_dir() {
-                        dirs.push(artifact.path());
+                    if !artifact.path().is_dir() {
+                        continue;
+                    }
+                    dirs.push(artifact.path());
+                    // Version directories: completing a partially cached artifact
+                    // (adding a JAR/POM inside an existing version) changes only these.
+                    if let Ok(versions) = std::fs::read_dir(artifact.path()) {
+                        for version in versions.flatten() {
+                            if version.path().is_dir() {
+                                dirs.push(version.path());
+                            }
+                        }
                     }
                 }
             }
