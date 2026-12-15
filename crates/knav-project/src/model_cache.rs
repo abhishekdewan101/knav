@@ -108,6 +108,7 @@ fn is_build_input(name: &str) -> bool {
                 | ".bazelrc" | ".bazelversion"
         )
         || name.ends_with(".bzl")
+        || name.ends_with(".lockfile")
         || name.ends_with(".versions.toml")
 }
 
@@ -120,7 +121,9 @@ fn project_inputs(root: &Path) -> (Vec<PathBuf>, Vec<PathBuf>) {
     let mut files = Vec::new();
     let mut stat_only = Vec::new();
     for entry in walkdir::WalkDir::new(root)
-        .max_depth(10)
+        // Deep multi-module source trees are normal; scoped-import detection has no depth
+        // limit of its own.
+        .max_depth(32)
         .sort_by_file_name()
         .into_iter()
         .filter_entry(|e| {
@@ -395,8 +398,15 @@ fn maven_inputs() -> Vec<PathBuf> {
 
 /// Hash of every input that can change [`WorkspaceModel`] discovery.
 pub fn stamp(root: &Path) -> u64 {
+    stamp_for(root, 0)
+}
+
+/// [`stamp`] for a specific discovery mode. `discover` (0) and `discover_static_only` (1)
+/// produce different models for the same tree and must never share a cache entry.
+pub fn stamp_for(root: &Path, mode: u8) -> u64 {
     let mut hasher = Sha256::new();
     hasher.update(PROJECT_MODEL_CACHE_VERSION.to_le_bytes());
+    hasher.update([mode]);
     // A new knav release invalidates entries even if a layout bump was forgotten.
     hasher.update(env!("CARGO_PKG_VERSION").as_bytes());
     for var in STAMP_ENV {
@@ -606,6 +616,26 @@ mod tests {
         std::thread::sleep(std::time::Duration::from_millis(10));
         std::fs::create_dir_all(root.join("app/build/generated/ksp/main/kotlin")).unwrap();
         assert_ne!(first, stamp(root), "a new generated root must invalidate");
+    }
+
+    #[test]
+    fn stamp_separates_discovery_modes() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        write(&root.join("settings.gradle.kts"), "include(\":app\")\n");
+        assert_ne!(stamp_for(root, 0), stamp_for(root, 1));
+    }
+
+    #[test]
+    fn stamp_changes_when_a_lockfile_changes() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        write(&root.join("settings.gradle.kts"), "include(\":app\")\n");
+        let lock = root.join("gradle.lockfile");
+        write(&lock, "com.example:lib:1.0\n");
+        let first = stamp(root);
+        write(&lock, "com.example:lib:2.0\n");
+        assert_ne!(first, stamp(root), "lockfile change must invalidate");
     }
 
     #[test]

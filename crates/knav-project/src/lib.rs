@@ -381,7 +381,7 @@ impl WorkspaceModel {
     /// Tier-0 precedence is Gradle settings -> Bazel root -> Gradle walk fallback.
     pub fn discover(root: &Path) -> Result<Self> {
         let root = std::fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
-        let stamp = model_cache::stamp(&root);
+        let stamp = model_cache::stamp_for(&root, 0);
         if let Some(model) = model_cache::load_with_stamp(&root, stamp) {
             return Ok(model);
         }
@@ -396,7 +396,7 @@ impl WorkspaceModel {
     /// Force Tier 0 zero-Gradle static discovery (useful for benchmarking and regression tests).
     pub fn discover_static_only(root: &Path) -> Result<Self> {
         let root = std::fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
-        let stamp = model_cache::stamp(&root);
+        let stamp = model_cache::stamp_for(&root, 1);
         if let Some(model) = model_cache::load_with_stamp(&root, stamp) {
             return Ok(model);
         }
