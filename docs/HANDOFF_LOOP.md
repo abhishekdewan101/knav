@@ -14,10 +14,12 @@ Read this first, then `AGENTS.md`, `docs/SWARM_WORK_QUEUE.md`, `docs/AUTONOMOUS_
 
 ## State at handoff (2026-12-13, 11:30 PM close-out)
 
-- `main` = `3da844d`. Working tree clean (only the untracked `.pi/` session dir). The
+- `main` = `064e9c7`. Working tree clean (only the untracked `.pi/` session dir). The
   `preserve/release-6caec64` branch holds a release-prep commit that this OAuth token could
   not push (missing `workflow` scope for `.github/workflows/release.yml`).
 - All 24 queued WPs plus Waves 7-21 are merged. No agent is running and the only git worktree is the main checkout.
+- Warm startup with the full 179-library Maven cache is ~225 ms (stamp ~65 ms), and
+  ~145 ms on the default cache; the `WorkspaceModel` disk cache is in `crates/knav-project/src/model_cache.rs`.
 - Wave 21 re-anchored the remaining 10 corpus baselines: the recorded 12-app completion Top-1 is now
   **56.35%** (was 52.94% recorded / 56.48% live before the sync). `scripts/update-progress.py --check` is clean.
 - `scripts/warm-corpus-deps.py` fills a Gradle modules cache from Maven metadata without running Gradle
