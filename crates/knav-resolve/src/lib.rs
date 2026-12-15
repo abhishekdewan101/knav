@@ -2628,6 +2628,53 @@ fun f() {
         }
     }
 
+    /// A binary extension whose declared receiver is its own type parameter binds the actual
+    /// receiver type: `fun <A, B> A.to(that: B): Pair<A, B>` on `KeyA` is `Pair<KeyA, ...>`.
+    #[test]
+    fn binary_extension_receiver_binds_its_type_parameter() {
+        let Some(stdlib) = cached_stdlib_jar() else {
+            return;
+        };
+        let tmp = tempdir().unwrap();
+        let root = tmp.path();
+        std::fs::write(root.join("settings.gradle.kts"), "include(\":app\")").unwrap();
+        let app = root.join("app");
+        std::fs::create_dir_all(app.join("src/main/kotlin/p")).unwrap();
+        std::fs::write(app.join("build.gradle.kts"), "").unwrap();
+        let kt = app.join("src/main/kotlin/p/A.kt");
+        std::fs::write(
+            &kt,
+            r#"package p
+
+class Item(val iconTextId: Int)
+class KeyA
+
+fun f() {
+    val pc = KeyA().to(Item(1))
+    println(pc)
+}
+"#,
+        )
+        .unwrap();
+        let mut idx = WorkspaceIndex::build(
+            root,
+            BuildOptions {
+                use_disk_cache: false,
+                index_binaries: false,
+                static_project_only: true,
+            },
+        )
+        .unwrap();
+        idx.binary = knav_binary::BinaryIndex::build(&[(stdlib, None)], None, None);
+        let fid = idx.file_id_for_path(&kt).unwrap();
+        let ty = local_type(&idx, fid, "pc").expect("inferred type of `pc`");
+        assert!(
+            ty.format().starts_with("kotlin.Pair<p.KeyA"),
+            "the extension receiver must bind A: {}",
+            ty.format()
+        );
+    }
+
     /// #149: same-arity workspace overloads must be chosen by argument expression types,
     /// never by declaration/insertion order.
     #[test]

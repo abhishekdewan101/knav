@@ -1360,6 +1360,37 @@ fun f(): String {
         }
     }
 
+    /// An infix call is a one-argument call on the left operand: both the initializer hint and
+    /// the argument hint keep the left chain and append the operator (`key to value`).
+    #[test]
+    fn kotlin_infix_expression_keeps_the_left_chain() {
+        let src = "package p\nfun f(key: K, value: V) {\n    val pair = key to value\n    consume(key to value)\n}\n";
+        let p = kotlin::parse_kotlin(src);
+        let pair = p.locals.iter().find(|l| l.name == "pair").expect("pair");
+        match pair.init_hint.as_ref() {
+            Some(InitExprHint::Chain {
+                segments,
+                last_is_call,
+                ..
+            }) => {
+                assert_eq!(segments, &["key".to_string(), "to".to_string()]);
+                assert!(last_is_call, "the operator segment is a call");
+            }
+            other => panic!("infix initializer produced no chain hint: {other:?}"),
+        }
+        let consume = p
+            .occurrences
+            .iter()
+            .find(|o| o.name == "consume")
+            .expect("consume occurrence");
+        match p.call_arg_hints(consume.span).first() {
+            Some(ArgTypeHint::Chain { segments, .. }) => {
+                assert_eq!(segments, &["key".to_string(), "to".to_string()]);
+            }
+            other => panic!("infix argument produced no chain hint: {other:?}"),
+        }
+    }
+
     /// #478: a primary-constructor parameter used by a backing field is in scope.
     #[test]
     fn kotlin_primary_ctor_param_is_allowed_in_backing_field() {

@@ -4558,6 +4558,14 @@ fn binary_receiver_type_mapping(
     }
     if let Some(raw_recv) = bmem.receiver_type.as_deref() {
         let declared_recv = TypeExpr::parse(raw_recv);
+        // `fun <A, B> A.to(that: B): Pair<A, B>`: the declared receiver is the function's own
+        // type parameter, so the actual receiver type binds it directly.
+        if declared_recv.args.is_empty()
+            && (is_simple_type_param(&declared_recv.base)
+                || member_tps.iter().any(|t| t.as_ref() == declared_recv.base))
+        {
+            insert(&declared_recv.base, &recv.format());
+        }
         for (param, arg) in declared_recv.args.iter().zip(recv.args.iter()) {
             let param = TypeExpr::parse(strip_variance(param));
             if !param.args.is_empty() {
@@ -4598,7 +4606,12 @@ fn substitute_binary_return_type_ex(
         return out;
     }
     let mapping = binary_receiver_type_mapping(recv, bcls, bmem, inherited);
-    if mapping.iter().any(|(param, _)| param == sb) {
+    // Substitute the whole return type, not only a bare type-variable base: `Pair<A, B>` must
+    // become `Pair<KeyA, B>` once the receiver binds `A`.
+    if mapping
+        .iter()
+        .any(|(param, _)| type_mentions_param(&bmem.return_type, param))
+    {
         return parsed.substitute(&mapping);
     }
     // Legacy fallback for synthetic binaries without `@Metadata` type parameters: a

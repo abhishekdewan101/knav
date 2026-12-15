@@ -192,7 +192,7 @@ struct WorkspaceFileCacheRef<'a> {
 //      generic/array method references changed the Java summary contents (#468, #469).
 // v53: `{ -> ... }` lambdas no longer bind implicit `it` and instead register a scope-only
 //      `$lambda_receiver` marker, changing `ParsedFileSummary::locals` (#547).
-const WORKSPACE_CACHE_VERSION: u32 = 55;
+const WORKSPACE_CACHE_VERSION: u32 = 56;
 
 /// On-disk Android resource index layout. Bump whenever `ResourceEntry` /
 /// `ResourceReference`, the manifest stamp layout, or the set of indexed resources changes.

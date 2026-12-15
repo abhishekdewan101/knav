@@ -14,21 +14,22 @@ Read this first, then `AGENTS.md`, `docs/SWARM_WORK_QUEUE.md`, `docs/AUTONOMOUS_
 
 ## State at handoff (2026-12-13, 11:30 PM close-out)
 
-- `main` = `064e9c7`. Working tree clean (only the untracked `.pi/` session dir). The
-  `preserve/release-6caec64` branch holds a release-prep commit that this OAuth token could
-  not push (missing `workflow` scope for `.github/workflows/release.yml`).
+- `main` = `ac7e810`. Working tree clean (only the untracked `.pi/` session dir).
 - All 24 queued WPs plus Waves 7-21 are merged. No agent is running and the only git worktree is the main checkout.
-- Warm startup with the full 179-library Maven cache is ~225 ms (stamp ~65 ms), and
-  ~145 ms on the default cache; the `WorkspaceModel` disk cache is in `crates/knav-project/src/model_cache.rs`.
+- Warm startup with the full 179-library Maven cache is verified at **193.4 ms** (cold 1292.8 ms, RSS 341 MB) with
+  `GRADLE_USER_HOME=.bench/maven-cache-full`; the `WorkspaceModel` disk cache is in
+  `crates/knav-project/src/model_cache.rs`. The default-cache warm index is ~134 ms.
 - Wave 21 re-anchored the remaining 10 corpus baselines: the recorded 12-app completion Top-1 is now
   **56.35%** (was 52.94% recorded / 56.48% live before the sync). `scripts/update-progress.py --check` is clean.
 - `scripts/warm-corpus-deps.py` fills a Gradle modules cache from Maven metadata without running Gradle
   (`GRADLE_USER_HOME=.bench/maven-cache`), and `expr.` dot-menu misses are now sampled in the bench report
   (`sample_zero_prefix_misses`) so #511 can be tuned from data instead of guessed ordering.
-- Verified at this commit: `./scripts/run-regression.sh` **PASSED** (ground truth NIA 9/9, synth 19/19) and `./scripts/bench-corpus.sh` **12/12** (gate + ratchet).
-- Headline numbers: NIA KNAV Score **88.06**, synth **100.00**; honest completion top1 **63.25%** NIA / **77.75%** synth (12-app avg 56.31%); warm index ~110-145 ms NIA (gate 250) and ~215 ms synth (gate 400) after the stamp-validated `WorkspaceModel` cache.
-- Cache versions: `WORKSPACE_CACHE_VERSION` 55, `CACHE_FORMAT_VERSION` 41, `ANDROID_RES_CACHE_VERSION` 11. Bump the matching one whenever its crate's serialized output changes (AGENTS.md §3.6).
-- Open issues: **#250** (tracking), **#493** (ground-truth expansion needs human-reviewed anchors), **#511** (dot-menu ranking still 23.3% on NIA; popularity/tier and in-file experiments both regressed, so it needs lookahead or better receiver inference). **#518** is closed by `e15430c`: the model cache takes warm startup from ~413 ms to ~182 ms with the full 179-library warmed cache (145 ms on the default cache).
+- Last verified by the loop at `064e9c7`: `./scripts/run-regression.sh` **PASSED** (ground truth NIA 9/9,
+  synth 19/19) and `./scripts/bench-corpus.sh` **12/12** (gate + ratchet). The gate is re-run in
+  every wave before its work is pushed; see `docs/IMPROVEMENT_LOOP.md` for the last recorded result.
+- Headline numbers: NIA KNAV Score **88.06**, synth **100.00**; honest completion top1 **63.25%** NIA / **77.75%** synth (12-app avg 56.31%); warm index ~134 ms NIA (gate 250) and ~215 ms synth (gate 400); with the full Maven cache the NIA score is **94.37** and dot-menu hit rate **28.2%**.
+- Cache versions: `WORKSPACE_CACHE_VERSION` 56, `CACHE_FORMAT_VERSION` 41, `ANDROID_RES_CACHE_VERSION` 11. Bump the matching one whenever its crate's serialized output changes (AGENTS.md §3.6).
+- Open issues: **#250** (tracking), **#493** (ground-truth expansion needs human-reviewed anchors), **#511** (dot-menu hit rate 23.3% on the default cache / **28.2%** with the full 179-lib cache after binding binary-extension receivers and infix call chains; the remaining misses are ~40% receiver-inference failures with an empty menu, ~37% ranking misses, ~3% wrong receiver type). **#518** is closed by `e15430c`: the model cache takes warm startup from ~413 ms to ~182 ms with the full 179-library warmed cache (145 ms on the default cache).
 - **Unmerged leftover branches** (pre-existing, not from this session's queue - inspect before deleting):
   - `fix/v56-indexing-suffix` (1 commit: the #408 uniqueness test, superseded by the merged fix)
   - `fix/v66-gradle-android` (1 commit: "Fix Gradle and Android variants")
@@ -41,23 +42,36 @@ All P0/P1 findings from the first two audit waves are fixed and pushed. The rema
 verified P2s are tracked here until they are fixed:
 
 - `expr.` extension reservation only raises the raw cap; the final page truncation can still
-  drop the in-scope extension it was meant to protect.
+  drop the in-scope extension it was meant to protect. - **verified fixed** (`9a6a829` enforces
+  the reservation after ranking; `reserved_extension_slots_survive_the_final_page_truncation`).
 - A partially decoded `workspace_files.bin` entry can leave its already-interned symbols at
-  refcount 0 (bounded leak on a corrupt cache only).
-- Tombstoned files are never compacted, so `files` grows across reloads (memory only).
-- Bench rename/signature-help p95 is computed from cycled duplicate queries.
-- Invariant suppression is keyed on the correctness sample while I4/I5 use the flat sample.
+  refcount 0 (bounded leak on a corrupt cache only). - **verified fixed** (`load_file_cache`
+  retains then releases every decoded entry; `69a7fe4`).
+- Tombstoned files are never compacted, so `files` grows across reloads (memory only). -
+  **still true by design**: `FileId`s are stable identities, so compaction is deferred; only
+  the virtual-file tail is dropped on reload (`knav-index/src/lib.rs`).
+- Bench rename/signature-help p95 is computed from cycled duplicate queries. - **verified
+  fixed** (`ed3236b`; the loops never cycle, they probe each eligible position once).
+- Invariant suppression is keyed on the correctness sample while I4/I5 use the flat sample. -
+  **verified fixed** (`5019f48`; `suppressed_invariants` lists I1-I3 and I4/I5 separately).
 - VS Code Windows command lookup can append `PATHEXT` twice; installer checksum
-  verification is skipped when the manifest lacks the archive.
+  verification is skipped when the manifest lacks the archive. - **verified fixed**
+  (`6e1c1f9`, `c0c79f0`).
 
-## Audit loop state (wave 5 running)
+## Audit loop state (wave 5 complete: 1 dry wave)
 
 - Audit waves 3 and 4 are complete: all confirmed P0/P1 findings are fixed (see the P2
-  backlog above for what remains). Wave 4 still produced a P1, so the two-consecutive-dry-wave
-  stop condition is not met yet; wave 5 is the next convergence check.
-- `#511` dot-menu remains at 23.3% on NIA. Every ordering experiment so far (popularity before
-  tier, dropping in-file promotion) regressed it, so the next attempt needs chain lookahead or
-  better receiver inference rather than another comparator tweak.
+  backlog above, now drained except the by-design tombstone note). Wave 4 produced a P1, so
+  the two-consecutive-dry-wave stop condition was not met.
+- Wave 5 (this pass) re-ran the lenses against `ac7e810`: no P0/P1 survived verification. The
+  only new finding is a P2 coverage gap -- an infix initializer (`val p = key to value`) had no
+  type hint at all and a binary extension whose declared receiver is its own type parameter
+  (`fun <A, B> A.to(that: B)`) never bound `A` from the receiver. Both are fixed here; the
+  remaining `B` binding needs argument refinement on non-root chain calls.
+  Wave 5 is therefore dry wave 1 of 2.
+- `#511` dot-menu: with the full Maven cache it is **28.2%** (29/103) after this wave (was
+  23.3%). The misses are ~40% empty menus (receiver inference failed), ~37% ranking and ~3%
+  wrong receiver type; the next attempt should target receiver inference, not the comparator.
 
 ## Scheduled close-out (2026-12-13)
 

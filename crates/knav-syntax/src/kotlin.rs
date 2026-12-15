@@ -4482,6 +4482,27 @@ impl<'a> KtCtx<'a> {
                 }
             }
         }
+        // `val p = key to value`: keep the left chain and append the operator as its last
+        // (call) segment.
+        if node.kind() == "infix_expression" {
+            let mut named = Vec::new();
+            let mut c = node.walk();
+            for ch in node.children(&mut c) {
+                if is_code_node(ch) {
+                    named.push(ch);
+                }
+            }
+            if named.len() == 3 && named[1].kind() == "simple_identifier" {
+                if let Some(mut segments) = self.extract_chain_segments(named[0]) {
+                    segments.push(self.text(named[1]).to_string());
+                    return Some(InitExprHint::Chain {
+                        segments,
+                        last_is_call: true,
+                        type_args: Vec::new(),
+                    });
+                }
+            }
+        }
         if let Some(t) = self.infer_simple_expr_type(node) {
             return Some(InitExprHint::KnownType(t));
         }
@@ -5185,6 +5206,30 @@ impl<'a> KtCtx<'a> {
                         segments: chain,
                         at_byte: node.end_byte() as u32,
                     }
+                }
+            }
+            // `key to value`: an infix operator is a one-argument call on the left operand, so
+            // the resolver can follow the left chain and the operator segment.
+            "infix_expression" => {
+                let mut named = Vec::new();
+                let mut c = node.walk();
+                for ch in node.children(&mut c) {
+                    if is_code_node(ch) {
+                        named.push(ch);
+                    }
+                }
+                if named.len() == 3 && named[1].kind() == "simple_identifier" {
+                    if let Some(mut segments) = self.extract_chain_segments(named[0]) {
+                        segments.push(self.text(named[1]).to_string());
+                        ArgTypeHint::Chain {
+                            segments,
+                            at_byte: node.end_byte() as u32,
+                        }
+                    } else {
+                        ArgTypeHint::Unknown
+                    }
+                } else {
+                    ArgTypeHint::Unknown
                 }
             }
             _ => ArgTypeHint::Unknown,
