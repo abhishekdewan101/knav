@@ -1558,6 +1558,7 @@ impl LspEngine {
         let mut text: Option<Option<std::borrow::Cow<'_, str>>> = None;
         let mut seen: FxHashSet<(u32, u32)> = FxHashSet::default();
         let mut out = Vec::new();
+        let mut range_cache = SpanRangeCache::default();
         for occ in &file.summary.occurrences {
             if !seen.insert((occ.span.start_byte, occ.span.end_byte)) {
                 continue;
@@ -1586,7 +1587,7 @@ impl LspEngine {
                 }
             };
             out.push(DocumentHighlight {
-                range: self.span_to_lsp_range(fid, occ.span),
+                range: self.span_to_lsp_range_cached(fid, occ.span, &mut range_cache),
                 kind: Some(kind),
             });
         }
@@ -3331,8 +3332,11 @@ fn merge_did_change_pair(
 ) -> Option<Notification> {
     let prev = did_change_params(previous)?;
     let next = did_change_params(next)?;
+    // Only consecutive versions merge: a gap can hide a stale event that the handler's
+    // version guard would have dropped, and merging it would apply its edits anyway.
     if prev.text_document.uri != next.text_document.uri
-        || next.text_document.version < prev.text_document.version
+        || next.text_document.version
+            != prev.text_document.version.saturating_add(1)
     {
         return None;
     }
@@ -5339,6 +5343,10 @@ class Caller {
         // A version decrease is never merged: the handler must still see and drop it.
         let v2_again = did_change_notification(uri, 2, vec![full("stale")]);
         assert!(merge_did_change_pair(&v3, &v2_again).is_none());
+        // Nor is a gap: v3 and v5 must be handled separately so a stale v3 cannot ride
+        // along with v5.
+        let v5 = did_change_notification(uri, 5, vec![full("later")]);
+        assert!(merge_did_change_pair(&v3, &v5).is_none());
         // Different documents never merge.
         let other = did_change_notification("untitled:Other.kt", 4, vec![full("other")]);
         assert!(merge_did_change_pair(&v3, &other).is_none());
