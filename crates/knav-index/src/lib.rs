@@ -10102,9 +10102,6 @@ mod tests {
         );
     }
 
-    /// #490: a live model reload keeps every unchanged file's summary (and DeclId) and
-    /// parses only the files of newly added modules.
-    #[test]
     #[test]
     fn reloading_the_same_model_reuses_virtual_file_slots() {
         let tmp = tempfile::tempdir().unwrap();
@@ -10139,6 +10136,9 @@ mod tests {
         assert_eq!(index.fqn_to_decls.get("libs.foo").map(Vec::len), Some(1));
     }
 
+    /// #490: a live model reload keeps every unchanged file's summary (and DeclId) and
+    /// parses only the files of newly added modules.
+    #[test]
     fn reload_project_model_keeps_untouched_summaries_and_adds_new_modules() {
         let tmp = tempfile::tempdir().unwrap();
         let root = std::fs::canonicalize(tmp.path()).unwrap();
