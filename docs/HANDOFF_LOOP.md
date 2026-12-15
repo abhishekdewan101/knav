@@ -99,6 +99,10 @@ verified P2s are tracked here until they are fixed:
      or member-order issue, not inference.
   5. `SnackbarScreenshotTests.kt:111` -- `getTopics()` ranks 6th below `apply/takeIf/also/...`,
      i.e. universal-scope extensions outrank a real receiver member.
+- Relay arming: this wave ran as a subagent and the context has no scheduling/relay tool
+  (`paseo schedule create` also needs a running paseo daemon, and the relay chain lives under
+  `.pi/subagent-schedules` in the Pi harness), so Wave 75 could not be armed from here. The
+  orchestrator must re-arm the next relay.
 - `./scripts/run-regression.sh` was not run for this wave (the change is benchmark-report
   only and cannot move a score); `cargo test --workspace` is green with zero warnings.
 

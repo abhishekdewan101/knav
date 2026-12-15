@@ -9595,6 +9595,26 @@ mod ranking_tests {
             .collect();
         assert_eq!(params, ["windowAdaptiveInfo =", "windowSize ="]);
     }
+
+    #[test]
+    fn temp_extension_reservation_keeps_best_members() {
+        let mut c = CandidateCollector::new(4, String::new(), None);
+        c.set_member_context(true);
+        c.reserve_for_extensions(2);
+        for name in ["m0", "m1", "m2", "m3", "m4", "m5"] {
+            c.push(cand(name, 1, false, false));
+        }
+        c.in_extension_pass = true;
+        for name in ["e0", "e1"] {
+            c.push(cand(name, 3, false, false));
+        }
+        let labels: Vec<String> = c.finish().items.into_iter().map(|i| i.label).collect();
+        eprintln!("PAGE: {labels:?}");
+        assert!(
+            labels.contains(&"m0".to_string()) && labels.contains(&"m1".to_string()),
+            "the best members must survive the extension reservation: {labels:?}"
+        );
+    }
 }
 
 #[cfg(test)]
