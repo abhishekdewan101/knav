@@ -930,13 +930,18 @@ fn code_before_line_comment(t: &str) -> &str {
 
 /// Offer an explicitly imported symbol that is not present in the workspace or binary index
 /// (e.g. an annotation from a dependency JAR missing from the local Gradle cache).
-fn fallback_import_candidate(local_name: &str, path: &str, out: &mut CandidateCollector) {
+fn fallback_import_candidate(
+    local_name: &str,
+    path: &str,
+    priority: u16,
+    out: &mut CandidateCollector,
+) {
     out.push(CompletionCandidate {
         label: local_name.to_string(),
         kind: CompletionKind::Class,
         detail: Some(path.to_string()),
         documentation: None,
-        sort_priority: 0,
+        sort_priority: priority,
         is_local: false,
         is_extension: false,
         insert_text: None,
@@ -3633,6 +3638,7 @@ fn complete_member(
                     false,
                     false,
                     is_callable_ref,
+                    1,
                     import_anchor,
                     expected.as_ref(),
                     out,
@@ -3669,6 +3675,7 @@ fn complete_member(
                 &prefix_lower,
                 true,
                 is_callable_ref,
+                1,
                 import_anchor,
                 expected.as_ref(),
                 out,
@@ -3828,6 +3835,7 @@ fn complete_member(
                     false,
                     false,
                     is_callable_ref,
+                    1,
                     import_anchor,
                     expected.as_ref(),
                     out,
@@ -3869,6 +3877,7 @@ fn complete_member(
             &prefix_lower,
             !is_instance_kw,
             is_callable_ref,
+            1,
             import_anchor,
             expected.as_ref(),
             out,
@@ -3904,6 +3913,7 @@ fn complete_member(
             &prefix_lower,
             true,
             is_callable_ref,
+            1,
             import_anchor,
             expected.as_ref(),
             out,
@@ -3969,6 +3979,7 @@ fn complete_member(
             is_type_ref,
             static_only,
             is_callable_ref,
+            1,
             import_anchor,
             expected.as_ref(),
             out,
@@ -4434,6 +4445,7 @@ fn collect_members_for_type(
     include_companion: bool,
     static_only: bool,
     is_callable_ref: bool,
+    base_prio: u8,
     import_anchor: &ImportAnchor,
     expected: Option<&TypeExpr>,
     out: &mut CandidateCollector,
@@ -4456,7 +4468,7 @@ fn collect_members_for_type(
                 include_companion,
                 static_only,
                 is_callable_ref,
-                1,
+                base_prio,
                 expected,
                 out,
             );
@@ -4471,7 +4483,7 @@ fn collect_members_for_type(
                 binary_root_is_object(idx, &fqn),
                 idx.file(file_id).summary.language == SourceLanguage::Kotlin,
                 is_callable_ref,
-                1,
+                base_prio,
                 expected,
                 out,
             );
@@ -4489,10 +4501,22 @@ fn collect_members_for_type(
         prefix_lower,
         include_companion,
         is_callable_ref,
+        base_prio,
         import_anchor,
         expected,
         out,
     );
+}
+
+/// Tier for an expected-type match: `0` in explicit member completion (`base < 30`), or a
+/// depth-preserving sub-tier in `12..=19` inside identifier completion so an inner implicit
+/// receiver still beats an enclosing class member even when both match the expected type (#511).
+fn expected_match_tier(base: u8) -> u8 {
+    if base < 30 {
+        0
+    } else {
+        12 + ((base - 30) / 3).min(7)
+    }
 }
 
 /// Rank a member whose declared return type matches the expected type at the cursor above its
@@ -4502,7 +4526,7 @@ fn expected_type_priority(return_type: Option<&str>, expected: Option<&TypeExpr>
         return base;
     };
     if TypeExpr::parse(rt).simple_base() == exp.simple_base() {
-        0
+        expected_match_tier(base)
     } else {
         base
     }
@@ -4521,7 +4545,7 @@ fn binary_expected_type_priority(
     if TypeExpr::parse(&knav_binary::format_binary_type_display(return_type)).simple_base()
         == exp.simple_base()
     {
-        0
+        expected_match_tier(base)
     } else {
         base
     }
@@ -4930,6 +4954,7 @@ fn collect_extensions_for_type(
     prefix_lower: &str,
     allow_companion_ext: bool,
     is_callable_ref: bool,
+    base_prio: u8,
     import_anchor: &ImportAnchor,
     expected: Option<&TypeExpr>,
     out: &mut CandidateCollector,
@@ -4960,7 +4985,7 @@ fn collect_extensions_for_type(
                     out.push(make_binary_member_candidate(
                         bcls,
                         bmem,
-                        binary_expected_type_priority(&bmem.return_type, expected, 1),
+                        binary_expected_type_priority(&bmem.return_type, expected, base_prio),
                         None,
                         is_callable_ref,
                     ));
@@ -5020,7 +5045,13 @@ fn collect_extensions_for_type(
         } else {
             make_auto_import_if_needed(idx, file_id, &d.fqn, import_anchor)
         };
-        let prio = if in_scope { 2 } else { 3 };
+        let prio = if base_prio < 30 {
+            if in_scope { 2 } else { 3 }
+        } else if in_scope {
+            base_prio.saturating_add(1)
+        } else {
+            75
+        };
         let prio = expected_type_priority(d.return_type.as_deref(), expected, prio);
         out.push(make_workspace_decl_candidate(
             d,
@@ -5097,10 +5128,20 @@ fn collect_extensions_for_type(
         } else {
             make_auto_import_if_needed(idx, file_id, &fqn, import_anchor)
         };
-        let prio = if in_scope {
-            if rank <= 1 { 2 } else { 3 }
+        let prio = if base_prio < 30 {
+            if in_scope {
+                if rank <= 1 { 2 } else { 3 }
+            } else {
+                4
+            }
+        } else if in_scope {
+            if rank <= 1 {
+                base_prio.saturating_add(1)
+            } else {
+                base_prio.saturating_add(2)
+            }
         } else {
-            4
+            75
         };
         let prio = binary_expected_type_priority(&bmem.return_type, expected, prio);
         // On a primitive numeric receiver (`16.d|`) an explicitly in-scope extension is more
@@ -5124,6 +5165,7 @@ fn collect_extensions_for_type(
             is_callable_ref,
         ));
     }
+    out.in_extension_pass = false;
 }
 
 /// Primitive numeric receiver (`16`, `16L`, `1.5f`): its member surface is JVM boilerplate.
@@ -5208,7 +5250,7 @@ fn complete_annotation(
         } else if idx.fqn_to_decls.get(&imp.path).is_none() {
             // Explicitly imported but uncached (e.g. `org.robolectric.annotation.Config`):
             // still offer it so completion never silently drops a real import.
-            fallback_import_candidate(local_name, &imp.path, out);
+            fallback_import_candidate(local_name, &imp.path, 0, out);
         }
     }
 
@@ -5849,25 +5891,52 @@ fn complete_identifier(
         );
     }
 
-    // 1. Locals & parameters in scope (rank 0 when matching expected type or no expected type, rank 1 otherwise)
-    for lb in &file.summary.locals {
-        if !lb.scope_span.contains_byte(cursor_byte)
-            || cursor_byte < lb.visible_from_byte
-            || !local_allowed_at(lb, cursor_byte)
-        {
-            continue;
-        }
-        if !matches_prefix(&lb.name, &prefix_lower) {
-            continue;
-        }
+    // 1. Locals & parameters in scope, ordered innermost-scope first and latest-declared first
+    // within the same scope (#511). Distinct scope widths assign sub-tiers within 0..=11
+    // (3 recency slots per depth across 4 depths; shifted to 20..=31 when an expected type is
+    // present and does not match) so inner-scope locals always outrank outer-scope locals even
+    // with many siblings, while staying strictly ahead of receivers (32+) and imports (65+).
+    let mut visible_locals: Vec<&knav_syntax::LocalBinding> = file
+        .summary
+        .locals
+        .iter()
+        .filter(|lb| {
+            lb.scope_span.contains_byte(cursor_byte)
+                && cursor_byte >= lb.visible_from_byte
+                && local_allowed_at(lb, cursor_byte)
+                && matches_prefix(&lb.name, &prefix_lower)
+        })
+        .collect();
+    visible_locals.sort_by_key(|lb| {
+        (
+            lb.scope_span.end_byte.saturating_sub(lb.scope_span.start_byte),
+            std::cmp::Reverse(lb.decl_span.end_byte),
+        )
+    });
+    let mut scope_lens: Vec<u32> = visible_locals
+        .iter()
+        .map(|lb| lb.scope_span.end_byte.saturating_sub(lb.scope_span.start_byte))
+        .collect();
+    scope_lens.dedup();
+    let mut seen_in_depth = [0u16; 4];
+    for lb in visible_locals {
+        let lb_len = lb.scope_span.end_byte.saturating_sub(lb.scope_span.start_byte);
+        let depth = scope_lens
+            .iter()
+            .position(|&len| len == lb_len)
+            .unwrap_or(0)
+            .min(3);
+        let recency = seen_in_depth[depth].min(2);
+        seen_in_depth[depth] = seen_in_depth[depth].saturating_add(1);
+        let local_subtier = (depth as u16) * 3 + recency;
         let ty_expr = find_smart_cast(&file.summary.smart_casts, &lb.name, cursor_byte)
             .map(|sc| TypeExpr::parse(&sc.cast_type))
             .or_else(|| infer_local_binding_type(idx, file_id, lb, enclosing, 0));
         let ty_str = ty_expr.as_ref().map(|t| t.format());
         let prio = match (&expected_simple, &ty_expr) {
-            (Some(exp_s), Some(t)) if t.simple_base() == exp_s => 0,
-            (Some(_), _) => 1,
-            (None, _) => 0,
+            (Some(exp_s), Some(t)) if t.simple_base() == exp_s => local_subtier,
+            (Some(_), _) => 20 + local_subtier,
+            (None, _) => local_subtier,
         };
         out.push(CompletionCandidate {
             label: lb.name.clone(),
@@ -5915,15 +5984,20 @@ fn complete_identifier(
         });
     }
 
-    // 2. Implicit lambda receivers in scope (`with(x) { }`, `x.apply/run { }`, receiver lambdas),
-    // innermost first, so unqualified members resolve exactly like `this.` does.
-    for recv in enclosing_lambda_receiver_types(
+    // 2. Implicit lambda receivers in scope (`with(x) { }`, `x.apply/run { }`, Compose receiver
+    // lambdas), innermost first with stride-3 depth tiers (32, 35, 38) so direct/supertype/Any
+    // offsets (+0/+1/+2) never collide across depths or with enclosing-class members (44+) (#511).
+    for (depth, recv) in enclosing_lambda_receiver_types(
         idx,
         file_id,
         enclosing,
         Some(cursor_byte),
         ResolveMode::Lenient,
-    ) {
+    )
+    .into_iter()
+    .enumerate()
+    {
+        let base_prio = 32 + (depth.min(2) as u8) * 3;
         collect_members_for_type(
             idx,
             file_id,
@@ -5935,13 +6009,14 @@ fn complete_identifier(
             false,
             false,
             false,
+            base_prio,
             import_anchor,
             expected_type.as_ref(),
             out,
         );
     }
 
-    // 2b. Enclosing extension receiver & enclosing class/supertype members (rank 1)
+    // 2b. Enclosing extension receiver (tier 41) & enclosing class/supertype members (tiers 44..=56)
     if let Some(ext_recv) = enclosing_extension_receiver(idx, file_id, enclosing) {
         let ty = TypeExpr::parse(&ext_recv);
         collect_members_for_type(
@@ -5955,13 +6030,15 @@ fn complete_identifier(
             false,
             false,
             false,
+            41,
             import_anchor,
             expected_type.as_ref(),
             out,
         );
     }
     let inst_chain = enclosing_instance_type_chain(idx, file_id, enclosing);
-    for &enc_ty in &inst_chain {
+    for (depth, &enc_ty) in inst_chain.iter().enumerate() {
+        let base_prio = 44 + (depth.min(2) as u8) * 3;
         collect_workspace_type_members(
             idx,
             file_id,
@@ -5971,15 +6048,17 @@ fn complete_identifier(
             true,
             false,
             false,
-            1,
+            base_prio,
             expected_type.as_ref(),
             out,
         );
     }
-    for outer in enclosing_type_chain(idx, file_id, enclosing) {
-        if inst_chain.contains(&outer) {
-            continue;
-        }
+    for (depth, outer) in enclosing_type_chain(idx, file_id, enclosing)
+        .into_iter()
+        .filter(|outer| !inst_chain.contains(outer))
+        .enumerate()
+    {
+        let base_prio = 53 + (depth.min(1) as u8) * 3;
         collect_workspace_type_members(
             idx,
             file_id,
@@ -5989,13 +6068,13 @@ fn complete_identifier(
             true,
             true,
             false,
-            1,
+            base_prio,
             expected_type.as_ref(),
             out,
         );
     }
 
-    // 3. Explicitly imported symbols & same-package declarations (rank 2)
+    // 3. Explicitly imported symbols & same-package declarations (tier 65; same-file 60)
     for imp in &file.summary.imports {
         if imp.is_wildcard {
             // Workspace symbols in wildcard-imported package
@@ -6003,19 +6082,19 @@ fn complete_identifier(
                 if is_decl_visible_from(idx, file_id, enclosing, did) {
                     let d = idx.decl(did);
                     if d.receiver_type.is_none() {
-                        out.push(make_workspace_decl_candidate(d, 2, None, false, idx.file(file_id).summary.language));
+                        out.push(make_workspace_decl_candidate(d, 65, None, false, idx.file(file_id).summary.language));
                     }
                 }
             });
             // Binary symbols in wildcard-imported package (O(1) map lookup)
             for cls in idx.binary.lookup_package_classes(&imp.path) {
                 if matches_query(&cls.simple_name, prefix, &prefix_lower) {
-                    out.push(make_binary_class_candidate(cls, 2, None));
+                    out.push(make_binary_class_candidate(cls, 65, None));
                 }
             }
             for (cls, m) in idx.binary.lookup_package_facade_members(&imp.path) {
                 if m.receiver_type.is_none() && matches_query(&m.name, prefix, &prefix_lower) {
-                    out.push(make_binary_member_candidate(cls, m, 2, None, false));
+                    out.push(make_binary_member_candidate(cls, m, 65, None, false));
                 }
             }
             continue;
@@ -6032,7 +6111,7 @@ fn complete_identifier(
             if let Some(&did) = decls.first() {
                 let d = idx.decl(did);
                 out.push(apply_import_alias(
-                    make_workspace_decl_candidate(d, 2, None, false, idx.file(file_id).summary.language),
+                    make_workspace_decl_candidate(d, 65, None, false, idx.file(file_id).summary.language),
                     local_name,
                 ));
                 continue;
@@ -6041,14 +6120,14 @@ fn complete_identifier(
         let n0 = out.items.len();
         if let Some(bcls) = idx.binary.lookup_fqn(&imp.path) {
             out.push(apply_import_alias(
-                make_binary_class_candidate(bcls, 2, None),
+                make_binary_class_candidate(bcls, 65, None),
                 local_name,
             ));
         } else if let Some((pkg_or_owner, mname)) = imp.path.rsplit_once('.') {
             if let Some((bcls, bmem)) = idx.binary.lookup_facade_member(pkg_or_owner, mname).first()
             {
                 out.push(apply_import_alias(
-                    make_binary_member_candidate(bcls, bmem, 2, None, false),
+                    make_binary_member_candidate(bcls, bmem, 65, None, false),
                     local_name,
                 ));
             } else if let Some(owner_cls) = idx.binary.lookup_fqn(pkg_or_owner) {
@@ -6058,14 +6137,14 @@ fn complete_identifier(
                     .find(|m| &*m.name == mname && (m.is_static() || m.is_enum_entry()))
                 {
                     out.push(apply_import_alias(
-                        make_binary_member_candidate(owner_cls, bmem, 2, None, false),
+                        make_binary_member_candidate(owner_cls, bmem, 65, None, false),
                         local_name,
                     ));
                 }
             }
         }
         if out.items.len() == n0 {
-            fallback_import_candidate(local_name, &imp.path, out);
+            fallback_import_candidate(local_name, &imp.path, 62, out);
         }
     }
 
@@ -6081,20 +6160,20 @@ fn complete_identifier(
                     // A declaration that lives in the file being edited is closer than an
                     // imported one: it needs no import and is the symbol the author is
                     // working on (`TestKeySecond` over an imported `Test`).
-                    let prio = if did.file == file_id { 1 } else { 2 };
+                    let prio = if did.file == file_id { 60 } else { 65 };
                     out.push(make_workspace_decl_candidate(d, prio, None, false, idx.file(file_id).summary.language));
                 }
             }
         },
     );
 
-    // 4. Implicit Kotlin stdlib builtins & core types / Java java.lang types (rank 2)
+    // 4. Implicit Kotlin stdlib builtins & core types / Java java.lang types (tier 65)
     if file.summary.language == SourceLanguage::Kotlin {
         for &pkg in default_import_packages(SourceLanguage::Kotlin) {
             if let Some(bcls) = idx.binary.lookup_fqn(&format!("{pkg}.BuiltinsKt")) {
                 for m in &bcls.members {
                     if m.receiver_type.is_none() && matches_query(&m.name, prefix, &prefix_lower) {
-                        out.push(make_binary_member_candidate(bcls, m, 2, None, false));
+                        out.push(make_binary_member_candidate(bcls, m, 65, None, false));
                     }
                 }
             }
@@ -6155,7 +6234,7 @@ fn complete_identifier(
                     kind: CompletionKind::Class,
                     detail: Some(fqn.to_string()),
                     documentation: None,
-                    sort_priority: 2,
+                    sort_priority: 65,
                     is_local: false,
                     is_extension: false,
                     insert_text: None,
@@ -6193,7 +6272,7 @@ fn complete_identifier(
                     kind: CompletionKind::Class,
                     detail: Some(fqn.to_string()),
                     documentation: None,
-                    sort_priority: 2,
+                    sort_priority: 65,
                     is_local: false,
                     is_extension: false,
                     insert_text: None,
@@ -6205,7 +6284,7 @@ fn complete_identifier(
         }
     }
 
-    // 5. Auto-import workspace & binary candidates when user typed >= 2 chars (rank 4)
+    // 5. Auto-import workspace & binary candidates when user typed >= 2 chars (tier 75)
     if prefix_lower.len() >= 2 {
         let from_mod = file.module_id;
         let mut ws_hits: Vec<(u32, DeclId)> = Vec::new();
@@ -6226,7 +6305,7 @@ fn complete_identifier(
         for (_, did) in ws_hits.into_iter().take(60) {
             let d = idx.decl(did);
             let auto_imp = make_auto_import_if_needed(idx, file_id, &d.fqn, import_anchor);
-            let prio = if auto_imp.is_some() { 4 } else { 2 };
+            let prio = if auto_imp.is_some() { 75 } else { 65 };
             out.push(make_workspace_decl_candidate(d, prio, auto_imp, false, idx.file(file_id).summary.language));
         }
 
@@ -6238,7 +6317,7 @@ fn complete_identifier(
                     continue;
                 }
                 if matches_query(&bcls.simple_name, prefix, &prefix_lower) {
-                    out.push(make_binary_class_candidate(bcls, 2, None));
+                    out.push(make_binary_class_candidate(bcls, 65, None));
                 }
             }
         }
@@ -6259,7 +6338,7 @@ fn complete_identifier(
                 continue;
             }
             let auto_imp = make_auto_import_if_needed(idx, file_id, &bcls.fqn, import_anchor);
-            let prio = if auto_imp.is_some() { 4 } else { 2 };
+            let prio = if auto_imp.is_some() { 75 } else { 65 };
             out.push(make_binary_class_candidate(bcls, prio, auto_imp));
         }
 
@@ -6280,14 +6359,14 @@ fn complete_identifier(
             }
             let fqn = format!("{}.{}", bcls.package, bmem.name);
             let auto_imp = make_auto_import_if_needed(idx, file_id, &fqn, import_anchor);
-            let prio = if auto_imp.is_some() { 4 } else { 2 };
+            let prio = if auto_imp.is_some() { 75 } else { 65 };
             out.push(make_binary_member_candidate(
                 bcls, bmem, prio, auto_imp, false,
             ));
         }
     }
 
-    // 6. Language keywords (rank 5)
+    // 6. Language keywords (tier 85)
     if prefix_lower.len() >= 2 {
         let keywords: &[&str] = match file.summary.language {
             SourceLanguage::Kotlin => &[
@@ -6374,7 +6453,7 @@ fn complete_identifier(
                     kind: CompletionKind::Keyword,
                     detail: None,
                     documentation: None,
-                    sort_priority: 5,
+                    sort_priority: 85,
                     is_local: false,
                     is_extension: false,
                     insert_text: None,
@@ -7730,7 +7809,7 @@ fn complete_type_position(
                 out.push(cand);
             }
         } else if idx.fqn_to_decls.get(&imp.path).is_none() {
-            fallback_import_candidate(local_name, &imp.path, out);
+            fallback_import_candidate(local_name, &imp.path, 0, out);
         }
     }
 
@@ -10030,6 +10109,171 @@ mod scope_regression_tests {
              }\n",
         );
         assert!(labels.iter().any(|l| l == "alpha"), "{labels:?}");
+    }
+
+    /// #511: an inner shadowing local must rank above the shadowed outer parameter, and a
+    /// shadowing `val` of the same kind must win deduplication with its inner type.
+    #[test]
+    fn inner_shadowing_local_ranks_above_outer_binding() {
+        // Variable shadowing an outer Parameter (different CompletionKind -> both kept, inner first).
+        let items = complete_items(
+            "package com.app\n\
+             fun demo(item: String) {\n\
+                 run {\n\
+                     val item: Int = 1\n\
+                     it|\n\
+                 }\n\
+             }\n",
+        );
+        let inner_pos = items
+            .iter()
+            .position(|c| {
+                c.label == "item"
+                    && c.kind == CompletionKind::Variable
+                    && c.detail.as_deref() == Some("Int")
+            })
+            .unwrap_or_else(|| panic!("inner shadowing `item: Int` missing: {items:#?}"));
+        let outer_pos = items
+            .iter()
+            .position(|c| {
+                c.label == "item"
+                    && c.kind == CompletionKind::Parameter
+                    && c.detail.as_deref() == Some("String")
+            })
+            .unwrap_or_else(|| panic!("outer `item: String` missing: {items:#?}"));
+        assert!(
+            inner_pos < outer_pos,
+            "inner shadowing local (idx {inner_pos}) must rank above outer parameter (idx {outer_pos}): {items:#?}"
+        );
+
+        // Variable shadowing an outer Variable (same CompletionKind -> inner wins dedup with inner type).
+        let items = complete_items(
+            "package com.app\n\
+             fun demo() {\n\
+                 val value: String = \"outer\"\n\
+                 run {\n\
+                     val value: Int = 42\n\
+                     valu|\n\
+                 }\n\
+             }\n",
+        );
+        let value = items
+            .iter()
+            .find(|c| c.label == "value")
+            .unwrap_or_else(|| panic!("`value` missing: {items:#?}"));
+        assert_eq!(
+            value.detail.as_deref(),
+            Some("Int"),
+            "inner shadowing `val value: Int` must supersede outer `String`: {value:#?}"
+        );
+    }
+
+    /// #511: inner-scope locals outrank outer-scope locals even when the inner scope declares
+    /// many siblings, and deeper locals still outrank implicit receivers and imports.
+    #[test]
+    fn inner_scope_locals_rank_above_outer_scope_locals_and_imports() {
+        let items = complete_items(
+            "package com.app\n\
+             val itemGlobal: Int = 0\n\
+             fun demo(itemOuter: Int) {\n\
+                 run {\n\
+                     val itemA = 1\n\
+                     val itemB = 2\n\
+                     val itemC = 3\n\
+                     val itemD = 4\n\
+                     val itemInner = 5\n\
+                     ite|\n\
+                 }\n\
+             }\n",
+        );
+        let pos = |name: &str| {
+            items
+                .iter()
+                .position(|c| c.label == name)
+                .unwrap_or_else(|| panic!("`{name}` missing: {items:#?}"))
+        };
+        assert!(
+            pos("itemInner") < pos("itemA"),
+            "more recently declared local in the same scope should rank first: {items:#?}"
+        );
+        assert!(
+            pos("itemA") < pos("itemOuter"),
+            "inner-scope local must outrank outer-scope local even with 5 inner siblings: {items:#?}"
+        );
+        assert!(
+            pos("itemOuter") < pos("itemGlobal"),
+            "outer-scope local must still outrank same-file top-level declarations: {items:#?}"
+        );
+    }
+
+    /// #511: a Compose-style lambda receiver member ranks above an enclosing-class member of
+    /// the same name (both when deduplicated and when signatures differ), and nested lambda
+    /// receivers rank innermost before outer.
+    #[test]
+    fn compose_receiver_member_ranks_above_enclosing_class_member_of_same_name() {
+        // Different arity -> both candidates survive dedup, Compose receiver member must rank first.
+        let items = complete_items(
+            "package com.app\n\
+             interface BoxScope { fun align(spec: String): String }\n\
+             fun Box(content: BoxScope.() -> Unit) {}\n\
+             class MyScreen {\n\
+                 fun align(): Int = 1\n\
+                 fun render() {\n\
+                     Box {\n\
+                         al|\n\
+                     }\n\
+                 }\n\
+             }\n",
+        );
+        let box_pos = items
+            .iter()
+            .position(|c| c.label == "align" && c.detail.as_deref().is_some_and(|d| d.contains("String")))
+            .unwrap_or_else(|| panic!("BoxScope.align missing: {items:#?}"));
+        let cls_pos = items
+            .iter()
+            .position(|c| c.label == "align" && c.detail.as_deref().is_some_and(|d| d.contains("Int")))
+            .unwrap_or_else(|| panic!("MyScreen.align missing: {items:#?}"));
+        assert!(
+            box_pos < cls_pos,
+            "BoxScope.align (idx {box_pos}) must rank above MyScreen.align (idx {cls_pos}): {items:#?}"
+        );
+        assert!(
+            !items[cls_pos].is_extension,
+            "enclosing class member after lambda receiver must not inherit is_extension=true"
+        );
+
+        // Nested receiver scopes: innermost receiver > outer receiver > enclosing class.
+        let items = complete_items(
+            "package com.app\n\
+             interface OuterScope { fun slotOuter(): Int }\n\
+             interface InnerScope { fun slotInner(): Int }\n\
+             fun Outer(content: OuterScope.() -> Unit) {}\n\
+             fun Inner(content: InnerScope.() -> Unit) {}\n\
+             class Host {\n\
+                 fun slotHost(): Int = 0\n\
+                 fun draw() {\n\
+                     Outer {\n\
+                         Inner {\n\
+                             slo|\n\
+                         }\n\
+                     }\n\
+                 }\n\
+             }\n",
+        );
+        let pos = |name: &str| {
+            items
+                .iter()
+                .position(|c| c.label == name)
+                .unwrap_or_else(|| panic!("`{name}` missing: {items:#?}"))
+        };
+        assert!(
+            pos("slotInner") < pos("slotOuter"),
+            "inner lambda receiver must outrank outer lambda receiver: {items:#?}"
+        );
+        assert!(
+            pos("slotOuter") < pos("slotHost"),
+            "outer lambda receiver must outrank enclosing class member: {items:#?}"
+        );
     }
 
     #[test]
