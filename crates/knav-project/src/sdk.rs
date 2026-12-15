@@ -3586,8 +3586,9 @@ pub(crate) fn compare_versions(a: &str, b: &str) -> std::cmp::Ordering {
     // Stable (None) beats pre-release (Some)
     match (a_pre, b_pre) {
         (None, None) => std::cmp::Ordering::Equal,
-        (None, Some(_)) => std::cmp::Ordering::Greater,
-        (Some(_), None) => std::cmp::Ordering::Less,
+        // A release beats a pre-release qualifier but loses to `sp`/unknown ones.
+        (None, Some(bp)) => qualifier_rest_cmp(bp).reverse(),
+        (Some(ap), None) => qualifier_rest_cmp(ap),
         (Some(ap), Some(bp)) => compare_pre_release(ap, bp),
     }
 }
@@ -3615,7 +3616,7 @@ fn compare_pre_release(a: &str, b: &str) -> std::cmp::Ordering {
                 let bn = b[bi..b_end].trim_start_matches('0');
                 an.len().cmp(&bn.len()).then_with(|| an.cmp(bn))
             }
-            _ => a[ai..a_end].cmp(&b[bi..b_end]),
+            _ => qualifier_cmp(&a[ai..a_end], &b[bi..b_end]),
         };
         if ord != std::cmp::Ordering::Equal {
             return ord;
@@ -3623,7 +3624,49 @@ fn compare_pre_release(a: &str, b: &str) -> std::cmp::Ordering {
         ai = a_end;
         bi = b_end;
     }
-    (ab.len() - ai).cmp(&(bb.len() - bi))
+    let a_rest = &a[ai..];
+    let b_rest = &b[bi..];
+    match (a_rest.is_empty(), b_rest.is_empty()) {
+        (true, true) => std::cmp::Ordering::Equal,
+        // A pre-release qualifier sorts before the release, `sp`/unknown after it.
+        (true, false) => qualifier_rest_cmp(b_rest).reverse(),
+        (false, true) => qualifier_rest_cmp(a_rest),
+        (false, false) => qualifier_cmp(a_rest, b_rest),
+    }
+}
+
+/// Maven qualifier precedence: alpha < beta < milestone < rc < snapshot < release < sp,
+/// with unknown qualifiers after `sp` and compared case-insensitively.
+fn qualifier_rank(qualifier: &str) -> u8 {
+    match qualifier.to_ascii_lowercase().as_str() {
+        "alpha" | "a" => 0,
+        "beta" | "b" => 1,
+        "milestone" | "m" => 2,
+        "rc" | "cr" => 3,
+        "snapshot" => 4,
+        "" => 5,
+        "sp" => 6,
+        _ => 7,
+    }
+}
+
+fn qualifier_cmp(a: &str, b: &str) -> std::cmp::Ordering {
+    qualifier_rank(a)
+        .cmp(&qualifier_rank(b))
+        .then_with(|| a.to_ascii_lowercase().cmp(&b.to_ascii_lowercase()))
+}
+
+/// How a leftover qualifier compares to the bare release.
+fn qualifier_rest_cmp(rest: &str) -> std::cmp::Ordering {
+    let first: String = rest
+        .chars()
+        .take_while(|c| !c.is_ascii_digit())
+        .collect();
+    if qualifier_rank(&first) < qualifier_rank("") {
+        std::cmp::Ordering::Less
+    } else {
+        std::cmp::Ordering::Greater
+    }
 }
 
 fn is_auxiliary_jar(fname: &str, path: &Path) -> bool {
@@ -5868,6 +5911,20 @@ mod tests {
             managed.get(&("com.example".to_string(), "lib".to_string())),
             Some(&"11.0".to_string()),
             "the newer BOM must win: {managed:?}"
+        );
+    }
+
+    #[test]
+    fn maven_qualifier_ordering_matches_release_semantics() {
+        use std::cmp::Ordering;
+        assert_eq!(compare_versions("1.0.0-alpha1", "1.0.0"), Ordering::Less);
+        assert_eq!(compare_versions("1.0.0", "1.0.0-sp1"), Ordering::Less);
+        assert_eq!(compare_versions("1.0.0-RC1", "1.0.0-rc2"), Ordering::Less);
+        assert_eq!(compare_versions("1.0.0-beta", "1.0.0-rc"), Ordering::Less);
+        assert_eq!(compare_versions("1.0.0-rc", "1.0.0-snapshot"), Ordering::Less);
+        assert_eq!(
+            compare_versions("1.0.0-alpha10", "1.0.0-alpha2"),
+            Ordering::Greater
         );
     }
 
