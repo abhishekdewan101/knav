@@ -11001,6 +11001,86 @@ mod scope_regression_tests {
     }
 
     #[test]
+    fn java_getter_and_field_chain_completes_infix_members() {
+        let context = binary_class(
+            "android.content.Context",
+            BinaryClassKind::Class,
+            &[],
+            None,
+            vec![BinaryMember::new(
+                "getApplicationInfo",
+                true,
+                false,
+                false,
+                false,
+                false,
+                false,
+                None,
+                Vec::new(),
+                Vec::new(),
+                &[],
+                "android.content.pm.ApplicationInfo",
+            )],
+        );
+        let app_info = binary_class(
+            "android.content.pm.ApplicationInfo",
+            BinaryClassKind::Class,
+            &[],
+            None,
+            vec![BinaryMember::new(
+                "flags",
+                false,
+                false,
+                false,
+                false,
+                false,
+                false,
+                None,
+                Vec::new(),
+                Vec::new(),
+                &[],
+                "kotlin.Int",
+            )],
+        );
+        let int_class = binary_class(
+            "kotlin.Int",
+            BinaryClassKind::Class,
+            &[],
+            None,
+            vec![BinaryMember::new(
+                "and",
+                true,
+                false,
+                false,
+                false,
+                false,
+                false,
+                None,
+                vec!["kotlin.Int".to_string()],
+                vec!["other".to_string()],
+                &[],
+                "kotlin.Int",
+            )],
+        );
+        let first = complete_items_with_binary(
+            "package p\nimport android.content.Context\nfun f(ctx: Context) {\n    ctx.applicationInfo.|\n}\n",
+            vec![context.clone(), app_info.clone(), int_class.clone()],
+        )
+        .into_iter()
+        .map(|i| i.label)
+        .collect::<Vec<_>>();
+        assert!(first.iter().any(|l| l == "flags"), "getter chain: {first:?}");
+        let second = complete_items_with_binary(
+            "package p\nimport android.content.Context\nfun f(ctx: Context) {\n    ctx.applicationInfo.flags.an|\n}\n",
+            vec![context, app_info, int_class],
+        )
+        .into_iter()
+        .map(|i| i.label)
+        .collect::<Vec<_>>();
+        assert!(second.iter().any(|l| l == "and"), "field chain: {second:?}");
+    }
+
+    #[test]
     fn map_destructuring_completes_the_value_type() {
         let labels = complete_labels(
             "package p\n\nclass Item(val iconTextId: Int)\nfun f(m: Map<String, Item>) {\n    m.forEach { (key, item) ->\n        item.ico|\n    }\n}\n",

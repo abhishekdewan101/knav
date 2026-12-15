@@ -5307,6 +5307,21 @@ fn builtin_kotlin_classes() -> Vec<BinaryClass> {
             mems.push(mk_mem("unaryPlus", true, unary));
             mems.push(mk_mem("unaryMinus", true, unary));
         }
+        if matches!(
+            ty,
+            "Int" | "Long" | "Short" | "Byte" | "UInt" | "ULong" | "UShort" | "UByte"
+        ) {
+            // Bitwise/infix surface of the integral types (`flags and MASK`).
+            for name in ["and", "or", "xor"] {
+                for arg in arg_types {
+                    mems.push(mk_mem_params(name, &result(arg), &[("other", arg)]));
+                }
+            }
+            for name in ["shl", "shr", "ushr"] {
+                mems.push(mk_mem_params(name, ty, &[("bitCount", "Int")]));
+            }
+            mems.push(mk_mem("inv", true, ty));
+        }
         let range = match ty {
             "Long" => Some("LongRange"),
             "ULong" => Some("ULongRange"),
