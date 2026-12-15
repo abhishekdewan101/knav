@@ -11101,6 +11101,92 @@ mod scope_regression_tests {
     }
 
     #[test]
+    fn inherited_binary_getter_and_field_chain_completes() {
+        let ctx = binary_class(
+            "android.content.Context",
+            BinaryClassKind::Class,
+            &[],
+            None,
+            vec![BinaryMember::new(
+                "getApplicationInfo",
+                true,
+                false,
+                false,
+                false,
+                false,
+                false,
+                None,
+                Vec::new(),
+                Vec::new(),
+                &[],
+                "android.content.pm.ApplicationInfo",
+            )],
+        );
+        let app = binary_class(
+            "android.app.Application",
+            BinaryClassKind::Class,
+            &[],
+            Some("android.content.Context"),
+            Vec::new(),
+        );
+        let nia = binary_class(
+            "p.NiaApplication",
+            BinaryClassKind::Class,
+            &[],
+            Some("android.app.Application"),
+            Vec::new(),
+        );
+        let app_info = binary_class(
+            "android.content.pm.ApplicationInfo",
+            BinaryClassKind::Class,
+            &[],
+            None,
+            vec![BinaryMember::new(
+                "flags",
+                false,
+                false,
+                false,
+                false,
+                false,
+                false,
+                None,
+                Vec::new(),
+                Vec::new(),
+                &[],
+                "kotlin.Int",
+            )],
+        );
+        let int_class = binary_class(
+            "kotlin.Int",
+            BinaryClassKind::Class,
+            &[],
+            None,
+            vec![BinaryMember::new(
+                "and",
+                true,
+                false,
+                false,
+                false,
+                false,
+                false,
+                None,
+                vec!["kotlin.Int".to_string()],
+                vec!["other".to_string()],
+                &[],
+                "kotlin.Int",
+            )],
+        );
+        let labels = complete_items_with_binary(
+            "package p\nimport android.app.Application\nclass NiaApplication : Application() {\n    fun f() {\n        applicationInfo.flags.an|\n    }\n}\n",
+            vec![ctx, app, nia, app_info, int_class],
+        )
+        .into_iter()
+        .map(|i| i.label)
+        .collect::<Vec<_>>();
+        assert!(labels.iter().any(|l| l == "and"), "{labels:?}");
+    }
+
+    #[test]
     fn map_destructuring_completes_the_value_type() {
         let labels = complete_labels(
             "package p\n\nclass Item(val iconTextId: Int)\nfun f(m: Map<String, Item>) {\n    m.forEach { (key, item) ->\n        item.ico|\n    }\n}\n",
