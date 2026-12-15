@@ -71,6 +71,9 @@ pub struct CompletionCandidate {
     /// True for a local variable/parameter (or the implicit lambda `it`). Locals are exactly
     /// what an exact short query names, so they never get the 1-3 char global demotion.
     pub is_local: bool,
+    /// True when the candidate came from the extension pass (used to protect the reserved
+    /// slots from the final page truncation).
+    pub is_extension: bool,
     pub insert_text: Option<String>,
     pub is_snippet: bool,
     pub is_deprecated: bool,
@@ -427,6 +430,11 @@ struct CandidateCollector {
     /// Slots kept free while collecting members so a later extension pass still fits under
     /// the raw cap (`expr.` on a type with hundreds of members).
     reserved: usize,
+    /// How many extension candidates the final page must keep. Unlike `reserved` this
+    /// survives `release_reserved` and is enforced after ranking.
+    extension_reserve: usize,
+    /// Set while the extension pass pushes candidates, so they can be tagged.
+    in_extension_pass: bool,
     /// True for `expr.` dot menus: with an empty prefix every candidate matches equally, so
     /// the page is ranked by relevance instead of declaration order.
     is_member_context: bool,
@@ -451,6 +459,8 @@ impl CandidateCollector {
             file_names: FxHashSet::default(),
             line_names: FxHashSet::default(),
             reserved: 0,
+            extension_reserve: 0,
+            in_extension_pass: false,
             is_member_context: false,
             expected_type: None,
             items: Vec::new(),
@@ -496,6 +506,7 @@ impl CandidateCollector {
     /// Keep `n` raw-cap slots free for extensions collected after the type members.
     fn reserve_for_extensions(&mut self, n: usize) {
         self.reserved = self.reserved.max(n);
+        self.extension_reserve = self.extension_reserve.max(n);
     }
 
     fn release_reserved(&mut self) {
@@ -508,7 +519,10 @@ impl CandidateCollector {
         self.items.len().saturating_add(self.reserved) >= self.max_items * 3
     }
 
-    fn push(&mut self, item: CompletionCandidate) {
+    fn push(&mut self, mut item: CompletionCandidate) {
+        if self.in_extension_pass {
+            item.is_extension = true;
+        }
         // `insert_text` is part of the identity: overloads share label+kind+auto-import but
         // insert different stubs (`render(s)` vs `render(s, force)`), so collapsing them would
         // drop a real candidate (#386).
@@ -715,6 +729,30 @@ impl CandidateCollector {
                 })
                 .then_with(|| a_item.label.cmp(&b_item.label))
         });
+        // The raw-cap reservation is useless if the final page truncation drops the very
+        // extensions it protected. Keep a bounded number of extension candidates in the page
+        // by swapping them in for the weakest non-extension entries.
+        let protected = self.extension_reserve.min(16);
+        if ranked.len() > self.max_items && protected > 0 {
+            let cap = self.max_items;
+            let kept = ranked[..cap].iter().filter(|r| r.item.is_extension).count();
+            let mut needed = protected.saturating_sub(kept);
+            let mut outside: Vec<usize> = (cap..ranked.len())
+                .filter(|&i| ranked[i].item.is_extension)
+                .collect();
+            let mut slots: Vec<usize> = (0..cap)
+                .rev()
+                .filter(|&i| !ranked[i].item.is_extension)
+                .collect();
+            while needed > 0 {
+                let (Some(src), Some(dst)) = (outside.first().copied(), slots.pop()) else {
+                    break;
+                };
+                outside.remove(0);
+                ranked.swap(src, dst);
+                needed -= 1;
+            }
+        }
         // Evict past the page size with the stable signals only, then let popularity reorder
         // what survived. A popularity-only reorder can never push a candidate out of the
         // result (which would turn a present completion into an `any` miss).
@@ -900,6 +938,7 @@ fn fallback_import_candidate(local_name: &str, path: &str, out: &mut CandidateCo
         documentation: None,
         sort_priority: 0,
         is_local: false,
+        is_extension: false,
         insert_text: None,
         is_snippet: false,
         is_deprecated: false,
@@ -2675,6 +2714,7 @@ fn collect_subpackage_candidates(
             documentation: None,
             sort_priority: 1,
             is_local: false,
+            is_extension: false,
             insert_text: None,
             is_snippet: false,
             is_deprecated: false,
@@ -2905,6 +2945,7 @@ fn make_workspace_decl_candidate(
         documentation: d.doc.as_deref().map(crate::hover::format_kdoc_markdown),
         sort_priority: u16::from(priority),
         is_local: false,
+        is_extension: false,
         insert_text,
         is_snippet,
         is_deprecated: d.modifiers.is_deprecated,
@@ -2975,6 +3016,7 @@ fn make_binary_member_candidate(
         documentation: Some(format!("Declared in `{}`", cls.fqn)),
         sort_priority: u16::from(priority),
         is_local: false,
+        is_extension: false,
         insert_text,
         is_snippet,
         is_deprecated: m.is_deprecated(),
@@ -3009,6 +3051,7 @@ fn make_binary_class_candidate(
         documentation: None,
         sort_priority: u16::from(priority),
         is_local: false,
+        is_extension: false,
         insert_text: None,
         is_snippet: false,
         is_deprecated: false,
@@ -3076,6 +3119,7 @@ fn complete_import(
                     documentation: None,
                     sort_priority: if pkg_prefix.is_empty() { 0 } else { 1 },
                     is_local: false,
+                    is_extension: false,
                     insert_text: None,
                     is_snippet: false,
                     is_deprecated: false,
@@ -3111,6 +3155,7 @@ fn complete_import(
                 documentation: None,
                 sort_priority: if pkg_prefix.is_empty() { 0 } else { 1 },
                 is_local: false,
+                is_extension: false,
                 insert_text: None,
                 is_snippet: false,
                 is_deprecated: false,
@@ -3165,6 +3210,7 @@ fn try_complete_android_resource(
                     documentation: None,
                     sort_priority: 0,
                     is_local: false,
+                    is_extension: false,
                     insert_text: None,
                     is_snippet: false,
                     is_deprecated: false,
@@ -3281,6 +3327,7 @@ fn push_android_resource_candidates(
                 .map(|ns| format!("Android resource (`{ns}`)")),
             sort_priority: u16::from(prio),
             is_local: false,
+            is_extension: false,
             insert_text: None,
             is_snippet: false,
             is_deprecated: false,
@@ -3390,6 +3437,7 @@ fn push_android_kind_candidate(kind: ResourceKind, out: &mut CandidateCollector)
         documentation: None,
         sort_priority: 0,
         is_local: false,
+        is_extension: false,
         insert_text: Some(format!("{kind_name}/")),
         is_snippet: false,
         is_deprecated: false,
@@ -3527,6 +3575,7 @@ fn complete_xml_attribute_name(
                 .map(|ns| format!("Android attribute (`{ns}`)")),
             sort_priority: u16::from(prio),
             is_local: false,
+            is_extension: false,
             insert_text: None,
             is_snippet: false,
             is_deprecated: false,
@@ -3731,6 +3780,7 @@ fn complete_member(
                     documentation: None,
                     sort_priority: 2,
                     is_local: false,
+                    is_extension: false,
                     insert_text: None,
                     is_snippet: false,
                     is_deprecated: false,
@@ -4572,6 +4622,7 @@ fn collect_workspace_type_members(
                             documentation: md.doc.as_deref().map(crate::hover::format_kdoc_markdown),
                             sort_priority: u16::from(base_prio),
                             is_local: false,
+                            is_extension: false,
                             insert_text: None,
                             is_snippet: false,
                             is_deprecated: md.modifiers.is_deprecated,
@@ -4590,6 +4641,7 @@ fn collect_workspace_type_members(
                 documentation: Some("Synthesized data class copy method".to_string()),
                 sort_priority: u16::from(base_prio),
                 is_local: false,
+                is_extension: false,
                 insert_text: Some("copy($0)".to_string()),
                 is_snippet: true,
                 is_deprecated: false,
@@ -4888,6 +4940,7 @@ fn collect_extensions_for_type(
     }
     // Members were collected under a reservation: extensions may now use the whole raw cap.
     out.release_reserved();
+    out.in_extension_pass = true;
     let recv_names = collect_receiver_simple_names(idx, file_id, enclosing, recv_type);
 
     // 1. Compose / binary dispatch-scoped member extensions (`RowScope.weight`, `BoxScope.align`, etc.)
@@ -5194,6 +5247,7 @@ fn complete_annotation(
                 documentation: None,
                 sort_priority: 0,
                 is_local: false,
+                is_extension: false,
                 insert_text: None,
                 is_snippet: false,
                 is_deprecated: false,
@@ -5269,6 +5323,7 @@ fn complete_labels(
             documentation: None,
             sort_priority: 0,
             is_local: false,
+            is_extension: false,
             insert_text: None,
             is_snippet: false,
             is_deprecated: false,
@@ -5460,6 +5515,7 @@ fn complete_named_args(
                         documentation: Some(format!("Named parameter of `{owner_name}`")),
                         sort_priority: named_arg_priority(i, &pname, prefix),
                         is_local: false,
+                        is_extension: false,
                         insert_text: Some(format!("{pname} = $0")),
                         is_snippet: true,
                         is_deprecated: false,
@@ -5506,6 +5562,7 @@ fn complete_named_args(
                         documentation: Some(format!("Named parameter of `{}.invoke`", d.name)),
                         sort_priority: named_arg_priority(i, &p.name, prefix),
                         is_local: false,
+                        is_extension: false,
                         insert_text: Some(format!("{} = $0", p.name)),
                         is_snippet: true,
                         is_deprecated: false,
@@ -5560,6 +5617,7 @@ fn complete_named_args(
                             )),
                             sort_priority: named_arg_priority(i, pname, prefix),
                             is_local: false,
+                            is_extension: false,
                             insert_text: Some(format!("{pname} = $0")),
                             is_snippet: true,
                             is_deprecated: false,
@@ -5589,6 +5647,7 @@ fn complete_named_args(
                             documentation: Some(format!("Parameter of `{}`", cls.simple_name)),
                             sort_priority: named_arg_priority(i, &p.name, prefix),
                             is_local: false,
+                            is_extension: false,
                             insert_text: Some(format!("{} = $0", p.name)),
                             is_snippet: true,
                             is_deprecated: false,
@@ -5620,6 +5679,7 @@ fn complete_named_args(
                                 )),
                                 sort_priority: named_arg_priority(i, &m.name, prefix),
                                 is_local: false,
+                                is_extension: false,
                                 insert_text: Some(format!("{} = $0", m.name)),
                                 is_snippet: true,
                                 is_deprecated: false,
@@ -5820,6 +5880,7 @@ fn complete_identifier(
             documentation: None,
             sort_priority: prio,
             is_local: true,
+            is_extension: false,
             insert_text: None,
             is_snippet: false,
             is_deprecated: false,
@@ -5846,6 +5907,7 @@ fn complete_identifier(
             documentation: None,
             sort_priority: 0,
             is_local: true,
+            is_extension: false,
             insert_text: None,
             is_snippet: false,
             is_deprecated: false,
@@ -6095,6 +6157,7 @@ fn complete_identifier(
                     documentation: None,
                     sort_priority: 2,
                     is_local: false,
+                    is_extension: false,
                     insert_text: None,
                     is_snippet: false,
                     is_deprecated: false,
@@ -6132,6 +6195,7 @@ fn complete_identifier(
                     documentation: None,
                     sort_priority: 2,
                     is_local: false,
+                    is_extension: false,
                     insert_text: None,
                     is_snippet: false,
                     is_deprecated: false,
@@ -6312,6 +6376,7 @@ fn complete_identifier(
                     documentation: None,
                     sort_priority: 5,
                     is_local: false,
+                    is_extension: false,
                     insert_text: None,
                     is_snippet: false,
                     is_deprecated: false,
@@ -7008,6 +7073,7 @@ fn complete_override(
                 documentation: md.doc.as_deref().map(crate::hover::format_kdoc_markdown),
                 sort_priority: prio,
                 is_local: false,
+                is_extension: false,
                 insert_text: Some(snippet),
                 is_snippet: true,
                 is_deprecated: md.modifiers.is_deprecated,
@@ -7227,6 +7293,7 @@ fn complete_override(
                 documentation: Some(format!("Overrides `{}.{}`", cls.fqn, m.name)),
                 sort_priority: prio,
                 is_local: false,
+                is_extension: false,
                 insert_text: Some(snippet),
                 is_snippet: true,
                 is_deprecated: false,
@@ -7594,6 +7661,7 @@ fn complete_type_position(
                     documentation: None,
                     sort_priority: 0,
                     is_local: false,
+                    is_extension: false,
                     insert_text: None,
                     is_snippet: false,
                     is_deprecated: false,
@@ -7758,6 +7826,7 @@ fn complete_type_position(
                 documentation: None,
                 sort_priority: 1,
                 is_local: false,
+                is_extension: false,
                 insert_text: None,
                 is_snippet: false,
                 is_deprecated: false,
@@ -8549,6 +8618,7 @@ fn complete_expected_type_values(
                     documentation: None,
                     sort_priority: 0,
                     is_local: false,
+                    is_extension: false,
                     insert_text: None,
                     is_snippet: false,
                     is_deprecated: false,
@@ -8583,6 +8653,7 @@ fn complete_expected_type_values(
                                 documentation: md.doc.as_deref().map(crate::hover::format_kdoc_markdown),
                                 sort_priority: 0,
                                 is_local: false,
+                                is_extension: false,
                                 insert_text: None,
                                 is_snippet: false,
                                 is_deprecated: md.modifiers.is_deprecated,
@@ -8630,6 +8701,7 @@ fn complete_expected_type_values(
                             documentation: sd.doc.as_deref().map(crate::hover::format_kdoc_markdown),
                             sort_priority: 0,
                             is_local: false,
+                            is_extension: false,
                             insert_text,
                             is_snippet,
                             is_deprecated: sd.modifiers.is_deprecated,
@@ -8663,6 +8735,7 @@ fn complete_expected_type_values(
                                     documentation: cmd.doc.clone(),
                                     sort_priority: 0,
                                     is_local: false,
+                                    is_extension: false,
                                     insert_text: None,
                                     is_snippet: false,
                                     is_deprecated: cmd.modifiers.is_deprecated,
@@ -8699,6 +8772,7 @@ fn complete_expected_type_values(
                                 documentation: Some(format!("Declared in `{}`", cls.fqn)),
                                 sort_priority: 0,
                                 is_local: false,
+                                is_extension: false,
                                 insert_text: None,
                                 is_snippet: false,
                                 is_deprecated: m.is_deprecated(),
@@ -8803,6 +8877,7 @@ mod ranking_tests {
             documentation: None,
             sort_priority: priority,
             is_local: false,
+            is_extension: false,
             insert_text: None,
             is_snippet: false,
             is_deprecated: deprecated,
@@ -8995,6 +9070,24 @@ mod ranking_tests {
             .map(|i| i.label)
             .collect();
         assert_eq!(labels[0], "runTest", "a generic global must still demote: {labels:?}");
+    }
+
+    #[test]
+    fn reserved_extension_slots_survive_the_final_page_truncation() {
+        let mut c = CandidateCollector::new(3, String::new(), None);
+        c.set_member_context(true);
+        c.reserve_for_extensions(2);
+        for name in ["m0", "m1", "m2", "m3"] {
+            c.push(cand(name, 1, false, false));
+        }
+        c.in_extension_pass = true;
+        for name in ["e0", "e1"] {
+            c.push(cand(name, 3, false, false));
+        }
+        let labels: Vec<String> = c.finish().items.into_iter().map(|i| i.label).collect();
+        assert_eq!(labels.len(), 3, "{labels:?}");
+        assert!(labels.iter().any(|l| l == "e0"), "{labels:?}");
+        assert!(labels.iter().any(|l| l == "e1"), "{labels:?}");
     }
 
     #[test]
