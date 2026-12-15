@@ -1006,7 +1006,13 @@ fn resolve_cached_libraries_with_roots_reporting(
     // have no JAR/AAR, so resolve them directly here before the artifact walk would otherwise
     // fall back to the newest cached version.
     let mut diagnostics = ArtifactDiagnostics::default();
-    let bom = bom_managed_versions(coordinates, platforms, cache_root, &mut diagnostics);
+    let bom = bom_managed_versions(
+        coordinates,
+        platforms,
+        cache_root,
+        maven_root,
+        &mut diagnostics,
+    );
     if !bom.is_empty() {
         for ((g, a), versions) in merged.iter_mut() {
             for (v, _) in versions.iter_mut() {
@@ -3003,6 +3009,7 @@ fn bom_managed_versions(
     coordinates: &[(String, String, Option<String>)],
     platforms: &FxHashSet<PlatformCoordinate>,
     cache_root: &Path,
+    maven_root: Option<&Path>,
     diagnostics: &mut ArtifactDiagnostics,
 ) -> FxHashMap<(String, String), String> {
     let mut out: FxHashMap<(String, String), String> = FxHashMap::default();
@@ -3030,7 +3037,9 @@ fn bom_managed_versions(
         let label = format!("{group}:{artifact}:{version}");
         // POM dependencyManagement wins over module-metadata constraints within one BOM.
         let mut managed: FxHashMap<(String, String), String> = FxHashMap::default();
-        if let Some(pom) = find_cached_pom(cache_root, &group, &artifact, &version) {
+        if let Some(pom) = find_cached_pom(cache_root, &group, &artifact, &version)
+            .or_else(|| maven_root.and_then(|root| find_cached_pom(root, &group, &artifact, &version)))
+        {
             if pom_is_bom(&pom, &label, diagnostics) {
                 for (key, val) in
                     pom_managed_versions(&pom, cache_root, 0, &label, diagnostics)
@@ -5670,6 +5679,41 @@ mod tests {
     /// A versionless coordinate pinned by a `platform(...)` BOM resolves under the pinned
     /// version, so the report must count it as resolved instead of leaving it unresolved.
     #[test]
+    fn maven_local_bom_pins_a_versionless_library() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let gradle = root.join("gradle-cache");
+        std::fs::create_dir_all(&gradle).unwrap();
+        let maven = root.join("m2/repository");
+        write_pom(
+            &maven.join("com.ex/example-bom/1.0/example-bom-1.0.pom"),
+            r#"<project><groupId>com.ex</groupId><artifactId>example-bom</artifactId><version>1.0</version><packaging>pom</packaging>
+  <dependencyManagement><dependencies>
+    <dependency><groupId>com.ex</groupId><artifactId>lib</artifactId><version>1.5</version></dependency>
+  </dependencies></dependencyManagement></project>"#,
+        );
+        for version in ["1.5", "2.0"] {
+            write_zip(
+                &maven.join(format!("com.ex/lib/{version}/lib-{version}.jar")),
+                &[("com/ex/Lib.class", b"\xCA\xFE\xBA\xBE")],
+            );
+        }
+        let bom = ("com.ex".to_string(), "example-bom".to_string(), Some("1.0".to_string()));
+        let coords = vec![bom.clone(), ("com.ex".to_string(), "lib".to_string(), None)];
+        let platforms: FxHashSet<PlatformCoordinate> =
+            [(bom.0, bom.1, bom.2, false)].into_iter().collect();
+        let (libs, report) = resolve_cached_libraries_with_roots_reporting(
+            &coords,
+            &platforms,
+            &gradle,
+            Some(&maven),
+            true,
+        );
+        let got: Vec<&str> = libs.iter().filter_map(|l| l.coordinates.as_deref()).collect();
+        assert!(got.contains(&"com.ex:lib:1.5"), "mavenLocal BOM pin lost: {got:?} {report:?}");
+    }
+
+    #[test]
     fn maven_version_range_satisfied_by_the_cached_version_is_not_substituted() {
         let tmp = tempfile::tempdir().unwrap();
         let root = tmp.path();
@@ -5758,6 +5802,7 @@ mod tests {
             &coords,
             &FxHashSet::default(),
             root,
+            None,
             &mut ArtifactDiagnostics::default(),
         );
         assert_eq!(
