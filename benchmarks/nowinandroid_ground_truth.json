@@ -4,75 +4,415 @@
       "kind": "Definition",
       "label": "Cross-module UserDataRepository.userData property (:feature:foryou:impl -> :core:data)",
       "file": "feature/foryou/impl/src/main/kotlin/com/google/samples/apps/nowinandroid/feature/foryou/impl/ForYouViewModel.kt",
-      "line": 58,
-      "col": 29,
+      "anchor": {
+        "text": "userDataRepository.userData.map",
+        "occurrence": 1,
+        "offset": 19
+      },
       "expected_target_substring": "UserDataRepository.userData"
     },
     {
       "kind": "Definition",
       "label": "Cross-module UserNewsResourceRepository.observeAll call",
       "file": "feature/foryou/impl/src/main/kotlin/com/google/samples/apps/nowinandroid/feature/foryou/impl/ForYouViewModel.kt",
-      "line": 68,
-      "col": 45,
+      "anchor": {
+        "text": "userNewsResourceRepository.observeAll(",
+        "occurrence": 1,
+        "offset": 27
+      },
       "expected_target_substring": "UserNewsResourceRepository.observeAll"
     },
     {
       "kind": "Definition",
       "label": "Cross-module NewsFeedUiState.Loading sealed object (:feature:foryou:impl -> :core:ui)",
       "file": "feature/foryou/impl/src/main/kotlin/com/google/samples/apps/nowinandroid/feature/foryou/impl/ForYouViewModel.kt",
-      "line": 95,
-      "col": 49,
+      "anchor": {
+        "text": "initialValue = NewsFeedUiState.Loading",
+        "occurrence": 1,
+        "offset": 31
+      },
       "expected_target_substring": "NewsFeedUiState.Loading"
     },
     {
       "kind": "Definition",
       "label": "Cross-module UserDataRepository.setTopicIdFollowed suspend call",
       "file": "feature/foryou/impl/src/main/kotlin/com/google/samples/apps/nowinandroid/feature/foryou/impl/ForYouViewModel.kt",
-      "line": 117,
-      "col": 35,
+      "anchor": {
+        "text": "userDataRepository.setTopicIdFollowed(topicId, isChecked)",
+        "occurrence": 1,
+        "offset": 19
+      },
       "expected_target_substring": "UserDataRepository.setTopicIdFollowed"
     },
     {
       "kind": "Definition",
       "label": "Binary Jetpack Lifecycle ViewModel.viewModelScope extension property",
       "file": "feature/foryou/impl/src/main/kotlin/com/google/samples/apps/nowinandroid/feature/foryou/impl/ForYouViewModel.kt",
-      "line": 77,
-      "col": 22,
+      "anchor": {
+        "text": "scope = viewModelScope,",
+        "occurrence": 1,
+        "offset": 8
+      },
       "expected_target_substring": "viewModelScope"
+    },
+    {
+      "kind": "Definition",
+      "label": "Named argument filterNewsIds on cross-module NewsResourceQuery data class",
+      "file": "feature/foryou/impl/src/main/kotlin/com/google/samples/apps/nowinandroid/feature/foryou/impl/ForYouViewModel.kt",
+      "anchor": {
+        "text": "filterNewsIds = setOf(newsResourceId)",
+        "occurrence": 1,
+        "offset": 0
+      },
+      "expected_target_substring": "NewsResourceQuery.filterNewsIds"
+    },
+    {
+      "kind": "Definition",
+      "label": "Callable reference NewsFeedUiState::Success",
+      "file": "feature/foryou/impl/src/main/kotlin/com/google/samples/apps/nowinandroid/feature/foryou/impl/ForYouViewModel.kt",
+      "anchor": {
+        "text": ".map(NewsFeedUiState::Success)",
+        "occurrence": 1,
+        "offset": 22
+      },
+      "expected_target_substring": "NewsFeedUiState.Success"
+    },
+    {
+      "kind": "Definition",
+      "label": "Cross-module operator invoke on GetFollowableTopicsUseCase",
+      "file": "feature/foryou/impl/src/main/kotlin/com/google/samples/apps/nowinandroid/feature/foryou/impl/ForYouViewModel.kt",
+      "anchor": {
+        "text": "getFollowableTopics(),",
+        "occurrence": 1,
+        "offset": 0
+      },
+      "expected_target_substring": "GetFollowableTopicsUseCase"
+    },
+    {
+      "kind": "Definition",
+      "label": "Named argument topics on OnboardingUiState.Shown",
+      "file": "feature/foryou/impl/src/main/kotlin/com/google/samples/apps/nowinandroid/feature/foryou/impl/ForYouViewModel.kt",
+      "anchor": {
+        "text": "OnboardingUiState.Shown(topics = topics)",
+        "occurrence": 1,
+        "offset": 24
+      },
+      "expected_target_substring": "OnboardingUiState.Shown.topics"
+    },
+    {
+      "kind": "Definition",
+      "label": "Cross-module SyncManager.isSyncing interface property",
+      "file": "feature/foryou/impl/src/main/kotlin/com/google/samples/apps/nowinandroid/feature/foryou/impl/ForYouViewModel.kt",
+      "anchor": {
+        "text": "syncManager.isSyncing",
+        "occurrence": 1,
+        "offset": 12
+      },
+      "expected_target_substring": "SyncManager.isSyncing"
+    },
+    {
+      "kind": "Definition",
+      "label": "Extension function AnalyticsHelper.logNewsDeepLinkOpen",
+      "file": "feature/foryou/impl/src/main/kotlin/com/google/samples/apps/nowinandroid/feature/foryou/impl/ForYouViewModel.kt",
+      "anchor": {
+        "text": "analyticsHelper.logNewsDeepLinkOpen(",
+        "occurrence": 1,
+        "offset": 16
+      },
+      "expected_target_substring": "logNewsDeepLinkOpen"
+    },
+    {
+      "kind": "Definition",
+      "label": "Binary kotlinx.coroutines SharingStarted.Companion.WhileSubscribed",
+      "file": "feature/foryou/impl/src/main/kotlin/com/google/samples/apps/nowinandroid/feature/foryou/impl/ForYouViewModel.kt",
+      "anchor": {
+        "text": "SharingStarted.WhileSubscribed(5_000)",
+        "occurrence": 1,
+        "offset": 15
+      },
+      "expected_target_substring": "WhileSubscribed"
     },
     {
       "kind": "Definition",
       "label": "Cross-module Android R.string XML jump (:feature:foryou:impl -> :feature:foryou:api strings.xml)",
       "file": "feature/foryou/impl/src/main/kotlin/com/google/samples/apps/nowinandroid/feature/foryou/impl/ForYouScreen.kt",
-      "line": 218,
-      "col": 75,
+      "anchor": {
+        "text": "R.string.feature_foryou_api_loading",
+        "occurrence": 1,
+        "offset": 9
+      },
       "expected_target_substring": "strings.xml"
+    },
+    {
+      "kind": "Definition",
+      "label": "Cross-module @Composable NiaOverlayLoadingWheel (:feature:foryou:impl -> :core:designsystem)",
+      "file": "feature/foryou/impl/src/main/kotlin/com/google/samples/apps/nowinandroid/feature/foryou/impl/ForYouScreen.kt",
+      "anchor": {
+        "text": "NiaOverlayLoadingWheel(",
+        "occurrence": 1,
+        "offset": 0
+      },
+      "expected_target_substring": "NiaOverlayLoadingWheel"
+    },
+    {
+      "kind": "Definition",
+      "label": "Cross-module Compose LazyStaggeredGridScope.newsFeed extension (:core:ui)",
+      "file": "feature/foryou/impl/src/main/kotlin/com/google/samples/apps/nowinandroid/feature/foryou/impl/ForYouScreen.kt",
+      "anchor": {
+        "text": "newsFeed(\n                feedState",
+        "occurrence": 1,
+        "offset": 0
+      },
+      "expected_target_substring": "newsFeed"
+    },
+    {
+      "kind": "Definition",
+      "label": "Cross-module @Composable TrackScrollJank (:core:ui)",
+      "file": "feature/foryou/impl/src/main/kotlin/com/google/samples/apps/nowinandroid/feature/foryou/impl/ForYouScreen.kt",
+      "anchor": {
+        "text": "TrackScrollJank(scrollableState",
+        "occurrence": 1,
+        "offset": 0
+      },
+      "expected_target_substring": "TrackScrollJank"
+    },
+    {
+      "kind": "Definition",
+      "label": "Binary Compose Modifier.windowInsetsBottomHeight extension",
+      "file": "feature/foryou/impl/src/main/kotlin/com/google/samples/apps/nowinandroid/feature/foryou/impl/ForYouScreen.kt",
+      "anchor": {
+        "text": "Modifier.windowInsetsBottomHeight(",
+        "occurrence": 1,
+        "offset": 9
+      },
+      "expected_target_substring": "windowInsetsBottomHeight"
+    },
+    {
+      "kind": "Definition",
+      "label": "Binary Compose WindowInsets.safeDrawing extension property",
+      "file": "feature/foryou/impl/src/main/kotlin/com/google/samples/apps/nowinandroid/feature/foryou/impl/ForYouScreen.kt",
+      "anchor": {
+        "text": "WindowInsets.safeDrawing",
+        "occurrence": 1,
+        "offset": 13
+      },
+      "expected_target_substring": "safeDrawing"
+    },
+    {
+      "kind": "Definition",
+      "label": "Binary Compose BoxScope.align member extension inside Box { ... }",
+      "file": "feature/foryou/impl/src/main/kotlin/com/google/samples/apps/nowinandroid/feature/foryou/impl/ForYouScreen.kt",
+      "anchor": {
+        "text": ".align(Alignment.Center)",
+        "occurrence": 1,
+        "offset": 1
+      },
+      "expected_target_substring": "BoxScope.align"
+    },
+    {
+      "kind": "Definition",
+      "label": "Cross-module TopicsRepository.getTopics (:core:domain -> :core:data)",
+      "file": "core/domain/src/main/kotlin/com/google/samples/apps/nowinandroid/core/domain/GetFollowableTopicsUseCase.kt",
+      "anchor": {
+        "text": "topicsRepository.getTopics()",
+        "occurrence": 1,
+        "offset": 17
+      },
+      "expected_target_substring": "TopicsRepository.getTopics"
+    },
+    {
+      "kind": "Definition",
+      "label": "Named argument topic on FollowableTopic (:core:domain -> :core:model)",
+      "file": "core/domain/src/main/kotlin/com/google/samples/apps/nowinandroid/core/domain/GetFollowableTopicsUseCase.kt",
+      "anchor": {
+        "text": "topic = topic,",
+        "occurrence": 1,
+        "offset": 0
+      },
+      "expected_target_substring": "FollowableTopic.topic"
+    },
+    {
+      "kind": "Definition",
+      "label": "Multi-hop generic lambda `it.topic.name` -> Topic.name",
+      "file": "core/domain/src/main/kotlin/com/google/samples/apps/nowinandroid/core/domain/GetFollowableTopicsUseCase.kt",
+      "anchor": {
+        "text": "it.topic.name",
+        "occurrence": 1,
+        "offset": 9
+      },
+      "expected_target_substring": "Topic.name"
+    },
+    {
+      "kind": "Definition",
+      "label": "Implicit extension-receiver call AnalyticsHelper.logEvent inside AnalyticsExtensions",
+      "file": "core/data/src/main/kotlin/com/google/samples/apps/nowinandroid/core/data/repository/AnalyticsExtensions.kt",
+      "anchor": {
+        "text": "    logEvent(\n        AnalyticsEvent(\n            type = eventType",
+        "occurrence": 1,
+        "offset": 4
+      },
+      "expected_target_substring": "AnalyticsHelper.logEvent"
+    },
+    {
+      "kind": "Definition",
+      "label": "Cross-module BookmarksViewModel -> UserNewsResourceRepository.observeAllBookmarked",
+      "file": "feature/bookmarks/impl/src/main/kotlin/com/google/samples/apps/nowinandroid/feature/bookmarks/impl/BookmarksViewModel.kt",
+      "anchor": {
+        "text": "userNewsResourceRepository.observeAllBookmarked()",
+        "occurrence": 1,
+        "offset": 27
+      },
+      "expected_target_substring": "UserNewsResourceRepository.observeAllBookmarked"
+    },
+    {
+      "kind": "Definition",
+      "label": "Cross-module Room DAO NewsResourceDao.getNewsResources (:core:data -> :core:database)",
+      "file": "core/data/src/main/kotlin/com/google/samples/apps/nowinandroid/core/data/repository/OfflineFirstNewsRepository.kt",
+      "anchor": {
+        "text": "newsResourceDao.getNewsResources(",
+        "occurrence": 1,
+        "offset": 16
+      },
+      "expected_target_substring": "NewsResourceDao.getNewsResources"
+    },
+    {
+      "kind": "Definition",
+      "label": "Cross-module callable reference PopulatedNewsResource::asExternalModel (:core:data -> :core:database)",
+      "file": "core/data/src/main/kotlin/com/google/samples/apps/nowinandroid/core/data/repository/OfflineFirstNewsRepository.kt",
+      "anchor": {
+        "text": "PopulatedNewsResource::asExternalModel",
+        "occurrence": 1,
+        "offset": 23
+      },
+      "expected_target_substring": "asExternalModel"
+    },
+    {
+      "kind": "Definition",
+      "label": "Cross-module Synchronizer.changeListSync suspend extension (:core:data)",
+      "file": "core/data/src/main/kotlin/com/google/samples/apps/nowinandroid/core/data/repository/OfflineFirstNewsRepository.kt",
+      "anchor": {
+        "text": "synchronizer.changeListSync(",
+        "occurrence": 1,
+        "offset": 13
+      },
+      "expected_target_substring": "changeListSync"
+    },
+    {
+      "kind": "Definition",
+      "label": "Cross-module NiaNetworkDataSource.getNewsResources (:core:data -> :core:network)",
+      "file": "core/data/src/main/kotlin/com/google/samples/apps/nowinandroid/core/data/repository/OfflineFirstNewsRepository.kt",
+      "anchor": {
+        "text": "network.getNewsResources(ids = chunkedIds)",
+        "occurrence": 1,
+        "offset": 8
+      },
+      "expected_target_substring": "NiaNetworkDataSource.getNewsResources"
     },
     {
       "kind": "Implementation",
       "label": "NewsRepository interface -> OfflineFirstNewsRepository implementation",
       "file": "core/data/src/main/kotlin/com/google/samples/apps/nowinandroid/core/data/repository/NewsRepository.kt",
-      "line": 39,
-      "col": 12,
+      "anchor": {
+        "text": "interface NewsRepository",
+        "occurrence": 1,
+        "offset": 10
+      },
       "expected_impl_name": "OfflineFirstNewsRepository"
+    },
+    {
+      "kind": "Implementation",
+      "label": "TopicsRepository interface -> OfflineFirstTopicsRepository implementation",
+      "file": "core/data/src/main/kotlin/com/google/samples/apps/nowinandroid/core/data/repository/TopicsRepository.kt",
+      "anchor": {
+        "text": "interface TopicsRepository",
+        "occurrence": 1,
+        "offset": 10
+      },
+      "expected_impl_name": "OfflineFirstTopicsRepository"
+    },
+    {
+      "kind": "Implementation",
+      "label": "UserDataRepository interface -> OfflineFirstUserDataRepository implementation",
+      "file": "core/data/src/main/kotlin/com/google/samples/apps/nowinandroid/core/data/repository/UserDataRepository.kt",
+      "anchor": {
+        "text": "interface UserDataRepository",
+        "occurrence": 1,
+        "offset": 10
+      },
+      "expected_impl_name": "OfflineFirstUserDataRepository"
+    },
+    {
+      "kind": "Implementation",
+      "label": "UserNewsResourceRepository interface -> CompositeUserNewsResourceRepository implementation",
+      "file": "core/data/src/main/kotlin/com/google/samples/apps/nowinandroid/core/data/repository/UserNewsResourceRepository.kt",
+      "anchor": {
+        "text": "interface UserNewsResourceRepository",
+        "occurrence": 1,
+        "offset": 10
+      },
+      "expected_impl_name": "CompositeUserNewsResourceRepository"
     },
     {
       "kind": "References",
       "label": "Cross-module find references on NewsRepository.getNewsResources",
       "file": "core/data/src/main/kotlin/com/google/samples/apps/nowinandroid/core/data/repository/NewsRepository.kt",
-      "line": 43,
-      "col": 12,
-      "min_refs": 3,
-      "max_refs": null
+      "anchor": {
+        "text": "fun getNewsResources(",
+        "occurrence": 1,
+        "offset": 4
+      },
+      "min_refs": 4,
+      "max_refs": 8
+    },
+    {
+      "kind": "References",
+      "label": "Cross-module find references on TopicsRepository.getTopics",
+      "file": "core/data/src/main/kotlin/com/google/samples/apps/nowinandroid/core/data/repository/TopicsRepository.kt",
+      "anchor": {
+        "text": "fun getTopics()",
+        "occurrence": 1,
+        "offset": 4
+      },
+      "min_refs": 6,
+      "max_refs": 12
+    },
+    {
+      "kind": "References",
+      "label": "Cross-module find references on GetFollowableTopicsUseCase",
+      "file": "core/domain/src/main/kotlin/com/google/samples/apps/nowinandroid/core/domain/GetFollowableTopicsUseCase.kt",
+      "anchor": {
+        "text": "class GetFollowableTopicsUseCase",
+        "occurrence": 1,
+        "offset": 6
+      },
+      "min_refs": 7,
+      "max_refs": 13
     },
     {
       "kind": "Rename",
       "label": "Cross-module semantic rename plan on NewsResourceQuery",
       "file": "core/data/src/main/kotlin/com/google/samples/apps/nowinandroid/core/data/repository/NewsRepository.kt",
-      "line": 25,
-      "col": 14,
+      "anchor": {
+        "text": "data class NewsResourceQuery",
+        "occurrence": 1,
+        "offset": 11
+      },
       "new_name": "ArticleQuery",
-      "min_edits": 5
+      "min_edits": 18,
+      "max_edits": 26
+    },
+    {
+      "kind": "Rename",
+      "label": "Cross-module semantic rename plan on TopicSortField",
+      "file": "core/domain/src/main/kotlin/com/google/samples/apps/nowinandroid/core/domain/GetFollowableTopicsUseCase.kt",
+      "anchor": {
+        "text": "enum class TopicSortField",
+        "occurrence": 1,
+        "offset": 11
+      },
+      "new_name": "TopicOrder",
+      "min_edits": 6,
+      "max_edits": 10
     }
   ]
 }

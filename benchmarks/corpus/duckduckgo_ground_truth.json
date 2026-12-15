@@ -1,0 +1,209 @@
+{
+  "cases": [
+    {
+      "kind": "Definition",
+      "label": "GeneralSettingsViewModel autoCompleteSettings.autoCompleteSuggestionsEnabled cross-module property",
+      "file": "app/src/main/java/com/duckduckgo/app/generalsettings/GeneralSettingsViewModel.kt",
+      "anchor": {
+        "text": "val autoCompleteEnabled = autoCompleteSettings.autoCompleteSuggestionsEnabled",
+        "occurrence": 1,
+        "offset": 47
+      },
+      "expected_target_substring": "com.duckduckgo.browser.api.autocomplete.AutoCompleteSettings.autoCompleteSuggestionsEnabled"
+    },
+    {
+      "kind": "Definition",
+      "label": "GeneralSettingsViewModel history.setHistoryUserEnabled cross-module suspend method",
+      "file": "app/src/main/java/com/duckduckgo/app/generalsettings/GeneralSettingsViewModel.kt",
+      "anchor": {
+        "text": "history.setHistoryUserEnabled(false)",
+        "occurrence": 1,
+        "offset": 8
+      },
+      "expected_target_substring": "com.duckduckgo.history.api.NavigationHistory.setHistoryUserEnabled"
+    },
+    {
+      "kind": "Definition",
+      "label": "GeneralSettingsViewModel history.isHistoryUserEnabled cross-module method",
+      "file": "app/src/main/java/com/duckduckgo/app/generalsettings/GeneralSettingsViewModel.kt",
+      "anchor": {
+        "text": "history.isHistoryUserEnabled()",
+        "occurrence": 1,
+        "offset": 8
+      },
+      "expected_target_substring": "com.duckduckgo.history.api.NavigationHistory.isHistoryUserEnabled"
+    },
+    {
+      "kind": "Definition",
+      "label": "GeneralSettingsViewModel history.isHistoryFeatureAvailable cross-module method",
+      "file": "app/src/main/java/com/duckduckgo/app/generalsettings/GeneralSettingsViewModel.kt",
+      "anchor": {
+        "text": "history.isHistoryFeatureAvailable()",
+        "occurrence": 1,
+        "offset": 8
+      },
+      "expected_target_substring": "com.duckduckgo.history.api.NavigationHistory.isHistoryFeatureAvailable"
+    },
+    {
+      "kind": "Definition",
+      "label": "GeneralSettingsViewModel dispatcherProvider.io() cross-module method",
+      "file": "app/src/main/java/com/duckduckgo/app/generalsettings/GeneralSettingsViewModel.kt",
+      "anchor": {
+        "text": "viewModelScope.launch(dispatcherProvider.io())",
+        "occurrence": 1,
+        "offset": 41
+      },
+      "expected_target_substring": "com.duckduckgo.common.utils.DispatcherProvider.io"
+    },
+    {
+      "kind": "Definition",
+      "label": "GeneralSettingsViewModel ViewState named arg autoCompleteSuggestionsEnabled",
+      "file": "app/src/main/java/com/duckduckgo/app/generalsettings/GeneralSettingsViewModel.kt",
+      "anchor": {
+        "text": "autoCompleteSuggestionsEnabled = autoCompleteSettings.autoCompleteSuggestionsEnabled,",
+        "occurrence": 1,
+        "offset": 0
+      },
+      "expected_target_substring": "com.duckduckgo.app.generalsettings.GeneralSettingsViewModel.ViewState.autoCompleteSuggestionsEnabled",
+      "expected_param": "autoCompleteSuggestionsEnabled"
+    },
+    {
+      "kind": "Definition",
+      "label": "GeneralSettingsViewModel duckChat.isEnabled() cross-module call",
+      "file": "app/src/main/java/com/duckduckgo/app/generalsettings/GeneralSettingsViewModel.kt",
+      "anchor": {
+        "text": "duckChat.isEnabled()",
+        "occurrence": 1,
+        "offset": 9
+      },
+      "expected_target_substring": "com.duckduckgo.duckchat.api.DuckChat.isEnabled"
+    },
+    {
+      "kind": "Definition",
+      "label": "ShowOnAppLaunchActivity edgeToEdgeHandler.applyHorizontalSystemBarInsets",
+      "file": "app/src/main/java/com/duckduckgo/app/generalsettings/showonapplaunch/ShowOnAppLaunchActivity.kt",
+      "anchor": {
+        "text": "edgeToEdgeHandler.applyHorizontalSystemBarInsets(binding.root)",
+        "occurrence": 1,
+        "offset": 18
+      },
+      "expected_target_substring": "EdgeToEdgeHandler.applyHorizontalSystemBarInsets"
+    },
+    {
+      "kind": "Definition",
+      "label": "ShowOnAppLaunchActivity viewModel.setSpecificPageUrl",
+      "file": "app/src/main/java/com/duckduckgo/app/generalsettings/showonapplaunch/ShowOnAppLaunchActivity.kt",
+      "anchor": {
+        "text": "viewModel.setSpecificPageUrl(",
+        "occurrence": 1,
+        "offset": 10
+      },
+      "expected_target_substring": "com.duckduckgo.app.generalsettings.showonapplaunch.ShowOnAppLaunchViewModel.setSpecificPageUrl"
+    },
+    {
+      "kind": "Definition",
+      "label": "ShowOnAppLaunchActivity AfterInactivityReturnDestination.LastUsedTab",
+      "file": "app/src/main/java/com/duckduckgo/app/generalsettings/showonapplaunch/ShowOnAppLaunchActivity.kt",
+      "anchor": {
+        "text": "AfterInactivityReturnDestination.LastUsedTab",
+        "occurrence": 1,
+        "offset": 33
+      },
+      "expected_target_substring": "AfterInactivityReturnDestination.LastUsedTab"
+    },
+    {
+      "kind": "Definition",
+      "label": "ShowOnAppLaunchActivity viewModel.onTimeoutRowClicked",
+      "file": "app/src/main/java/com/duckduckgo/app/generalsettings/showonapplaunch/ShowOnAppLaunchActivity.kt",
+      "anchor": {
+        "text": "viewModel.onTimeoutRowClicked()",
+        "occurrence": 1,
+        "offset": 10
+      },
+      "expected_target_substring": "com.duckduckgo.app.generalsettings.showonapplaunch.ShowOnAppLaunchViewModel.onTimeoutRowClicked"
+    },
+    {
+      "kind": "Definition",
+      "label": "ShowOnAppLaunchActivity Android R.string XML jump",
+      "file": "app/src/main/java/com/duckduckgo/app/generalsettings/showonapplaunch/ShowOnAppLaunchActivity.kt",
+      "anchor": {
+        "text": "R.string.afterInactivityOptionTitle",
+        "occurrence": 1,
+        "offset": 9
+      },
+      "expected_target_substring": ".xml"
+    },
+    {
+      "kind": "Implementation",
+      "label": "ShowOnAppLaunchOptionDataStore interface -> ShowOnAppLaunchOptionPrefsDataStore",
+      "file": "app/src/main/java/com/duckduckgo/app/generalsettings/showonapplaunch/store/ShowOnAppLaunchOptionDataStore.kt",
+      "anchor": {
+        "text": "interface ShowOnAppLaunchOptionDataStore {",
+        "occurrence": 1,
+        "offset": 10
+      },
+      "expected_impl_name": "ShowOnAppLaunchOptionPrefsDataStore"
+    },
+    {
+      "kind": "Implementation",
+      "label": "NavigationHistory interface -> RealNavigationHistory",
+      "file": "history/history-api/src/main/java/com/duckduckgo/history/api/NavigationHistory.kt",
+      "anchor": {
+        "text": "interface NavigationHistory {",
+        "occurrence": 1,
+        "offset": 10
+      },
+      "expected_impl_name": "RealNavigationHistory"
+    },
+    {
+      "kind": "References",
+      "label": "ShowOnAppLaunchOptionDataStore references across DuckDuckGo",
+      "file": "app/src/main/java/com/duckduckgo/app/generalsettings/showonapplaunch/store/ShowOnAppLaunchOptionDataStore.kt",
+      "anchor": {
+        "text": "interface ShowOnAppLaunchOptionDataStore {",
+        "occurrence": 1,
+        "offset": 10
+      },
+      "min_refs": 28,
+      "max_refs": 42
+    },
+    {
+      "kind": "References",
+      "label": "AutoCompleteSettings references across DuckDuckGo",
+      "file": "browser-api/src/main/java/com/duckduckgo/browser/api/autocomplete/AutoCompleteSettings.kt",
+      "anchor": {
+        "text": "interface AutoCompleteSettings {",
+        "occurrence": 1,
+        "offset": 10
+      },
+      "min_refs": 17,
+      "max_refs": 27
+    },
+    {
+      "kind": "Rename",
+      "label": "Rename ShowOnAppLaunchOptionDataStore across DuckDuckGo",
+      "file": "app/src/main/java/com/duckduckgo/app/generalsettings/showonapplaunch/store/ShowOnAppLaunchOptionDataStore.kt",
+      "anchor": {
+        "text": "interface ShowOnAppLaunchOptionDataStore {",
+        "occurrence": 1,
+        "offset": 10
+      },
+      "new_name": "LaunchOptionDataStore",
+      "min_edits": 29,
+      "max_edits": 43
+    },
+    {
+      "kind": "Rename",
+      "label": "Rename GeneralSettingsViewModel across DuckDuckGo",
+      "file": "app/src/main/java/com/duckduckgo/app/generalsettings/GeneralSettingsViewModel.kt",
+      "anchor": {
+        "text": "class GeneralSettingsViewModel @Inject constructor(",
+        "occurrence": 1,
+        "offset": 6
+      },
+      "new_name": "GeneralSettingsScreenViewModel",
+      "min_edits": 8,
+      "max_edits": 13
+    }
+  ]
+}

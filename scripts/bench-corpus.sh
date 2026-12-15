@@ -72,6 +72,14 @@ repo_gate() {
   fi
 }
 
+repo_ground_truth() {
+  if [ "$1" = "nowinandroid" ]; then
+    echo "$ROOT_DIR/benchmarks/nowinandroid_ground_truth.json"
+  else
+    echo "$ROOT_DIR/benchmarks/corpus/$1_ground_truth.json"
+  fi
+}
+
 # Ground-truth positions and recorded baselines are only valid for the pinned
 # revisions in benchmarks/corpus.lock.json. Check out the pin before benchmarking
 # (pin_repo lives in scripts/lib-pin.sh and fails loudly on an unattainable pin).
@@ -80,6 +88,7 @@ for name in "${TARGETS[@]}"; do
   url="$(repo_url "$name")"
   dir="$(repo_dir "$name")"
   gate="$(repo_gate "$name")"
+  gt="$(repo_ground_truth "$name")"
 
   echo ""
   echo "============================================================"
@@ -89,6 +98,9 @@ for name in "${TARGETS[@]}"; do
     git clone --depth 1 "$url" "$dir"
   fi
   pin_repo "$name" "$dir"
+  if [ -f "$gt" ]; then
+    "$KNAV" verify "$dir" "$gt"
+  fi
   if [ -f "$ROOT_DIR/benchmarks/baseline/$name.json" ]; then
     "$KNAV" bench "$dir" --queries 250 --gate "$gate" \
       --ratchet "$ROOT_DIR/benchmarks/baseline/$name.json" \

@@ -1,0 +1,198 @@
+{
+  "cases": [
+    {
+      "kind": "Definition",
+      "label": "Circuit builder.uiFactories property",
+      "file": "circuit-foundation/src/commonMain/kotlin/com/slack/circuit/foundation/Circuit.kt",
+      "anchor": {
+        "text": "builder.uiFactories.toList()",
+        "occurrence": 1,
+        "offset": 8
+      },
+      "expected_target_substring": "com.slack.circuit.foundation.Circuit.Builder.uiFactories"
+    },
+    {
+      "kind": "Definition",
+      "label": "Circuit builder.presenterFactories property",
+      "file": "circuit-foundation/src/commonMain/kotlin/com/slack/circuit/foundation/Circuit.kt",
+      "anchor": {
+        "text": "builder.presenterFactories.toList()",
+        "occurrence": 1,
+        "offset": 8
+      },
+      "expected_target_substring": "com.slack.circuit.foundation.Circuit.Builder.presenterFactories"
+    },
+    {
+      "kind": "Definition",
+      "label": "Circuit AnimatedNavDecoration constructor call",
+      "file": "circuit-foundation/src/commonMain/kotlin/com/slack/circuit/foundation/Circuit.kt",
+      "anchor": {
+        "text": "AnimatedNavDecoration(",
+        "occurrence": 1,
+        "offset": 0
+      },
+      "expected_target_substring": "com.slack.circuit.foundation.animation.AnimatedNavDecoration"
+    },
+    {
+      "kind": "Definition",
+      "label": "Circuit AnimatedNavDecoration named arg animatedScreenTransforms",
+      "file": "circuit-foundation/src/commonMain/kotlin/com/slack/circuit/foundation/Circuit.kt",
+      "anchor": {
+        "text": "animatedScreenTransforms = animatedScreenTransforms,",
+        "occurrence": 1,
+        "offset": 0
+      },
+      "expected_target_substring": "com.slack.circuit.foundation.animation.AnimatedNavDecoration.animatedScreenTransforms",
+      "expected_param": "animatedScreenTransforms"
+    },
+    {
+      "kind": "Definition",
+      "label": "Circuit defaultNavDecoration NavDecoration type",
+      "file": "circuit-foundation/src/commonMain/kotlin/com/slack/circuit/foundation/Circuit.kt",
+      "anchor": {
+        "text": "public val defaultNavDecoration: NavDecoration =",
+        "occurrence": 1,
+        "offset": 33
+      },
+      "expected_target_substring": "com.slack.circuit.foundation.NavDecoration"
+    },
+    {
+      "kind": "Definition",
+      "label": "NavigatorImpl rememberCircuitNavigator overload delegation",
+      "file": "circuit-foundation/src/commonMain/kotlin/com/slack/circuit/foundation/NavigatorImpl.kt",
+      "anchor": {
+        "text": "rememberCircuitNavigator(navStack = backStack, onRootPop = onRootPop)",
+        "occurrence": 1,
+        "offset": 0
+      },
+      "expected_target_substring": "com.slack.circuit.foundation.rememberCircuitNavigator"
+    },
+    {
+      "kind": "Definition",
+      "label": "NavigatorImpl navStack.isEmpty cross-module extension property",
+      "file": "circuit-foundation/src/commonMain/kotlin/com/slack/circuit/foundation/NavigatorImpl.kt",
+      "anchor": {
+        "text": "check(!navStack.isEmpty)",
+        "occurrence": 1,
+        "offset": 16
+      },
+      "expected_target_substring": "com.slack.circuit.runtime.navigation.isEmpty"
+    },
+    {
+      "kind": "Definition",
+      "label": "NavigatorImpl navStack.push cross-module method",
+      "file": "circuit-foundation/src/commonMain/kotlin/com/slack/circuit/foundation/NavigatorImpl.kt",
+      "anchor": {
+        "text": "return navStack.push(screen)",
+        "occurrence": 1,
+        "offset": 16
+      },
+      "expected_target_substring": "com.slack.circuit.runtime.navigation.NavStack.push"
+    },
+    {
+      "kind": "Definition",
+      "label": "NavigatorImpl navStack.isAtRoot cross-module extension property",
+      "file": "circuit-foundation/src/commonMain/kotlin/com/slack/circuit/foundation/NavigatorImpl.kt",
+      "anchor": {
+        "text": "if (navStack.isAtRoot)",
+        "occurrence": 1,
+        "offset": 13
+      },
+      "expected_target_substring": "com.slack.circuit.runtime.navigation.isAtRoot"
+    },
+    {
+      "kind": "Definition",
+      "label": "NavigatorImpl navStack.currentRecord cross-module property",
+      "file": "circuit-foundation/src/commonMain/kotlin/com/slack/circuit/foundation/NavigatorImpl.kt",
+      "anchor": {
+        "text": "navStack.currentRecord?.screen",
+        "occurrence": 1,
+        "offset": 9
+      },
+      "expected_target_substring": "com.slack.circuit.runtime.navigation.NavStack.currentRecord"
+    },
+    {
+      "kind": "Definition",
+      "label": "NavigatorImpl navStack.saveState cross-module method",
+      "file": "circuit-foundation/src/commonMain/kotlin/com/slack/circuit/foundation/NavigatorImpl.kt",
+      "anchor": {
+        "text": "if (options.save) navStack.saveState()",
+        "occurrence": 1,
+        "offset": 27
+      },
+      "expected_target_substring": "com.slack.circuit.runtime.navigation.NavStack.saveState"
+    },
+    {
+      "kind": "Implementation",
+      "label": "Navigator interface -> NavigatorImpl",
+      "file": "circuit-runtime/src/commonMain/kotlin/com/slack/circuit/runtime/Navigator.kt",
+      "anchor": {
+        "text": "public interface Navigator : GoToNavigator",
+        "occurrence": 1,
+        "offset": 17
+      },
+      "expected_impl_name": "NavigatorImpl"
+    },
+    {
+      "kind": "Implementation",
+      "label": "NavDecoration interface -> AnimatedNavDecoration",
+      "file": "circuit-foundation/src/commonMain/kotlin/com/slack/circuit/foundation/NavDecoration.kt",
+      "anchor": {
+        "text": "public interface NavDecoration {",
+        "occurrence": 1,
+        "offset": 17
+      },
+      "expected_impl_name": "AnimatedNavDecoration"
+    },
+    {
+      "kind": "References",
+      "label": "NavDecoration references across Circuit modules",
+      "file": "circuit-foundation/src/commonMain/kotlin/com/slack/circuit/foundation/NavDecoration.kt",
+      "anchor": {
+        "text": "public interface NavDecoration {",
+        "occurrence": 1,
+        "offset": 17
+      },
+      "min_refs": 26,
+      "max_refs": 38
+    },
+    {
+      "kind": "References",
+      "label": "rememberCircuitNavigator references across Circuit modules",
+      "file": "circuit-foundation/src/commonMain/kotlin/com/slack/circuit/foundation/NavigatorImpl.kt",
+      "anchor": {
+        "text": "public fun rememberCircuitNavigator(\n  navStack: NavStack<out Record>,",
+        "occurrence": 1,
+        "offset": 11
+      },
+      "min_refs": 5,
+      "max_refs": 9
+    },
+    {
+      "kind": "Rename",
+      "label": "Rename AnimatedNavDecoration across Circuit",
+      "file": "circuit-foundation/src/commonMain/kotlin/com/slack/circuit/foundation/Circuit.kt",
+      "anchor": {
+        "text": "AnimatedNavDecoration(",
+        "occurrence": 1,
+        "offset": 0
+      },
+      "new_name": "TransitionNavDecoration",
+      "min_edits": 13,
+      "max_edits": 20
+    },
+    {
+      "kind": "Rename",
+      "label": "Rename NavigatorImpl across circuit-foundation",
+      "file": "circuit-foundation/src/commonMain/kotlin/com/slack/circuit/foundation/NavigatorImpl.kt",
+      "anchor": {
+        "text": "internal class NavigatorImpl(",
+        "occurrence": 1,
+        "offset": 15
+      },
+      "new_name": "DefaultNavigatorImpl",
+      "min_edits": 7,
+      "max_edits": 12
+    }
+  ]
+}

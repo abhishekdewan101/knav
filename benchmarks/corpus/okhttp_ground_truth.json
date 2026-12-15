@@ -1,0 +1,208 @@
+{
+  "cases": [
+    {
+      "kind": "Definition",
+      "label": "OkHttpClient builder.dispatcher property",
+      "file": "okhttp/src/commonJvmAndroid/kotlin/okhttp3/OkHttpClient.kt",
+      "anchor": {
+        "text": "val dispatcher: Dispatcher = builder.dispatcher",
+        "occurrence": 1,
+        "offset": 37
+      },
+      "expected_target_substring": "okhttp3.OkHttpClient.Builder.dispatcher"
+    },
+    {
+      "kind": "Definition",
+      "label": "OkHttpClient builder.interceptors property",
+      "file": "okhttp/src/commonJvmAndroid/kotlin/okhttp3/OkHttpClient.kt",
+      "anchor": {
+        "text": "builder.interceptors.toImmutableList()",
+        "occurrence": 1,
+        "offset": 8
+      },
+      "expected_target_substring": "okhttp3.OkHttpClient.Builder.interceptors"
+    },
+    {
+      "kind": "Definition",
+      "label": "OkHttpClient toImmutableList extension function",
+      "file": "okhttp/src/commonJvmAndroid/kotlin/okhttp3/OkHttpClient.kt",
+      "anchor": {
+        "text": "builder.interceptors.toImmutableList()",
+        "occurrence": 1,
+        "offset": 21
+      },
+      "expected_target_substring": "okhttp3.internal.toImmutableList"
+    },
+    {
+      "kind": "Definition",
+      "label": "CompressionInterceptor chain.request() method",
+      "file": "okhttp/src/commonJvmAndroid/kotlin/okhttp3/CompressionInterceptor.kt",
+      "anchor": {
+        "text": "chain.request().header(\"Accept-Encoding\")",
+        "occurrence": 1,
+        "offset": 6
+      },
+      "expected_target_substring": "okhttp3.Interceptor.Chain.request"
+    },
+    {
+      "kind": "Definition",
+      "label": "CompressionInterceptor chain.proceed(request) method",
+      "file": "okhttp/src/commonJvmAndroid/kotlin/okhttp3/CompressionInterceptor.kt",
+      "anchor": {
+        "text": "val response = chain.proceed(request)",
+        "occurrence": 1,
+        "offset": 21
+      },
+      "expected_target_substring": "okhttp3.Interceptor.Chain.proceed"
+    },
+    {
+      "kind": "Definition",
+      "label": "CompressionInterceptor decompress(response) local method",
+      "file": "okhttp/src/commonJvmAndroid/kotlin/okhttp3/CompressionInterceptor.kt",
+      "anchor": {
+        "text": "      decompress(response)",
+        "occurrence": 1,
+        "offset": 6
+      },
+      "expected_target_substring": "okhttp3.CompressionInterceptor.decompress"
+    },
+    {
+      "kind": "Definition",
+      "label": "CompressionInterceptor response.promisesBody() extension",
+      "file": "okhttp/src/commonJvmAndroid/kotlin/okhttp3/CompressionInterceptor.kt",
+      "anchor": {
+        "text": "if (!response.promisesBody())",
+        "occurrence": 1,
+        "offset": 14
+      },
+      "expected_target_substring": "okhttp3.internal.http.promisesBody"
+    },
+    {
+      "kind": "Definition",
+      "label": "CompressionInterceptor response.body property",
+      "file": "okhttp/src/commonJvmAndroid/kotlin/okhttp3/CompressionInterceptor.kt",
+      "anchor": {
+        "text": "val body = response.body",
+        "occurrence": 1,
+        "offset": 20
+      },
+      "expected_target_substring": "okhttp3.Response.body"
+    },
+    {
+      "kind": "Definition",
+      "label": "CompressionInterceptor lookupDecompressor call",
+      "file": "okhttp/src/commonJvmAndroid/kotlin/okhttp3/CompressionInterceptor.kt",
+      "anchor": {
+        "text": "val algorithm = lookupDecompressor(encoding)",
+        "occurrence": 1,
+        "offset": 16
+      },
+      "expected_target_substring": "okhttp3.CompressionInterceptor.lookupDecompressor"
+    },
+    {
+      "kind": "Definition",
+      "label": "CompressionInterceptor algorithm.decompress method",
+      "file": "okhttp/src/commonJvmAndroid/kotlin/okhttp3/CompressionInterceptor.kt",
+      "anchor": {
+        "text": "algorithm.decompress(body.source())",
+        "occurrence": 1,
+        "offset": 10
+      },
+      "expected_target_substring": "okhttp3.CompressionInterceptor.DecompressionAlgorithm.decompress"
+    },
+    {
+      "kind": "Definition",
+      "label": "CompressionInterceptor decompressedSource.asResponseBody extension",
+      "file": "okhttp/src/commonJvmAndroid/kotlin/okhttp3/CompressionInterceptor.kt",
+      "anchor": {
+        "text": "decompressedSource.asResponseBody(",
+        "occurrence": 1,
+        "offset": 19
+      },
+      "expected_target_substring": "okhttp3.ResponseBody.Companion.asResponseBody"
+    },
+    {
+      "kind": "Definition",
+      "label": "Java -> Kotlin interop CallJavaTest client.newCall",
+      "file": "okhttp/src/jvmTest/java/okhttp3/CallJavaTest.java",
+      "anchor": {
+        "text": "Call call = client.newCall(request);",
+        "occurrence": 1,
+        "offset": 19
+      },
+      "expected_target_substring": "okhttp3.OkHttpClient.newCall"
+    },
+    {
+      "kind": "Implementation",
+      "label": "Interceptor interface -> CompressionInterceptor",
+      "file": "okhttp/src/commonJvmAndroid/kotlin/okhttp3/Interceptor.kt",
+      "anchor": {
+        "text": "fun interface Interceptor {",
+        "occurrence": 1,
+        "offset": 14
+      },
+      "expected_impl_name": "CompressionInterceptor"
+    },
+    {
+      "kind": "Implementation",
+      "label": "Call.Factory interface -> OkHttpClient",
+      "file": "okhttp/src/commonJvmAndroid/kotlin/okhttp3/Call.kt",
+      "anchor": {
+        "text": "  fun interface Factory {",
+        "occurrence": 1,
+        "offset": 16
+      },
+      "expected_impl_name": "OkHttpClient"
+    },
+    {
+      "kind": "References",
+      "label": "CompressionInterceptor references across OkHttp",
+      "file": "okhttp/src/commonJvmAndroid/kotlin/okhttp3/CompressionInterceptor.kt",
+      "anchor": {
+        "text": "open class CompressionInterceptor(",
+        "occurrence": 1,
+        "offset": 11
+      },
+      "min_refs": 18,
+      "max_refs": 28
+    },
+    {
+      "kind": "References",
+      "label": "CookieJar references across OkHttp",
+      "file": "okhttp/src/commonJvmAndroid/kotlin/okhttp3/CookieJar.kt",
+      "anchor": {
+        "text": "interface CookieJar {",
+        "occurrence": 1,
+        "offset": 10
+      },
+      "min_refs": 32,
+      "max_refs": 48
+    },
+    {
+      "kind": "Rename",
+      "label": "Rename CompressionInterceptor across OkHttp",
+      "file": "okhttp/src/commonJvmAndroid/kotlin/okhttp3/CompressionInterceptor.kt",
+      "anchor": {
+        "text": "open class CompressionInterceptor(",
+        "occurrence": 1,
+        "offset": 11
+      },
+      "new_name": "ResponseCompressionInterceptor",
+      "min_edits": 19,
+      "max_edits": 29
+    },
+    {
+      "kind": "Rename",
+      "label": "Rename lookupDecompressor inside CompressionInterceptor",
+      "file": "okhttp/src/commonJvmAndroid/kotlin/okhttp3/CompressionInterceptor.kt",
+      "anchor": {
+        "text": "internal fun lookupDecompressor(",
+        "occurrence": 1,
+        "offset": 13
+      },
+      "new_name": "findDecompressor",
+      "min_edits": 2,
+      "max_edits": 3
+    }
+  ]
+}

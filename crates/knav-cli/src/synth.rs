@@ -1262,4 +1262,114 @@ mod tests {
              (I4 oracle) (#493)"
         );
     }
+
+    /// #493: Every checked-in ground-truth suite (NowInAndroid + representative corpus repos)
+    /// must parse cleanly, use text anchors instead of fragile line/col offsets, carry
+    /// two-sided bounds on every References/Rename case, and cover all 4 LSP query kinds.
+    #[test]
+    fn checked_in_ground_truth_suites_are_anchored_and_two_sided() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let suites: &[(&str, usize)] = &[
+            ("benchmarks/nowinandroid_ground_truth.json", 30),
+            ("benchmarks/corpus/circuit_ground_truth.json", 10),
+            ("benchmarks/corpus/okhttp_ground_truth.json", 10),
+            ("benchmarks/corpus/metro_ground_truth.json", 10),
+            ("benchmarks/corpus/duckduckgo_ground_truth.json", 10),
+        ];
+
+        for &(rel_path, min_cases) in suites {
+            let path = root.join(rel_path);
+            let raw = std::fs::read_to_string(&path)
+                .unwrap_or_else(|e| panic!("failed to read {}: {e}", path.display()));
+            let suite: GroundTruthSuite = serde_json::from_str(&raw)
+                .unwrap_or_else(|e| panic!("failed to parse {}: {e}", path.display()));
+
+            assert!(
+                suite.cases.len() >= min_cases,
+                "{rel_path}: expected >= {min_cases} cases, got {}",
+                suite.cases.len()
+            );
+
+            let (mut defs, mut impls, mut refs, mut renames) = (0usize, 0usize, 0usize, 0usize);
+            for case in &suite.cases {
+                let (label, line, col, anchor) = match case {
+                    GroundTruthCase::Definition {
+                        label,
+                        line,
+                        col,
+                        anchor,
+                        ..
+                    } => {
+                        defs += 1;
+                        (label, *line, *col, anchor)
+                    }
+                    GroundTruthCase::Implementation {
+                        label,
+                        line,
+                        col,
+                        anchor,
+                        ..
+                    } => {
+                        impls += 1;
+                        (label, *line, *col, anchor)
+                    }
+                    GroundTruthCase::References {
+                        label,
+                        line,
+                        col,
+                        anchor,
+                        min_refs,
+                        max_refs,
+                        ..
+                    } => {
+                        refs += 1;
+                        assert!(
+                            *min_refs > 0,
+                            "{rel_path} [{label}]: min_refs must be > 0"
+                        );
+                        let max = max_refs.unwrap_or_else(|| {
+                            panic!("{rel_path} [{label}]: References case must set two-sided max_refs")
+                        });
+                        assert!(
+                            max >= *min_refs,
+                            "{rel_path} [{label}]: max_refs ({max}) < min_refs ({min_refs})"
+                        );
+                        (label, *line, *col, anchor)
+                    }
+                    GroundTruthCase::Rename {
+                        label,
+                        line,
+                        col,
+                        anchor,
+                        min_edits,
+                        max_edits,
+                        ..
+                    } => {
+                        renames += 1;
+                        assert!(
+                            *min_edits > 0,
+                            "{rel_path} [{label}]: min_edits must be > 0"
+                        );
+                        let max = max_edits.unwrap_or_else(|| {
+                            panic!("{rel_path} [{label}]: Rename case must set two-sided max_edits")
+                        });
+                        assert!(
+                            max >= *min_edits,
+                            "{rel_path} [{label}]: max_edits ({max}) < min_edits ({min_edits})"
+                        );
+                        (label, *line, *col, anchor)
+                    }
+                };
+                assert!(
+                    anchor.is_some() && line.is_none() && col.is_none(),
+                    "{rel_path} [{label}]: checked-in ground truth must use `anchor` without `line`/`col`"
+                );
+            }
+
+            assert!(defs > 0, "{rel_path}: missing Definition cases");
+            assert!(impls > 0, "{rel_path}: missing Implementation cases");
+            assert!(refs > 0, "{rel_path}: missing References cases");
+            assert!(renames > 0, "{rel_path}: missing Rename cases");
+        }
+    }
 }

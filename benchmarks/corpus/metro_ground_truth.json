@@ -1,0 +1,187 @@
+{
+  "cases": [
+    {
+      "kind": "Definition",
+      "label": "TraceContext MetroOptions parameter type",
+      "file": "compiler/src/main/kotlin/dev/zacsweers/metro/compiler/tracing/TraceContext.kt",
+      "anchor": {
+        "text": "private val options: MetroOptions",
+        "occurrence": 1,
+        "offset": 21
+      },
+      "expected_target_substring": "dev.zacsweers.metro.compiler.MetroOptions"
+    },
+    {
+      "kind": "Definition",
+      "label": "TraceContext ::generateTraceId callable reference",
+      "file": "compiler/src/main/kotlin/dev/zacsweers/metro/compiler/tracing/TraceContext.kt",
+      "anchor": {
+        "text": "lazy(::generateTraceId)",
+        "occurrence": 1,
+        "offset": 7
+      },
+      "expected_target_substring": "dev.zacsweers.metro.compiler.tracing.TraceContext.Companion.generateTraceId"
+    },
+    {
+      "kind": "Definition",
+      "label": "TraceContext options.traceEnabled cross-file property",
+      "file": "compiler/src/main/kotlin/dev/zacsweers/metro/compiler/tracing/TraceContext.kt",
+      "anchor": {
+        "text": "if (firClosed || !options.traceEnabled)",
+        "occurrence": 1,
+        "offset": 26
+      },
+      "expected_target_substring": "dev.zacsweers.metro.compiler.MetroOptions.traceEnabled"
+    },
+    {
+      "kind": "Definition",
+      "label": "TraceContext newDriver named arg phase",
+      "file": "compiler/src/main/kotlin/dev/zacsweers/metro/compiler/tracing/TraceContext.kt",
+      "anchor": {
+        "text": "newDriver(phase = \"fir\", moduleName)",
+        "occurrence": 1,
+        "offset": 10
+      },
+      "expected_target_substring": "dev.zacsweers.metro.compiler.tracing.TraceContext.newDriver.phase",
+      "expected_param": "phase"
+    },
+    {
+      "kind": "Definition",
+      "label": "TraceContext options.traceDir cross-file property",
+      "file": "compiler/src/main/kotlin/dev/zacsweers/metro/compiler/tracing/TraceContext.kt",
+      "anchor": {
+        "text": "val tracePath = options.traceDir.value",
+        "occurrence": 1,
+        "offset": 24
+      },
+      "expected_target_substring": "dev.zacsweers.metro.compiler.MetroOptions.traceDir"
+    },
+    {
+      "kind": "Definition",
+      "label": "TraceContext moduleName.sanitize() extension call",
+      "file": "compiler/src/main/kotlin/dev/zacsweers/metro/compiler/tracing/TraceContext.kt",
+      "anchor": {
+        "text": "${moduleName.sanitize()}",
+        "occurrence": 1,
+        "offset": 13
+      },
+      "expected_target_substring": "dev.zacsweers.metro.compiler.tracing.TraceContext.Companion.sanitize"
+    },
+    {
+      "kind": "Definition",
+      "label": "CompilerTracing TraceCategories.FIR_CHECKER constant",
+      "file": "compiler/src/main/kotlin/dev/zacsweers/metro/compiler/tracing/CompilerTracing.kt",
+      "anchor": {
+        "text": "TraceCategories.FIR_CHECKER,",
+        "occurrence": 1,
+        "offset": 16
+      },
+      "expected_target_substring": "TraceCategories.FIR_CHECKER"
+    },
+    {
+      "kind": "Definition",
+      "label": "CompilerTracing metroFirBuiltIns cross-package extension property",
+      "file": "compiler/src/main/kotlin/dev/zacsweers/metro/compiler/tracing/CompilerTracing.kt",
+      "anchor": {
+        "text": "val outerScope = metroFirBuiltIns.traceScope",
+        "occurrence": 1,
+        "offset": 17
+      },
+      "expected_target_substring": "dev.zacsweers.metro.compiler.fir.metroFirBuiltIns"
+    },
+    {
+      "kind": "Definition",
+      "label": "CompilerTracing NoopTraceScope reference",
+      "file": "compiler/src/main/kotlin/dev/zacsweers/metro/compiler/tracing/CompilerTracing.kt",
+      "anchor": {
+        "text": "return NoopTraceScope.block()",
+        "occurrence": 1,
+        "offset": 7
+      },
+      "expected_target_substring": "NoopTraceScope"
+    },
+    {
+      "kind": "Definition",
+      "label": "CompilerTracing TraceScope constructor call",
+      "file": "compiler/src/main/kotlin/dev/zacsweers/metro/compiler/tracing/CompilerTracing.kt",
+      "anchor": {
+        "text": "TraceScope(outerScope.tracer, category)",
+        "occurrence": 1,
+        "offset": 0
+      },
+      "expected_target_substring": "TraceScope"
+    },
+    {
+      "kind": "Implementation",
+      "label": "IrMetroContext interface -> BindsMirrorClassTransformer",
+      "file": "compiler/src/main/kotlin/dev/zacsweers/metro/compiler/ir/IrMetroContext.kt",
+      "anchor": {
+        "text": "internal interface IrMetroContext : IrPluginContext, CompatContext",
+        "occurrence": 1,
+        "offset": 19
+      },
+      "expected_impl_name": "BindsMirrorClassTransformer"
+    },
+    {
+      "kind": "Implementation",
+      "label": "Provider expect fun interface -> LambdaProvider",
+      "file": "runtime/src/commonMain/kotlin/dev/zacsweers/metro/Provider.kt",
+      "anchor": {
+        "text": "public expect fun interface Provider<T>",
+        "occurrence": 1,
+        "offset": 28
+      },
+      "expected_impl_name": "LambdaProvider"
+    },
+    {
+      "kind": "References",
+      "label": "TraceContext references across Metro compiler",
+      "file": "compiler/src/main/kotlin/dev/zacsweers/metro/compiler/tracing/TraceContext.kt",
+      "anchor": {
+        "text": "public class TraceContext(",
+        "occurrence": 1,
+        "offset": 13
+      },
+      "min_refs": 15,
+      "max_refs": 23
+    },
+    {
+      "kind": "References",
+      "label": "newFirDriverOrNull references across Metro compiler",
+      "file": "compiler/src/main/kotlin/dev/zacsweers/metro/compiler/tracing/TraceContext.kt",
+      "anchor": {
+        "text": "public fun newFirDriverOrNull(",
+        "occurrence": 1,
+        "offset": 11
+      },
+      "min_refs": 2,
+      "max_refs": 4
+    },
+    {
+      "kind": "Rename",
+      "label": "Rename TraceContext across Metro compiler",
+      "file": "compiler/src/main/kotlin/dev/zacsweers/metro/compiler/tracing/TraceContext.kt",
+      "anchor": {
+        "text": "public class TraceContext(",
+        "occurrence": 1,
+        "offset": 13
+      },
+      "new_name": "CompilerTraceContext",
+      "min_edits": 16,
+      "max_edits": 24
+    },
+    {
+      "kind": "Rename",
+      "label": "Rename newFirDriverOrNull across Metro compiler",
+      "file": "compiler/src/main/kotlin/dev/zacsweers/metro/compiler/tracing/TraceContext.kt",
+      "anchor": {
+        "text": "public fun newFirDriverOrNull(",
+        "occurrence": 1,
+        "offset": 11
+      },
+      "new_name": "createFirDriverOrNull",
+      "min_edits": 2,
+      "max_edits": 5
+    }
+  ]
+}
