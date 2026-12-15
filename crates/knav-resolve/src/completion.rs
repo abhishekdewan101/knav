@@ -740,8 +740,8 @@ impl CandidateCollector {
             let mut outside: Vec<usize> = (cap..ranked.len())
                 .filter(|&i| ranked[i].item.is_extension)
                 .collect();
+            // Ascending so `pop()` yields the weakest (last) non-extension slot first.
             let mut slots: Vec<usize> = (0..cap)
-                .rev()
                 .filter(|&i| !ranked[i].item.is_extension)
                 .collect();
             while needed > 0 {
@@ -9597,7 +9597,7 @@ mod ranking_tests {
     }
 
     #[test]
-    fn temp_extension_reservation_keeps_best_members() {
+    fn extension_reservation_keeps_the_best_members() {
         let mut c = CandidateCollector::new(4, String::new(), None);
         c.set_member_context(true);
         c.reserve_for_extensions(2);
