@@ -15,11 +15,21 @@ pinned_revision() {
   local name="$1"
   python3 - "$ROOT_DIR/benchmarks/corpus.lock.json" "$name" <<'PY'
 import json,sys
+path,name=sys.argv[1],sys.argv[2]
 try:
-    d=json.load(open(sys.argv[1]))
-    print(d.get("repos",{}).get(sys.argv[2],""))
-except Exception:
+    with open(path, encoding="utf-8") as fh:
+        d=json.load(fh)
+except FileNotFoundError:
     print("")
+    sys.exit(0)
+except Exception as exc:
+    print(f"[error] cannot read corpus lock {path}: {exc}", file=sys.stderr)
+    sys.exit(2)
+repos=d.get("repos")
+if not isinstance(repos, dict):
+    print(f"[error] corpus lock {path} has no repos object", file=sys.stderr)
+    sys.exit(2)
+print(repos.get(name,""))
 PY
 }
 

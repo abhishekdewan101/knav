@@ -3049,6 +3049,7 @@ fn bom_managed_versions(
             .then_with(|| compare_versions(&b.3, &a.3))
     });
     candidates.dedup();
+    let mut enforced_keys: FxHashSet<(String, String)> = FxHashSet::default();
     for (enforced, group, artifact, version) in candidates {
         let label = format!("{group}:{artifact}:{version}");
         // POM dependencyManagement wins over module-metadata constraints within one BOM.
@@ -3077,8 +3078,12 @@ fn bom_managed_versions(
         }
         for (key, val) in managed {
             if enforced {
-                // Enforced platforms override every earlier (plain or enforced) constraint.
-                out.insert(key, val);
+                // Enforced platforms override every earlier plain constraint, but among
+                // several enforced BOMs the highest version wins (candidates are sorted
+                // newest-first), so never let a later, older one overwrite it.
+                if enforced_keys.insert(key.clone()) {
+                    out.insert(key, val);
+                }
             } else {
                 out.entry(key).or_insert(val);
             }
@@ -5794,6 +5799,44 @@ mod tests {
         let got: Vec<&str> = libs.iter().filter_map(|l| l.coordinates.as_deref()).collect();
         assert!(got.contains(&"com.ex:lib:2.0"), "BOM constraint lost: {got:?}");
         assert!(!got.contains(&"com.ex:lib:1.0"), "stale transitive version: {got:?}");
+    }
+
+    #[test]
+    fn newest_enforced_platform_bom_wins() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        for (bom_version, pin) in [("1.9.0", "10.0"), ("1.9.1", "11.0")] {
+            write_pom(
+                &root.join(format!(
+                    "com.example/example-bom/{bom_version}/h1/example-bom-{bom_version}.pom"
+                )),
+                &format!(
+                    "<project><groupId>com.example</groupId><artifactId>example-bom</artifactId><version>{bom_version}</version><packaging>pom</packaging><dependencyManagement><dependencies><dependency><groupId>com.example</groupId><artifactId>lib</artifactId><version>{pin}</version></dependency></dependencies></dependencyManagement></project>"
+                ),
+            );
+        }
+        let coords = vec![
+            ("com.example".to_string(), "example-bom".to_string(), Some("1.9.0".to_string())),
+            ("com.example".to_string(), "example-bom".to_string(), Some("1.9.1".to_string())),
+        ];
+        let platforms: FxHashSet<PlatformCoordinate> = [
+            ("com.example".to_string(), "example-bom".to_string(), Some("1.9.0".to_string()), true),
+            ("com.example".to_string(), "example-bom".to_string(), Some("1.9.1".to_string()), true),
+        ]
+        .into_iter()
+        .collect();
+        let managed = bom_managed_versions(
+            &coords,
+            &platforms,
+            root,
+            None,
+            &mut ArtifactDiagnostics::default(),
+        );
+        assert_eq!(
+            managed.get(&("com.example".to_string(), "lib".to_string())),
+            Some(&"11.0".to_string()),
+            "the newest enforced BOM must win: {managed:?}"
+        );
     }
 
     #[test]

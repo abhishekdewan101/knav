@@ -4454,6 +4454,14 @@ fn compare_perf_with(
         ),
     ];
     for (name, cur, base) in classes {
+        if cur.count == 0 && base.count > 0 {
+            // A vanished query class must not pass by reporting 0.0 ms.
+            failures.push(format!(
+                "{name} produced no samples (baseline {})",
+                base.count
+            ));
+            continue;
+        }
         perf_cmp(
             &mut failures,
             &format!("{name} p50"),
@@ -4599,8 +4607,8 @@ pub fn paired_completion_replay(
         .map(|(id, rank)| (anchor_pair_key(id, legacy), *rank))
         .collect();
     let mut shared = 0usize;
-    let mut base_hits = 0usize;
-    let mut cur_hits = 0usize;
+    let mut base_first = 0usize;
+    let mut cur_first = 0usize;
     let mut base_top5 = 0usize;
     let mut cur_top5 = 0usize;
     let mut base_any = 0usize;
@@ -4617,16 +4625,20 @@ pub fn paired_completion_replay(
         };
         shared += 1;
         if *base_rank > 0 {
-            base_hits += 1;
             base_any += 1;
+            if *base_rank == 1 {
+                base_first += 1;
+            }
             if *base_rank <= 5 {
                 base_top5 += 1;
             }
             base_rr += 1.0 / *base_rank as f64;
         }
         if cur_rank > 0 {
-            cur_hits += 1;
             cur_any += 1;
+            if cur_rank == 1 {
+                cur_first += 1;
+            }
             if cur_rank <= 5 {
                 cur_top5 += 1;
             }
@@ -4639,8 +4651,8 @@ pub fn paired_completion_replay(
     Some(PairedReplay {
         shared,
         baseline_total: base.completion_anchors.len(),
-        paired_top1: pct(cur_hits, shared),
-        baseline_top1: pct(base_hits, shared),
+        paired_top1: pct(cur_first, shared),
+        baseline_top1: pct(base_first, shared),
         paired_top5: pct(cur_top5, shared),
         baseline_top5: pct(base_top5, shared),
         paired_any: pct(cur_any, shared),
@@ -6910,6 +6922,25 @@ mod tests {
                 .any(|m| m.contains("definition p95")),
             "{:?}",
             compare_perf(&worse, &base)
+        );
+    }
+
+    #[test]
+    fn perf_ratchet_fails_closed_when_a_class_has_no_samples() {
+        let mut base = report_with(70.0, 50.0, 9);
+        base.definition = LatencySummary {
+            count: 20,
+            p50_ms: 1.0,
+            p95_ms: 1.0,
+            p99_ms: 1.0,
+            max_ms: 1.0,
+        };
+        let mut cur = base.clone();
+        cur.definition = LatencySummary::default();
+        let failures = compare_perf(&cur, &base);
+        assert!(
+            failures.iter().any(|f| f.contains("definition produced no samples")),
+            "{failures:?}"
         );
     }
 
