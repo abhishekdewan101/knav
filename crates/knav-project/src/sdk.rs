@@ -2569,7 +2569,11 @@ fn resolve_cached_libraries_multi_in(
             // `~/.m2/repository` when the Gradle cache has no usable artifact (#316).
             if resolved.is_none() {
                 if let Some(maven_root) = maven_root {
-                    let maven_dir = maven_root.join(&group).join(&cand_art);
+                    // A Maven repository stores `org.example` as `org/example`; the Gradle
+                    // modules cache uses the dotted groupId.
+                    let maven_dir = maven_root
+                        .join(group.replace('.', "/"))
+                        .join(&cand_art);
                     if maven_dir.is_dir() {
                         for (ver, vdir) in
                             sorted_version_dirs(&maven_dir, version_opt.as_deref())
@@ -2860,10 +2864,22 @@ fn find_pom_in_version_dir(version_dir: &Path) -> Option<PathBuf> {
 }
 
 fn find_cached_pom(cache_root: &Path, group: &str, artifact: &str, version: &str) -> Option<PathBuf> {
-    let artifact_dir = cache_root.join(group).join(artifact);
-    for (v, vdir) in sorted_version_dirs(&artifact_dir, Some(version)) {
-        if v == version {
-            return find_pom_in_version_dir(&vdir);
+    // Gradle's modules cache uses the dotted groupId; a Maven repository (mavenLocal) uses
+    // slashes. Try both so the same helper serves either root.
+    let mut artifact_dirs = vec![cache_root.join(group).join(artifact)];
+    if group.contains('.') {
+        let slashed = cache_root.join(group.replace('.', "/")).join(artifact);
+        if slashed != artifact_dirs[0] {
+            artifact_dirs.push(slashed);
+        }
+    }
+    for artifact_dir in artifact_dirs {
+        for (v, vdir) in sorted_version_dirs(&artifact_dir, Some(version)) {
+            if v == version {
+                if let Some(pom) = find_pom_in_version_dir(&vdir) {
+                    return Some(pom);
+                }
+            }
         }
     }
     None
@@ -5686,7 +5702,7 @@ mod tests {
         std::fs::create_dir_all(&gradle).unwrap();
         let maven = root.join("m2/repository");
         write_pom(
-            &maven.join("com.ex/example-bom/1.0/example-bom-1.0.pom"),
+            &maven.join("com/ex/example-bom/1.0/example-bom-1.0.pom"),
             r#"<project><groupId>com.ex</groupId><artifactId>example-bom</artifactId><version>1.0</version><packaging>pom</packaging>
   <dependencyManagement><dependencies>
     <dependency><groupId>com.ex</groupId><artifactId>lib</artifactId><version>1.5</version></dependency>
@@ -5694,7 +5710,7 @@ mod tests {
         );
         for version in ["1.5", "2.0"] {
             write_zip(
-                &maven.join(format!("com.ex/lib/{version}/lib-{version}.jar")),
+                &maven.join(format!("com/ex/lib/{version}/lib-{version}.jar")),
                 &[("com/ex/Lib.class", b"\xCA\xFE\xBA\xBE")],
             );
         }
@@ -6435,7 +6451,7 @@ mod tests {
         std::fs::create_dir_all(&gradle).unwrap();
         let maven = tmp.path().join("m2/repository");
         write_zip(
-            &maven.join("org.example/frommaven/1.0/frommaven-1.0.jar"),
+            &maven.join("org/example/frommaven/1.0/frommaven-1.0.jar"),
             &[("org/example/FromMaven.class", b"\xCA\xFE\xBA\xBE")],
         );
         let coords = vec![(
@@ -6473,7 +6489,7 @@ mod tests {
         let gradle = root.join("gradle-cache");
         std::fs::create_dir_all(&gradle).unwrap();
         let maven = root.join("m2/repository");
-        let version_dir = maven.join("org.example/foo/1.0");
+        let version_dir = maven.join("org/example/foo/1.0");
         write_zip(
             &version_dir.join("foo-1.0.jar"),
             &[("org/example/Foo.class", b"\xCA\xFE\xBA\xBE")],

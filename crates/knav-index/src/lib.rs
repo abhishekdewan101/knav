@@ -3436,6 +3436,16 @@ impl WorkspaceIndex {
         if let Some(text) = self.path_text_overlays.get(&canon) {
             return Some(Cow::Borrowed(text.as_str()));
         }
+        // Source documents keep their unsaved buffer in `text_overlays`, keyed by FileId;
+        // reading the disk here would publish diagnostics for the last saved text.
+        let fid = self
+            .path_to_file
+            .get(&canon)
+            .or_else(|| self.path_to_file.get(path))
+            .copied();
+        if let Some(text) = fid.and_then(|fid| self.text_overlays.get(&fid)) {
+            return Some(Cow::Borrowed(text.as_str()));
+        }
         std::fs::read_to_string(&canon).ok().map(Cow::Owned)
     }
 
@@ -8091,6 +8101,28 @@ mod tests {
 
     /// #223: a cache from another layout must be rejected from its version header, before
     /// postcard decodes (and interns) every summary in the payload.
+    #[test]
+    fn path_text_prefers_the_source_buffer_overlay() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = std::fs::canonicalize(tmp.path()).unwrap();
+        let src = root.join("src/main/kotlin");
+        fs::create_dir_all(&src).unwrap();
+        let file = src.join("A.kt");
+        fs::write(&file, "package com.example\nclass OnDisk\n").unwrap();
+        let model = single_module_model(&root, &src);
+        let opts = BuildOptions {
+            use_disk_cache: false,
+            index_binaries: false,
+            static_project_only: true,
+        };
+        let mut index = WorkspaceIndex::build_from_model(model, opts).unwrap();
+        index
+            .update_file(&file, "package com.example\nclass InBuffer\n")
+            .unwrap();
+        let text = index.path_text(&file).expect("text");
+        assert!(text.contains("InBuffer"), "served stale disk text: {text}");
+    }
+
     #[test]
     fn workspace_cache_version_is_rejected_before_decoding() {
         let tmp = tempfile::tempdir().unwrap();
