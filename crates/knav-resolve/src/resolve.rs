@@ -4799,14 +4799,17 @@ fn refine_generic_call_result_for_occurrence(
                     {
                         let d = idx.decl(td);
                         if d.kind.is_type() && d.type_params.len() == mapping.len() {
+                            // Keep slots aligned: an unmapped trailing parameter stays
+                            // as itself instead of shifting the mapped ones left.
                             let args = d
                                 .type_params
                                 .iter()
-                                .filter_map(|tp| {
+                                .map(|tp| {
                                     mapping
                                         .iter()
                                         .find(|(k, _)| k == tp)
                                         .map(|(_, v)| v.clone())
+                                        .unwrap_or_else(|| tp.clone())
                                 })
                                 .collect();
                             return Some(TypeExpr {
@@ -5009,10 +5012,15 @@ fn refine_generic_call_result_for_occurrence(
                 resolve_type_target_with_mode(idx, file_id, &current.base, enclosing, mode)
             {
                 let declared = &idx.decl(td).type_params;
+                // Align with the declared parameter list; never compact the arguments.
                 let args: Vec<String> = declared
                     .iter()
-                    .filter_map(|tp| {
-                        mapping.iter().find(|(k, _)| k == tp).map(|(_, v)| v.clone())
+                    .map(|tp| {
+                        mapping
+                            .iter()
+                            .find(|(k, _)| k == tp)
+                            .map(|(_, v)| v.clone())
+                            .unwrap_or_else(|| tp.clone())
                     })
                     .collect();
                 if !args.is_empty() {
@@ -6278,7 +6286,15 @@ fn infer_init_hint_type(
             // `by` on a user/third-party delegate (`class ZD<T> : ReadOnlyProperty<Any?, T>`)
             // yields the delegate's `getValue` return type, not the delegate type itself (#442).
             if let Some(value) =
-                delegate_value_type(idx, file_id, &inner_ty, Some(at_byte), enclosing, mode)
+                delegate_value_type(
+                    idx,
+                    file_id,
+                    &inner_ty,
+                    Some(at_byte),
+                    enclosing,
+                    mode,
+                    depth + 1,
+                )
             {
                 return Some(value);
             }
@@ -6573,7 +6589,11 @@ fn delegate_value_type(
     at_byte: Option<u32>,
     enclosing: Option<u32>,
     mode: ResolveMode,
+    depth: u8,
 ) -> Option<TypeExpr> {
+    if depth > 16 {
+        return None;
+    }
     match resolve_member_on_type_with_mode(
         idx, file_id, delegate, "getValue", None, enclosing, mode, true, false,
     )? {
@@ -6582,7 +6602,7 @@ fn delegate_value_type(
             // delegate's type arguments can still be substituted into the result.
             let ret = match idx.decl(did).return_type.clone() {
                 Some(ret) => ret,
-                None => infer_decl_type_with_mode(idx, did, mode, 0)?.format(),
+                None => infer_decl_type_with_mode(idx, did, mode, depth + 1)?.format(),
             };
             Some(substitute_type_params(
                 idx, file_id, enclosing, at_byte, mode, delegate, did, &ret,

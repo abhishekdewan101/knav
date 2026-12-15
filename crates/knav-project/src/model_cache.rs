@@ -102,6 +102,12 @@ fn is_build_input(name: &str) -> bool {
         || name == "local.properties"
         || name == "AndroidManifest.xml"
         || name.starts_with("gradle-wrapper.")
+        || matches!(
+            name,
+            "BUILD" | "BUILD.bazel" | "WORKSPACE" | "WORKSPACE.bazel" | "MODULE.bazel"
+                | ".bazelrc" | ".bazelversion"
+        )
+        || name.ends_with(".bzl")
         || name.ends_with(".versions.toml")
 }
 
@@ -323,7 +329,7 @@ fn external_build_inputs(files: &[PathBuf]) -> Vec<PathBuf> {
                     })
                     .flatten()
                 {
-                    if entry.file_type().is_file() {
+                    if entry.file_type().is_file() || entry.file_type().is_dir() {
                         out.push(entry.path().to_path_buf());
                     }
                 }
@@ -353,8 +359,18 @@ fn repository_tree_inputs(root: &Path, dirs: &mut Vec<PathBuf>) {
                     // (adding a JAR/POM inside an existing version) changes only these.
                     if let Ok(versions) = std::fs::read_dir(artifact.path()) {
                         for version in versions.flatten() {
-                            if version.path().is_dir() {
-                                dirs.push(version.path());
+                            if !version.path().is_dir() {
+                                continue;
+                            }
+                            dirs.push(version.path());
+                            // Hash directories: completing a partially cached file
+                            // changes only these.
+                            if let Ok(hashes) = std::fs::read_dir(version.path()) {
+                                for hash in hashes.flatten() {
+                                    if hash.path().is_dir() {
+                                        dirs.push(hash.path());
+                                    }
+                                }
                             }
                         }
                     }
