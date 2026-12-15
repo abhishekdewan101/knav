@@ -73,6 +73,35 @@ verified P2s are tracked here until they are fixed:
   23.3%). The misses are ~40% empty menus (receiver inference failed), ~37% ranking and ~3%
   wrong receiver type; the next attempt should target receiver inference, not the comparator.
 
+## Wave 74 (relay-resumed, measurement enabler for #511)
+
+- `bench --json` now records the **site** of every sampled `expr.|` miss as
+  `<Kind>:<name> at <repo-relative path>:<line> (prefix=., rank=N, top=[...])` instead of a
+  bare symbol name. `format_zero_prefix_miss` is unit-tested; the path is stripped against
+  both `root` and its canonical form because indexed paths are canonical while `root` is
+  usually relative. No metric moved (NIA top1 64.75, dot-menu 28.16%, KNAV Score 88.06), so no
+  baseline was re-anchored.
+- Verified miss sites on `nowinandroid` (full Maven cache) worth the next receiver-inference
+  wave, in rough order of leverage:
+  1. `MainActivity.kt:168-169` -- `var themeSettings by mutableStateOf(ThemeSettings(...))`
+     inside `onCreate`: a delegated local captured by the `setContent {}` lambda loses its
+     type (the workspace-only `delegated_state_completes_the_argument_type_members` case
+     passes, so this is the binary `androidx.compose.runtime.getValue` extension path).
+  2. `NiaApp.kt:183` -- `TOP_LEVEL_NAV_ITEMS.forEach { (navKey, navItem) -> navItem.iconTextId }`:
+     `mapOf(...)` returns a **raw** `Map` (the builtin has no type parameters), so
+     `Map.Entry<K, V>` cannot be built and the destructured value type is lost. `mapOf` also
+     has no parameter types in the builtin table, and `to` returns a raw `Pair`, so argument
+     refinement cannot bind `K`/`V` either.
+  3. `NiaApp.kt:269` -- `appState.navigationState.toEntries(entryProvider)`: empty menu on an
+     explicitly imported workspace extension, i.e. the receiver chain lost its type.
+  4. `NiaApplication.kt:68` -- `StrictMode.setThreadPolicy(...)` ranks **8th** (after
+     `ThreadPolicy`, `VmPolicy`, `getVmPolicy`, `setVmPolicy`, `noteSlowCall`): a comparator
+     or member-order issue, not inference.
+  5. `SnackbarScreenshotTests.kt:111` -- `getTopics()` ranks 6th below `apply/takeIf/also/...`,
+     i.e. universal-scope extensions outrank a real receiver member.
+- `./scripts/run-regression.sh` was not run for this wave (the change is benchmark-report
+  only and cannot move a score); `cargo test --workspace` is green with zero warnings.
+
 ## Scheduled close-out (2026-12-13)
 
 - **11:30 PM PST today**: subq-savant model access is cut off at midnight. At 11:30 PM: stop

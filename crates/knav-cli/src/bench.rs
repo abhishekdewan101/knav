@@ -2354,6 +2354,9 @@ pub fn run_benchmark(
         kind: OccKind,
     }
 
+    // `f.path` is canonical while `root` may be relative: strip either spelling so the
+    // sampled miss sites read as repo-relative paths (#511).
+    let root_canon = root.canonicalize().unwrap_or_else(|_| root.to_path_buf());
     for (fid, path, original, points) in &groups {
         // Read-only: precompute every truncated buffer while the file summary still matches
         // `original` (occurrence indices shift as soon as the file is re-parsed).
@@ -2433,11 +2436,19 @@ pub fn run_benchmark(
                         .take(5)
                         .map(|c| c.label.as_str())
                         .collect();
-                    sample_zero_prefix_misses.push(format!(
-                        "{:?}:{} (prefix=., rank={rank}, top=[{}])",
+                    // Include the site so a miss can be opened and fixed: a bare symbol name
+                    // is not enough to find the receiver expression that lost its type (#511).
+                    let rel = path
+                        .strip_prefix(root)
+                        .or_else(|_| path.strip_prefix(root_canon.as_path()))
+                        .unwrap_or(path);
+                    sample_zero_prefix_misses.push(format_zero_prefix_miss(
+                        &rel.display().to_string(),
+                        q.line + 1,
                         q.kind,
-                        q.name,
-                        top.join(",")
+                        &q.name,
+                        rank,
+                        &top,
                     ));
                 }
             }
@@ -2581,6 +2592,23 @@ fn pct(hits: usize, total: usize) -> f64 {
     } else {
         round2((hits as f64 / total as f64) * 100.0)
     }
+}
+
+/// One sampled `expr.|` miss, with the site so the receiver expression can be opened.
+///
+/// `rank` is 1-based (`0` = the expected member was not offered at all).
+fn format_zero_prefix_miss(
+    rel_path: &str,
+    line: u32,
+    kind: OccKind,
+    name: &str,
+    rank: usize,
+    top: &[&str],
+) -> String {
+    format!(
+        "{kind:?}:{name} at {rel_path}:{line} (prefix=., rank={rank}, top=[{}])",
+        top.join(",")
+    )
 }
 
 // ---------------------------------------------------------------------------
@@ -5267,6 +5295,32 @@ pub fn current_rss_mb() -> Option<f64> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn zero_prefix_miss_samples_name_the_site_and_rank() {
+        let miss = format_zero_prefix_miss(
+            "app/src/main/kotlin/NiaApp.kt",
+            183,
+            OccKind::MemberAccess,
+            "iconTextId",
+            0,
+            &[],
+        );
+        assert_eq!(
+            miss,
+            "MemberAccess:iconTextId at app/src/main/kotlin/NiaApp.kt:183 (prefix=., rank=0, top=[])"
+        );
+        let ranked = format_zero_prefix_miss(
+            "MainActivity.kt",
+            169,
+            OccKind::MemberAccess,
+            "androidTheme",
+            3,
+            &["colorScheme", "typography"],
+        );
+        assert!(ranked.ends_with("rank=3, top=[colorScheme,typography])"), "{ranked}");
+        assert!(ranked.contains("MainActivity.kt:169"), "{ranked}");
+    }
 
     #[test]
     fn splitmix_is_deterministic_and_differs_by_seed() {
